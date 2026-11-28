@@ -15,5 +15,6 @@ app.use("/api/telegram-direct", (req, res, next) => {
 app.use("/api/telegram-direct", telegramDirectRoutes);
 
 app.listen(port, "0.0.0.0", () => {
+  console.info(`[telegram-direct] DATABASE_URL configured: ${Boolean(process.env.DATABASE_URL?.trim())}`);
   console.log(`Telegram direct API is listening on port ${port}`);
 });

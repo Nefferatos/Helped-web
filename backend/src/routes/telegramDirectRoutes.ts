@@ -65,7 +65,15 @@ router.get("/status", internalAuth, async (req, res) => {
     const configured = Boolean(process.env.TELEGRAM_API_ID && process.env.TELEGRAM_API_HASH && process.env.TELEGRAM_DIRECT_SESSION_KEY);
     const recent = await query("SELECT id, message, total_recipients, matched_count, successful_count, failed_count, status, created_at, completed_at FROM telegram_direct_broadcasts WHERE agency_id = $1 ORDER BY created_at DESC LIMIT 25", [agencyId]);
     return res.json({ configured, connected: Boolean(account?.encrypted_session), accountPhone: account?.account_phone || null, maxRecipients: MAX_RECIPIENTS, broadcasts: recent.rows });
-  } catch (error) { return res.status(503).json({ error: errorText(error) }); }
+  } catch (error) {
+    const details = error as { name?: string; code?: string };
+    console.error("[telegram-direct] Status database check failed:", {
+      databaseUrlConfigured: Boolean(process.env.DATABASE_URL?.trim()),
+      errorName: details?.name || "unknown",
+      errorCode: details?.code || "unknown",
+    });
+    return res.status(503).json({ error: errorText(error) });
+  }
 });
 
 router.post("/login/start", internalAuth, createRateLimit({ keyPrefix: "telegram-direct-login", maxRequests: 5, windowMs: 15 * 60_000 }), async (req, res) => {

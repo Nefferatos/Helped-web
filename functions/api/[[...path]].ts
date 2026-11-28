@@ -26021,7 +26021,9 @@ const telegramDirectServiceRequest = async (env: Bindings, path: string, agencyI
   const response = await fetch(url.toString(), {
     method: body ? "POST" : "GET",
     headers: { "Content-Type": "application/json", "x-telegram-direct-secret": secret },
-    redirect: "error",
+    // Cloudflare Workers do not support `redirect: "error"`; use manual so
+    // redirects are not followed and can be reported by the upstream status.
+    redirect: "manual",
     ...(body ? { body: JSON.stringify({ ...body, agencyId }) } : {}),
     ...(body ? { signal: AbortSignal.timeout(45_000) } : { signal: AbortSignal.timeout(12_000) }),
   });
