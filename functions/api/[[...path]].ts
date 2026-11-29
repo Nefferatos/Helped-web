@@ -26028,7 +26028,7 @@ const telegramDirectServiceRequest = async (env: Bindings, path: string, agencyI
     // Render's free instance can take close to a minute to wake after idle.
     // Keep the status request open long enough for that cold start so the UI
     // does not report a false service failure on its first request.
-    ...(body ? { signal: AbortSignal.timeout(45_000) } : { signal: AbortSignal.timeout(60_000) }),
+    ...(body ? { signal: AbortSignal.timeout(path === "broadcasts" ? 120_000 : 60_000) } : { signal: AbortSignal.timeout(60_000) }),
   });
   const result = await response.json().catch(() => ({})) as Record<string, unknown>;
   return { configured: true as const, response, result };

@@ -153,7 +153,7 @@ router.post("/broadcasts", internalAuth, async (req, res) => {
   const consentAcknowledged = req.body?.consentAcknowledged === true;
   const idempotencyKey = String(req.body?.idempotencyKey || "").trim().slice(0, 120);
   const rawNumbers = Array.isArray(req.body?.phoneNumbers) ? req.body.phoneNumbers : [];
-  const phoneNumbers: string[] = [...new Set<string>(rawNumbers.map((value: unknown) => String(value).trim()))];
+  const phoneNumbers: string[] = [...new Set<string>(rawNumbers.map((value: unknown) => String(value).trim().replace(/[\s()-]/g, "")))];
   if (!message || message.length > 4096) return res.status(400).json({ error: "Enter a message between 1 and 4,096 characters." });
   if (!consentAcknowledged) return res.status(400).json({ error: "Confirm that every recipient has agreed to receive messages on Telegram." });
   if (!idempotencyKey) return res.status(400).json({ error: "A unique request key is required." });
