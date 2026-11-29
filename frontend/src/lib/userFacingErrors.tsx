@@ -65,11 +65,20 @@ export const getUserFacingError = (error: unknown): UserFacingErrorMessage => {
     };
   }
 
+  if (normalized.includes("direct-message request") && normalized.includes("already submitted")) {
+    return {
+      kind: "validation",
+      title: "Telegram message request already attempted",
+      description: "The same phone-number broadcast was submitted before, so it was blocked to prevent duplicate messages. Check Telegram Broadcast → Broadcast history → Direct-message history for its send status before trying again.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
   if (
     normalized.includes("application under this name") ||
     normalized.includes("application with this name") ||
-    normalized.includes("duplicate applicant") ||
-    normalized.includes("already submitted")
+    normalized.includes("duplicate applicant")
   ) {
     return {
       kind: "validation",
@@ -137,6 +146,16 @@ export const getUserFacingError = (error: unknown): UserFacingErrorMessage => {
       title: "Connection Lost",
       description: "Please check your internet connection and try again.",
       actionLabel: "Retry",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  if (normalized.includes("telegram account session expired")) {
+    return {
+      kind: "unauthorized",
+      title: "Telegram sign-in expired",
+      description: "Reconnect the Telegram account for direct messages, then retry the test once. Your agency portal session is still active.",
+      actionLabel: "Close",
       icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
     };
   }

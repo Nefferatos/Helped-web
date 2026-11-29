@@ -63,8 +63,29 @@ router.get("/status", internalAuth, async (req, res) => {
     const agencyId = requireAgencyId(req.query.agencyId);
     const account = await getAccount(agencyId);
     const configured = Boolean(process.env.TELEGRAM_API_ID && process.env.TELEGRAM_API_HASH && process.env.TELEGRAM_DIRECT_SESSION_KEY);
+    let connected = false;
+    let sessionStatus: "not_connected" | "connected" | "expired" | "unavailable" = "not_connected";
+    let sessionError: string | undefined;
+    let client: TelegramClient | null = null;
+    if (account?.encrypted_session && configured) {
+      try {
+        client = createClient(unseal(account.encrypted_session));
+        await client.connect();
+        connected = await client.checkAuthorization();
+        sessionStatus = connected ? "connected" : "expired";
+      } catch (error) {
+        sessionStatus = "unavailable";
+        sessionError = "Telegram could not verify the saved session. Try refreshing; reconnect only if the session is still reported expired.";
+        console.warn("[telegram-direct] Session health check unavailable", { agencyId, errorName: error instanceof Error ? error.name : "unknown" });
+      } finally {
+        await client?.disconnect().catch(() => undefined);
+      }
+    } else if (account?.encrypted_session && !configured) {
+      sessionStatus = "unavailable";
+      sessionError = "Telegram direct-message credentials are not configured on the messaging service.";
+    }
     const recent = await query("SELECT id, message, total_recipients, matched_count, successful_count, failed_count, status, created_at, completed_at FROM telegram_direct_broadcasts WHERE agency_id = $1 ORDER BY created_at DESC LIMIT 25", [agencyId]);
-    return res.json({ configured, connected: Boolean(account?.encrypted_session), accountPhone: account?.account_phone || null, maxRecipients: MAX_RECIPIENTS, broadcasts: recent.rows });
+    return res.json({ configured, connected, sessionStatus, ...(sessionError ? { error: sessionError } : {}), accountPhone: account?.account_phone || null, maxRecipients: MAX_RECIPIENTS, broadcasts: recent.rows });
   } catch (error) {
     const details = error as { name?: string; code?: string };
     console.error("[telegram-direct] Status database check failed:", {

@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 type Status = { configured: boolean; chatbotConfigured: boolean; botConnected: boolean; botUsername: string; invitationLink: string; totalSubscribers: number; activeSubscribers: number; blockedSubscribers: number; unsubscribedSubscribers: number };
 type DirectBroadcast = { id: string; message: string; total_recipients: number; matched_count: number; successful_count: number; failed_count: number; status: string; created_at: string; completed_at?: string | null };
-type DirectStatus = { configured: boolean; connected: boolean; accountPhone?: string | null; maxRecipients?: number; error?: string; broadcasts?: DirectBroadcast[] };
+type DirectStatus = { configured: boolean; connected: boolean; sessionStatus?: "not_connected" | "connected" | "expired" | "unavailable"; accountPhone?: string | null; maxRecipients?: number; error?: string; broadcasts?: DirectBroadcast[] };
 type Subscriber = { id: string; applicant_id?: string | null; telegram_username?: string | null; first_name: string; language_code?: string | null; nationality?: string | null; applicant_status?: string | null; experience_years?: number | null; subscription_status: string; consent_status: string; last_interaction_at?: string | null };
 type Conversation = { id: string; telegram_chat_id: string; conversation_status: string; last_message_at?: string | null; telegram_messages?: Array<{ sender_type: string; message_text: string; created_at: string }> };
 type Broadcast = { id: string; title: string; message: string; status: string; scheduled_at?: string | null; total_recipients: number; successful_count: number; failed_count: number; created_at: string };
@@ -55,6 +55,7 @@ export default function TelegramBroadcastPage() {
       const sj = await s.json(); const pj = await p.json(); const cj = await c.json(); const bj = await b.json(); const dj = await d.json().catch(() => ({}));
       if (!s.ok) throw new Error(sj.error || "Could not read Telegram status.");
       setStatus(sj); setSubscribers(p.ok ? (pj.subscribers || []) : []); setConversations(c.ok ? (cj.conversations || []) : []); setBroadcasts(b.ok ? (bj.broadcasts || []) : []);
+      setDirectAccountPhone(dj.accountPhone || "");
       setDirectStatus(d.ok ? dj : { configured: false, connected: false, error: dj.error });
     } catch (error) { toast.error(error instanceof Error ? error.message : "Could not load Telegram data."); }
   }, []);
@@ -163,12 +164,20 @@ export default function TelegramBroadcastPage() {
         setDirectPhoneNumbers(""); setDirectConsentAcknowledged(false);
         toast.success(`Direct message sent to ${sentCount} Telegram account${sentCount === 1 ? "" : "s"}.`);
       } else if (matchedCount === 0) {
+        if (result.status === "failed") setDirectBroadcastRequestKey(crypto.randomUUID());
         toast.error("Telegram could not match that number to an account. Check the country code and the recipient’s Telegram phone-number privacy settings.");
       } else {
         toast.error("Telegram matched the recipient but did not confirm a successful send. Check Direct-message history before retrying.");
       }
       await refresh();
-    } catch (error) { toast.error(error instanceof Error ? error.message : "Direct Telegram messages could not be sent."); }
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : "Direct Telegram messages could not be sent.";
+      // Expired sessions are rejected before Telegram imports contacts or sends,
+      // so this request can safely get a fresh key after the account is reconnected.
+      if (errorMessage.toLowerCase().includes("telegram account session expired")) setDirectBroadcastRequestKey(crypto.randomUUID());
+      toast.error(errorMessage);
+      await refresh();
+    }
     finally { setDirectSending(false); }
   };
 
@@ -241,7 +250,8 @@ export default function TelegramBroadcastPage() {
       <Card><CardHeader><CardTitle className="flex items-center gap-2"><MessageCircle className="h-5 w-5 text-sky-600" />Telegram account for direct messages</CardTitle></CardHeader><CardContent className="space-y-4">
         {directStatus?.connected ? <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm"><p className="font-semibold text-emerald-900">Account connected</p><p className="mt-1 text-emerald-800">Sender: {directStatus.accountPhone || "Telegram account"}</p><p className="mt-2 text-xs text-emerald-800">This account will send one-to-one messages to numbers Telegram can match.</p><Button className="mt-3" type="button" variant="outline" size="sm" disabled={directLoginBusy} onClick={() => void disconnectDirectAccount()}>{directLoginBusy ? "Disconnecting…" : "Disconnect Telegram account"}</Button></div> : <>
           <p className="text-sm text-slate-600">Connect a Telegram account you control. Telegram may deliver the login code in the Telegram app and may request your two-step verification password.</p>
-          {!directStatus?.configured && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{directStatus?.error || "The direct-message service is not configured yet. Check the Render MTProto credentials and the production Cloudflare Worker settings."}</p>}
+          {directStatus?.sessionStatus === "expired" && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">The saved Telegram sign-in has expired. Reconnect this account to send direct messages.</p>}
+          {(directStatus?.error || !directStatus?.configured) && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{directStatus?.error || "The direct-message service is not configured yet. Check the Render MTProto credentials and the production Cloudflare Worker settings."}</p>}
           {!directLoginStarted ? <div className="space-y-3"><label className="block text-sm font-medium">Your Telegram account phone number<input className="mt-1 w-full rounded-lg border px-3 py-2" value={directAccountPhone} onChange={event => setDirectAccountPhone(event.target.value)} placeholder="+639171234567" autoComplete="tel" /></label><Button type="button" variant="outline" disabled={!directStatus?.configured || directLoginBusy} onClick={() => void startDirectLogin()}>{directLoginBusy ? "Requesting code…" : "Send Telegram sign-in code"}</Button></div> : <form className="space-y-3" onSubmit={completeDirectLogin}><label className="block text-sm font-medium">Sign-in code<input className="mt-1 w-full rounded-lg border px-3 py-2" value={directLoginCode} onChange={event => setDirectLoginCode(event.target.value)} inputMode="numeric" autoComplete="one-time-code" /></label><label className="block text-sm font-medium">Two-step verification password <span className="font-normal text-slate-500">(if enabled on your account)</span><input className="mt-1 w-full rounded-lg border px-3 py-2" type="password" value={directPassword} onChange={event => setDirectPassword(event.target.value)} autoComplete="current-password" /></label><div className="flex gap-2"><Button type="submit" disabled={directLoginBusy || !directLoginCode.trim()}>{directLoginBusy ? "Connecting…" : "Verify and connect"}</Button><Button type="button" variant="outline" disabled={directLoginBusy} onClick={() => setDirectLoginStarted(false)}>Cancel</Button></div></form>}
         </>}
         <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">Telegram controls contact discovery and messaging limits. Send only to people who agreed to be contacted. Keep the bot subscriber option for recipients who started your bot.</p>
