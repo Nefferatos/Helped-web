@@ -167,7 +167,11 @@ router.post("/broadcasts", internalAuth, async (req, res) => {
     const account = await getAccount(agencyId);
     if (!account?.encrypted_session) return res.status(409).json({ error: "Connect a Telegram user account before sending direct messages." });
     const started = await query("INSERT INTO telegram_direct_broadcasts (agency_id, idempotency_key, message, total_recipients, consent_acknowledged, status, created_at) VALUES ($1, $2, $3, $4, TRUE, 'sending', NOW()) ON CONFLICT (agency_id, idempotency_key) DO NOTHING RETURNING id", [agencyId, idempotencyKey, message, phoneNumbers.length]);
-    if (!started.rows[0]) return res.status(409).json({ error: "This direct-message request was already submitted. Check its result before trying again." });
+    if (!started.rows[0]) {
+      const previous = await query("SELECT id, status, total_recipients, matched_count, successful_count, failed_count, created_at, completed_at FROM telegram_direct_broadcasts WHERE agency_id = $1 AND idempotency_key = $2 LIMIT 1", [agencyId, idempotencyKey]);
+      console.warn("[telegram-direct] Duplicate broadcast request", { agencyId, auditFound: Boolean(previous.rows[0]) });
+      return res.status(409).json({ duplicate: true, error: "This exact direct-message request was already submitted. Check the send result before retrying.", broadcast: previous.rows[0] || null });
+    }
     auditId = String(started.rows[0].id);
     client = createClient(unseal(account.encrypted_session));
     await client.connect();
