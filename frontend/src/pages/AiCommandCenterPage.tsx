@@ -4,7 +4,7 @@ import * as XLSX from "xlsx";
 import { Button } from "@/components/ui/button";
 import { getAgencyAdminAuthHeaders, getStoredAgencyAdmin } from "@/lib/agencyAdminAuth";
 import { adminPath } from "@/lib/routes";
-import { resolveAgencyDashboardPath } from "../../../shared/agencyDashboard";
+import { resolveAgencyDashboardNavigationRequest, resolveAgencyDashboardPath } from "../../../shared/agencyDashboard";
 
 type CommandCenterAction = {
   type: "approve_applicant" | "reject_applicant" | "assign_interview" | "open_maid_profile" | "draft_email" | "navigate_to_page" | "website_api_action";
@@ -789,7 +789,18 @@ export default function AiCommandCenterPage() {
       const body = await response.json() as { reply?: unknown; actions?: CommandCenterAction[]; error?: string };
       const reply = normalizeAssistantReply(body.reply);
       if (!reply) throw new Error(body.error || "The assistant did not return a reply.");
-      const assistantMessage: ChatMessage = { id: crypto.randomUUID(), role: "assistant", content: reply, actions: Array.isArray(body.actions) ? body.actions : [] };
+      const actions = Array.isArray(body.actions) ? body.actions : [];
+      const requestedPage = resolveAgencyDashboardNavigationRequest(trimmed);
+      if (requestedPage) {
+        const destinationPath = resolveAgencyDashboardPath(requestedPage.destination);
+        if (destinationPath) {
+          const assistantMessage: ChatMessage = { id: crypto.randomUUID(), role: "assistant", content: `Opening the ${requestedPage.label} page.` };
+          setMessages((current) => [...current, assistantMessage]);
+          window.location.assign(adminPath(destinationPath));
+          return;
+        }
+      }
+      const assistantMessage: ChatMessage = { id: crypto.randomUUID(), role: "assistant", content: reply, actions };
       setTypingMessageId(assistantMessage.id);
       setTypingCharacterCount(0);
       setMessages((current) => [...current, assistantMessage]);

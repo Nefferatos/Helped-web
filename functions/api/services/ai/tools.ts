@@ -606,6 +606,13 @@ const getAgencyContext = (data: AppDataLike, actor: AiActorContext, input: Recor
       name: text(company.company_name) || text(company.short_name) || actor.agencyName,
       about: text(company.about_us).slice(0, 500) || null,
       website: text(company.contact_website) || null,
+      contactPerson: text(company.contact_person) || null,
+      phone: text(company.contact_phone) || null,
+      whatsapp: text(company.social_whatsapp_number) || null,
+      email: text(company.contact_email) || null,
+      officeHours: text(company.office_hours_regular) || null,
+      address: [text(company.address_line1), text(company.address_line2), text(company.postal_code)].filter(Boolean).join(", ") || null,
+      licenseNumber: text(company.license_no) || null,
     },
     dashboardSummary: {
       maids: agencyMaids.length,

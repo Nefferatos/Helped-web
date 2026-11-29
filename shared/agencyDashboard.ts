@@ -51,6 +51,8 @@ export const AGENCY_DASHBOARD_PAGES: AgencyDashboardPage[] = [
 const pageByDestination = new Map(AGENCY_DASHBOARD_PAGES.map((page) => [page.destination, page]));
 const destinationAliases: Record<string, string> = {
   maids: "manage_maids",
+  contact: "agency_profile",
+  "agency contact": "agency_profile",
   operations: "operations_board",
   interviews: "maid_interviews",
   documents: "contractor_tasks",
@@ -58,6 +60,46 @@ const destinationAliases: Record<string, string> = {
 
 export const getAgencyDashboardPage = (destination: string) =>
   pageByDestination.get(destinationAliases[destination] ?? destination);
+
+/** Resolve an explicit natural-language request to open a dashboard page. */
+export const resolveAgencyDashboardNavigationRequest = (message: string) => {
+  const text = message.trim().toLowerCase();
+  if (!text) return null;
+  const explicitNavigation =
+    /\b(?:can|could|would)\s+you\s+(?:please\s+)?(?:navigate|take|bring|send|go|open|show|move|switch)\b/i.test(text) ||
+    /\b(?:navigate\s+(?:me\s+)?(?:to|in|into)|take\s+me\s+(?:to|in|into)|bring\s+me\s+(?:to|in|into)|send\s+me\s+(?:to|in|into)|go\s+(?:to|in|into)|open|show\s+me|switch\s+to|move\s+to)\b/i.test(text);
+  if (!explicitNavigation) return null;
+
+  const routes: Array<[RegExp, string]> = [
+    [/\b(?:employment\s+)?contracts?\b/, "contracts"],
+    [/\b(?:add|new|create)\s+(?:a\s+)?(?:maid|helper)\b/, "add_maid"],
+    [/\b(?:maid|helper)\s+(?:profiles?|list|management)|\bmaids?\b|\bhelpers?\b/, "manage_maids"],
+    [/\b(?:agency\s+)?(?:profile|contact|contacts)\b/, "agency_profile"],
+    [/\b(?:home|main)\s+dashboard\b|\bdashboard\b|\bhome\s+page\b/, "dashboard"],
+    [/\b(?:applicants?|recruitment|ats)\b/, "applicants"],
+    [/\b(?:service\s+)?requests?\b/, "requests"],
+    [/\b(?:enquir(?:y|ies)|inquir(?:y|ies))\b/, "enquiries"],
+    [/\b(?:messages?|support\s+chat|chat\s+support|inbox)\b/, "messages"],
+    [/\b(?:maid\s+)?interviews?\b/, "maid_interviews"],
+    [/\b(?:operations?|placements?|arrivals?|deployment)\b/, "operations_board"],
+    [/\bknowledge\s+(?:base|library)\b/, "knowledge_library"],
+    [/\bcontractor\s+(?:tasks?|documents?)\b|\bdocument\s+tasks?\b/, "contractor_tasks"],
+    [/\b(?:referrals?|referral\s+leads?)\b/, "referral_leads"],
+    [/\bwhatsapp\b/, "whatsapp_broadcast"],
+    [/\btelegram\b/, "telegram_broadcast"],
+    [/\bmarketing\b/, "ai_marketing"],
+    [/\b(?:ai\s+)?agents?\b/, "ai_agents"],
+    [/\b(?:command\s+center|ai\s+assistant)\b/, "ai_command_center"],
+    [/\breports?\b|\bmetrics\b/, "reports"],
+    [/\btiktok\b/, "tiktok_automation"],
+    [/\bsettings?\b/, "settings"],
+    [/\bsecurity\b|\bpassword\b/, "security"],
+  ];
+  for (const [pattern, destination] of routes) {
+    if (pattern.test(text)) return getAgencyDashboardPage(destination) ?? null;
+  }
+  return null;
+};
 
 export const buildAgencyDashboardGuide = () => AGENCY_DASHBOARD_PAGES
   .map((page) => `${page.label} (${page.path}): ${page.purpose} Flow: ${page.workflow}`)

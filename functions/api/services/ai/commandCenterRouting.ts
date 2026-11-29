@@ -1,6 +1,7 @@
 /**
- * Keep general conversation on the fast conversational model. Make is reserved
- * for requests that need agency records or may create/change/send something.
+ * Detect requests that need agency-scoped records or may create/change/send
+ * something. Every Command Center message uses the dedicated Make AI Agent;
+ * this only decides whether to attach the larger agency data snapshot.
  */
 export const requiresMakeCommandCenterAgent = (message: string): boolean => {
   const text = message.trim();
