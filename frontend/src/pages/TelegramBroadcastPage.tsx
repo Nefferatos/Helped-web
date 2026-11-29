@@ -92,10 +92,11 @@ export default function TelegramBroadcastPage() {
   };
 
   const startDirectLogin = async () => {
-    if (!/^\+[1-9]\d{7,14}$/.test(directAccountPhone.trim())) { toast.error("Enter the Telegram account number in international format, such as +639171234567."); return; }
+    const phoneNumber = directAccountPhone.trim().replace(/[\s()-]/g, "");
+    if (!/^\+[1-9]\d{7,14}$/.test(phoneNumber)) { toast.error("Enter the Telegram account number in international format, such as +639171234567."); return; }
     setDirectLoginBusy(true);
     try {
-      const response = await fetch("/api/telegram/direct/login/start", { method: "POST", headers: headers(), body: JSON.stringify({ phoneNumber: directAccountPhone.trim() }) });
+      const response = await fetch("/api/telegram/direct/login/start", { method: "POST", headers: headers(), body: JSON.stringify({ phoneNumber }) });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || "Could not request Telegram login code.");
       setDirectLoginStarted(true);

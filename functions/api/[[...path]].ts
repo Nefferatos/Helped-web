@@ -26025,7 +26025,10 @@ const telegramDirectServiceRequest = async (env: Bindings, path: string, agencyI
     // redirects are not followed and can be reported by the upstream status.
     redirect: "manual",
     ...(body ? { body: JSON.stringify({ ...body, agencyId }) } : {}),
-    ...(body ? { signal: AbortSignal.timeout(45_000) } : { signal: AbortSignal.timeout(12_000) }),
+    // Render's free instance can take close to a minute to wake after idle.
+    // Keep the status request open long enough for that cold start so the UI
+    // does not report a false service failure on its first request.
+    ...(body ? { signal: AbortSignal.timeout(45_000) } : { signal: AbortSignal.timeout(60_000) }),
   });
   const result = await response.json().catch(() => ({})) as Record<string, unknown>;
   return { configured: true as const, response, result };

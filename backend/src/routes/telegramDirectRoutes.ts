@@ -78,7 +78,7 @@ router.get("/status", internalAuth, async (req, res) => {
 
 router.post("/login/start", internalAuth, createRateLimit({ keyPrefix: "telegram-direct-login", maxRequests: 5, windowMs: 15 * 60_000 }), async (req, res) => {
   const agencyId = requireAgencyId(req.body?.agencyId);
-  const phoneNumber = String(req.body?.phoneNumber || "").trim();
+  const phoneNumber = String(req.body?.phoneNumber || "").trim().replace(/[\s()-]/g, "");
   if (!/^\+[1-9]\d{7,14}$/.test(phoneNumber)) return res.status(400).json({ error: "Enter the Telegram account phone number in international format, such as +639171234567." });
   let client: TelegramClient | null = null;
   try {
