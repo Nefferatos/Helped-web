@@ -57,6 +57,7 @@ export interface MaidProfile {
   videoDataUrl?: string;
   isPublic?: boolean;
   hasPhoto?: boolean;
+  hasVideo?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }

@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, Search, Star, X, Sparkles, Filter, Trash2, E
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { getMaidAge, getExperienceBucket, MaidProfile } from "@/lib/maids";
+import { usePublicMaidCatalogVersion } from "@/lib/usePublicMaidCatalogVersion";
 import { toast } from "@/components/ui/sonner";
 import { getClientToken, refreshClientToken } from "@/lib/clientAuth";
 import { buildEmployerLoginPath } from "@/lib/clientNavigation";
@@ -1011,6 +1012,7 @@ const MaidSearchPage = ({
 }: MaidSearchPageProps) => {
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { ready: maidCatalogReady, revision: maidCatalogRevision } = usePublicMaidCatalogVersion();
 
   // Locked cards / "Log in to view" CTAs must return the visitor to the exact
   // URL they were browsing — including the current filters query string — after
@@ -1088,7 +1090,7 @@ const MaidSearchPage = ({
   };
 
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || !maidCatalogReady) return;
     const controller = new AbortController();
     const load = async () => {
       try {
@@ -1108,7 +1110,7 @@ const MaidSearchPage = ({
     };
     void load();
     return () => controller.abort();
-  }, [authReady, authToken]);
+  }, [authReady, authToken, maidCatalogReady, maidCatalogRevision]);
 
   useEffect(() => {
     const adv = parseAdvancedFilters(searchParams);
@@ -1890,7 +1892,7 @@ const filterMaidsByDraft = (maids: MaidProfile[], draft: ClientDraft): MaidProfi
       const wk = ["Can work on off-days with compensation?","Willing to work on off-days with compensation?","Willing to work on off-days with  compensation?"];
       if (!wk.some((k) => Boolean(oi[k]))) return false;
     }
-    if (draft.withVideo && !maid.videoDataUrl) return false;
+    if (draft.withVideo && !(maid.videoDataUrl || maid.hasVideo)) return false;
     if (!matchesBiodataAge(maid,draft)) return false;
     if (!matchesNationality(maid,draft)) return false;
     if (!matchesExperience(maid,draft)) return false;

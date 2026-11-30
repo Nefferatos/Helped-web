@@ -1274,8 +1274,6 @@ const EditMaids = () => {
     setSelected(new Set());
     setVisibilitySelected(new Set());
 
-    scheduleBackgroundReload(1500);
-
     void Promise.allSettled(
       affectedMaids.map((maid) => updateMaidVisibility(maid, makePublic))
     ).then((results) => {
@@ -1287,11 +1285,15 @@ const EditMaids = () => {
 
       const failedCount = results.filter((r) => r.status === "rejected").length;
 
+      // Refresh only after every visibility write has settled. A timer started
+      // when the request begins can race a slow Supabase write, reload the old
+      // visibility, and leave the stale maid visible until a full page reload.
+      clearMaidPageCache();
+      startTransition(() => {
+        setListRefreshKey((value) => value + 1);
+      });
+
       if (failedCount > 0) {
-        if (pendingReloadRef.current) clearTimeout(pendingReloadRef.current);
-        startTransition(() => {
-          setListRefreshKey((v) => v + 1);
-        });
         toast.error(
           `Failed to update ${failedCount} maid${failedCount !== 1 ? "s" : ""}. Changes have been reverted.`
         );

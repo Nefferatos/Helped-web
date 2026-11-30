@@ -12,6 +12,7 @@ import {
 import { getStoredClient } from "@/lib/clientAuth";
 import { formatDate, getExperienceBucket, getMaidAge, getPortraitPhoto, getPublicIntro, MaidProfile } from "@/lib/maids";
 import { getSavedShortlistRefs, subscribeToShortlistRefs, toggleShortlistRef } from "@/lib/shortlist";
+import { usePublicMaidCatalogVersion } from "@/lib/usePublicMaidCatalogVersion";
 import { toast } from "@/components/ui/sonner";
 import PublicSiteNavbar from "@/components/PublicSiteNavbar";
 import ClientPortalNavbar from "@/ClientPage/ClientPortalNavbar";
@@ -589,6 +590,7 @@ type PublicMaidProfileProps = { embedded?: boolean };
 // ── Main component ────────────────────────────────────────────────────────────
 const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
   const { refCode } = useParams();
+  const { ready: maidCatalogReady, revision: maidCatalogRevision } = usePublicMaidCatalogVersion();
   const [maid, setMaid]                   = useState<MaidProfile | null>(null);
   const [company, setCompany]             = useState<CompanyProfileApi | null>(null);
   const [isLoading, setIsLoading]         = useState(true);
@@ -603,7 +605,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
 
   useEffect(() => {
     const loadData = async () => {
-      if (!refCode) return;
+      if (!refCode || !maidCatalogReady) return;
       try {
         setIsLoading(true);
         const accessToken = await primeClientAuth();
@@ -626,7 +628,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
       }
     };
     void loadData();
-  }, [refCode]);
+  }, [maidCatalogReady, maidCatalogRevision, refCode]);
 
   useEffect(() => {
     setShortlistRefs(getSavedShortlistRefs());

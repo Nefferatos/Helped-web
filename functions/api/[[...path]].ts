@@ -959,7 +959,10 @@ const normalizeMaid = (maid: MaidRecord): MaidRecord => {
     photoDataUrls: photos,
     photoDataUrl: photos.find(Boolean) ?? maid.photoDataUrl ?? "",
     videoDataUrl: maid.videoDataUrl ?? "",
-    hasPhoto: photos.some(Boolean),
+    // Slim list projections deliberately omit media until the batched photo
+    // request completes. Preserve the database flag so the UI still requests
+    // those photos instead of treating every projected row as photo-less.
+    hasPhoto: typeof maid.hasPhoto === "boolean" ? maid.hasPhoto : photos.some(Boolean),
   };
 };
 
@@ -2405,6 +2408,7 @@ const listMaidsFromSupabaseAppView = async (
     offset,
     limit,
     noPhotos,
+    publicProjection,
   }: {
     search?: string;
     visibility?: string;
@@ -2412,13 +2416,17 @@ const listMaidsFromSupabaseAppView = async (
     offset: number;
     limit?: number;
     noPhotos?: boolean;
+    publicProjection?: boolean;
   },
 ) => {
-  const table = encodeURIComponent("app_maids");
+  const table = encodeURIComponent(publicProjection ? "app_maids_public" : "app_maids");
   const params = new URLSearchParams();
-  params.set("select", "raw_record");
+  params.set("select", publicProjection ? "public_record" : "raw_record");
   params.set("order", "updated_at.desc.nullslast,view_row_id.desc");
-  params.set("app_id", `eq.${config.rowId}`);
+
+  if (publicProjection) {
+    params.set("app_id", `eq.${config.rowId}`);
+  }
 
   if (visibility === "public" || visibility === "hidden") {
     params.set("is_public", `eq.${visibility === "public"}`);
@@ -2444,10 +2452,21 @@ const listMaidsFromSupabaseAppView = async (
   for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
     if (attempt > 0) await sleep(retryDelaysMs[attempt - 1]);
 
-    const response = await fetch(
+    let response = await fetch(
       `${config.baseUrl}/rest/v1/${table}?${params.toString()}`,
       { method: "GET", headers },
     );
+
+    // Deployments on the old app_maids view do not have public_record yet.
+    // Fall back to raw_record until the accompanying SQL migration is applied.
+    if (!response.ok && publicProjection) {
+      const fallbackParams = new URLSearchParams(params);
+      fallbackParams.set("select", "raw_record");
+      response = await fetch(
+        `${config.baseUrl}/rest/v1/${table}?${fallbackParams.toString()}`,
+        { method: "GET", headers },
+      );
+    }
 
     if (!response.ok && response.status !== 206) {
       const details = await readSupabaseError(response);
@@ -2458,10 +2477,10 @@ const listMaidsFromSupabaseAppView = async (
       throw new Error(`Supabase maid view list failed (${response.status}): ${details}`);
     }
 
-    const rows = (await response.json()) as SupabaseAppMaidViewRow[];
+    const rows = (await response.json()) as Array<SupabaseAppMaidViewRow & { public_record?: MaidRecord }>;
     const total = parseContentRangeTotal(response.headers.get("content-range")) ?? rows.length;
     const maids = rows
-      .map((row) => row.raw_record)
+      .map((row) => row.public_record ?? row.raw_record)
       .filter((maid): maid is MaidRecord => Boolean(maid))
       .map((maid) => noPhotos ? { ...normalizeMaid(maid), photoDataUrl: "", photoDataUrls: [] } : normalizeMaid(maid));
     return { maids, total };
@@ -2498,7 +2517,6 @@ const getMaidFromSupabaseAppView = async (
     {
       select: "raw_record",
       filters: {
-        app_id: config.rowId,
         reference_code: normalizeReferenceCode(referenceCode),
       },
       limit: 1,
@@ -3169,6 +3187,10 @@ const isKvBackend = (env: Bindings) =>
 // reference is evicted before the caller's mutation is persisted.
 const APP_DATA_CACHE_TTL_MS = 15_000;
 let _appDataCache: { data: AppData; ts: number } | null = null;
+// Several dashboard endpoints can arrive together. Share the first Supabase
+// read so a cold Worker isolate doesn't download and normalize the full app
+// data blob once per endpoint.
+let _appDataReadInFlight: Promise<AppData> | null = null;
 
 const getAppDataCache = (): AppData | null => {
   if (!_appDataCache) return null;
@@ -3191,28 +3213,39 @@ const loadData = async (
   }
   const supabase = getSupabaseAppDataConfig(env);
   if (supabase) {
-    if (isNormalizedSupabaseEnabled(env)) {
-      // Hot path: serve from in-memory cache
-      const hit = getAppDataCache();
-      if (hit) return normalizeAgencyCompanyContact(hit);
-      try {
-        const data = normalizeAgencyCompanyContact(await loadDataFromSupabaseNormalized(supabase));
-        putAppDataCache(data);
-        return data;
-      } catch (error) {
-        console.warn("Normalized Supabase load failed; falling back to app_data", error);
+    if (options.readOnly && _appDataReadInFlight) return _appDataReadInFlight;
+    const startRead = async (): Promise<AppData> => {
+      if (isNormalizedSupabaseEnabled(env)) {
+        // Hot path: serve from in-memory cache
+        const hit = getAppDataCache();
+        if (hit) return normalizeAgencyCompanyContact(hit);
+        try {
+          const data = normalizeAgencyCompanyContact(await loadDataFromSupabaseNormalized(supabase));
+          putAppDataCache(data);
+          return data;
+        } catch (error) {
+          console.warn("Normalized Supabase load failed; falling back to app_data", error);
+        }
       }
+      // Hot path: serve from in-memory cache. Cached data retains Supabase updated_at tracking
+      // (non-enumerable property), so write paths still get a valid version for optimistic locking.
+      // saveDataToSupabase retry logic handles conflicts if the version is stale.
+      const hit = getAppDataCache();
+      if (hit && (options.readOnly || getSupabaseTrackedUpdatedAt(hit))) {
+        return normalizeAgencyCompanyContact(hit);
+      }
+      const data = normalizeAgencyCompanyContact(await loadDataFromSupabase(supabase, options));
+      putAppDataCache(data);
+      return data;
+    };
+    if (!options.readOnly) return startRead();
+    const pending = startRead();
+    _appDataReadInFlight = pending;
+    try {
+      return await pending;
+    } finally {
+      if (_appDataReadInFlight === pending) _appDataReadInFlight = null;
     }
-    // Hot path: serve from in-memory cache. Cached data retains Supabase updated_at tracking
-    // (non-enumerable property), so write paths still get a valid version for optimistic locking.
-    // saveDataToSupabase retry logic handles conflicts if the version is stale.
-    const hit = getAppDataCache();
-    if (hit && (options.readOnly || getSupabaseTrackedUpdatedAt(hit))) {
-      return normalizeAgencyCompanyContact(hit);
-    }
-    const data = normalizeAgencyCompanyContact(await loadDataFromSupabase(supabase, options));
-    putAppDataCache(data);
-    return data;
   }
 
   if (!env.APP_DATA) {
@@ -8185,9 +8218,10 @@ const publicMaidPhotoPreviewUrl = (maid: Pick<MaidRecord, "referenceCode" | "age
 
 const withPublicMaidPhotoPreviews = <T extends MaidRecord>(maids: T[]): T[] =>
   maids.map((maid) => {
-    const photoCount = Array.isArray(maid.photoDataUrls) && maid.photoDataUrls.length > 0
+    const storedPhotoCount = Array.isArray(maid.photoDataUrls) && maid.photoDataUrls.length > 0
       ? maid.photoDataUrls.filter(Boolean).length
       : maid.photoDataUrl ? 1 : 0;
+    const photoCount = storedPhotoCount || (maid.hasPhoto ? 1 : 0);
     if (photoCount === 0) return maid;
     const previewUrl = publicMaidPhotoPreviewUrl(maid);
     return {
@@ -8247,6 +8281,29 @@ app.get(
 );
 
 app.get(
+  "/api/maids/public-version",
+  safeApi(async (c) => {
+    const config = getSupabaseAppDataConfig(c.env);
+    if (!config) return c.json({ version: null }, 200, { "cache-control": "no-store" });
+    const params = new URLSearchParams({
+      select: "updated_at",
+      order: "updated_at.desc.nullslast,view_row_id.desc",
+      limit: "1",
+    });
+    const response = await fetch(`${config.baseUrl}/rest/v1/app_maids?${params.toString()}`, {
+      headers: supabaseHeaders(config, { accept: "application/json" }),
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!response.ok) {
+      const details = await readSupabaseError(response);
+      throw new Error(`Could not check public maid updates (${response.status}): ${details}`);
+    }
+    const rows = (await response.json()) as Array<{ updated_at?: string }>;
+    return c.json({ version: rows[0]?.updated_at ?? null }, 200, { "cache-control": "no-store" });
+  }),
+);
+
+app.get(
   "/api/maids",
   safeApi(async (c) => {
     const parsePositiveInt = (value?: string) => {
@@ -8302,6 +8359,7 @@ app.get(
               offset: effectiveOffset,
               limit,
               noPhotos,
+              publicProjection: noPhotos || (!isAdminRequest && !isAuthenticatedRequest),
             })
         return c.json({
           maids: isAuthenticatedRequest
@@ -8612,7 +8670,6 @@ const batchMaidPhotosFromSupabaseAppView = async (
   const refsFilter = referenceCodes.map((r) => normalizeReferenceCode(r)).join(",");
   const params = new URLSearchParams();
   params.set("select", "reference_code,raw_record");
-  params.set("app_id", `eq.${config.rowId}`);
   params.set("reference_code", `in.(${refsFilter})`);
   const response = await fetch(`${config.baseUrl}/rest/v1/${table}?${params.toString()}`, {
     method: "GET",
@@ -12253,14 +12310,15 @@ app.get("/api/operations-board/arrivals/rolling-three-day", requireAgencyAdminAu
     .filter((reference): reference is string => Boolean(reference)))];
   const applicantByReference = new Map<string, { name: string; photo: string }>();
   if (applicantReferences.length) {
-    const maidTable = isNormalizedSupabaseEnabled(c.env) ? "helped_maids" : "app_maids";
+    const normalizedMaidStorage = isNormalizedSupabaseEnabled(c.env);
+    const maidTable = normalizedMaidStorage ? "helped_maids" : "app_maids";
     const maidParams = new URLSearchParams({
       select: "reference_code,agency_id,full_name",
-      app_id: `eq.${config.rowId}`,
       agency_id: `eq.${admin.agencyId}`,
       reference_code: `in.(${applicantReferences.map(normalizeReferenceCode).join(",")})`,
       limit: String(Math.min(applicantReferences.length, 500)),
     });
+    if (normalizedMaidStorage) maidParams.set("app_id", `eq.${config.rowId}`);
     const maidResponse = await fetch(`${config.baseUrl}/rest/v1/${maidTable}?${maidParams}`, {
       headers: supabaseHeaders(config, { accept: "application/json", prefer: "statement_timeout=5000" }),
       signal: AbortSignal.timeout(8000),

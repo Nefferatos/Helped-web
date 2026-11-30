@@ -70,6 +70,7 @@ export const toPublicMaidProfile = (maid: PublicMaidInput) => {
     photoDataUrl: safePreviewUrl(maid.photoDataUrl),
     photoDataUrls,
     hasPhoto: Boolean(maid.hasPhoto),
+    hasVideo: Boolean(maid.hasVideo ?? maid.videoDataUrl),
     isPublic: true,
   };
 };
