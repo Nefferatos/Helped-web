@@ -313,9 +313,283 @@ async function extractPdfText(file: File): Promise<string> {
   return combinedText;
 }
 
+export type LocalContractDraft = {
+  maid: Record<string, string>;
+  agency: Record<string, string>;
+  employer: Record<string, string>;
+  spouse: Record<string, string>;
+  familyMembers: Array<Record<string, string>>;
+};
+
+const parseContractDate = (value: string) => {
+  const monthNames = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
+  const text = value.trim();
+  const isoMatch = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  const dayFirstMatch = text.match(/^(\d{1,2})[\s/.-]+([A-Za-z]{3,9}|\d{1,2})[\s/.-]+(\d{2,4})$/);
+  if (!isoMatch && !dayFirstMatch) return { day: "", month: "", year: "" };
+  const dayText = isoMatch ? isoMatch[3] : dayFirstMatch![1];
+  const monthText = (isoMatch ? isoMatch[2] : dayFirstMatch![2]).toUpperCase();
+  const yearText = isoMatch ? isoMatch[1] : dayFirstMatch![3];
+  const monthNumber = /^\d+$/.test(monthText)
+    ? Number(monthText)
+    : monthNames.findIndex((month) => month.startsWith(monthText)) + 1;
+  const dayNumber = Number(dayText);
+  const year = yearText.length === 2 ? `${Number(yearText) >= 50 ? "19" : "20"}${yearText}` : yearText;
+  return {
+    day: dayNumber >= 1 && dayNumber <= 31 ? String(dayNumber).padStart(2, "0") : "",
+    month: monthNumber >= 1 && monthNumber <= 12 ? String(monthNumber).padStart(2, "0") : "",
+    year: /^\d{4}$/.test(year) ? year : "",
+  };
+};
+
+const normalizeResidenceType = (value: string) => {
+  const normalized = value.trim().toUpperCase().replace(/[\s_]+/g, " ");
+  if (!normalized) return "";
+  if (/EXECUTIVE/.test(normalized)) return "HDB Executive";
+  const roomMatch = normalized.match(/HDB\D*(2|3|4|5)\D*ROOM/);
+  if (roomMatch) return `HDB ${roomMatch[1]}-ROOM`;
+  if (/CONDO|CONDOMINIUM/.test(normalized)) return "Condo";
+  if (/TERRACE/.test(normalized)) return "Terrace";
+  if (/BUNGALOW/.test(normalized)) return "Bungalow";
+  return "";
+};
+
+const contractDetailLabels = [
+  "Placement Fee (Loan)", "No Off-day Comp.", "NRIC/FIN/BC", "Date of Deployment",
+  "Replaced Passport", "Residential Status", "Contact Mobile", "Monthly Income",
+  "Work Permit No", "Receipt Number", "Employer Name", "Spouse Name", "Maid Name",
+  "Gender / DOB", "Postal Code", "Email Address", "Residential Tel", "Replaced Maid",
+  "Agency Witness", "Transport Fee", "Medical Fee", "Insurance Fee", "Document Fee",
+  "Passport No", "Off Days", "Service Fee", "Nationality", "NRIC / FIN", "FIN No", "Company Name",
+  "Relationship", "Occupation", "Contract Date", "Salary", "Deposit", "SIP Fee", "Address",
+  "Company", "Name", "DOB",
+];
+
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const contractSection = (text: string, heading: string, nextHeading: string) => {
+  const start = text.toLowerCase().indexOf(heading.toLowerCase());
+  if (start < 0) return "";
+  const contentStart = start + heading.length;
+  const end = text.toLowerCase().indexOf(nextHeading.toLowerCase(), contentStart);
+  return text.slice(contentStart, end < 0 ? undefined : end);
+};
+
+/** The generated "Contract Details (Ref No: ...)" export lays labels and values
+ * out in columns instead of using the colon-per-field text format above. */
+function extractContractDetailsExport(text: string): LocalContractDraft | null {
+  const reference = text.match(/Contract\s+Details\s*\(\s*Ref\s*No\s*:\s*([A-Z0-9-]+)\s*\)/i)?.[1]?.trim();
+  if (!reference) return null;
+
+  const labels = [...contractDetailLabels].sort((a, b) => b.length - a.length);
+  const labelMatcher = new RegExp(`(^|\\s)(${labels.map(escapeRegExp).join("|")})(?=\\s|:|$)`, "gi");
+  const parseSection = (section: string) => {
+    const lines = section.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const wrappedLines: string[] = [];
+    for (const line of lines) {
+      labelMatcher.lastIndex = 0;
+      if (!labelMatcher.test(line) && wrappedLines.length) wrappedLines[wrappedLines.length - 1] += ` ${line}`;
+      else wrappedLines.push(line);
+    }
+
+    const entries: Array<[string, string]> = [];
+    for (const line of wrappedLines) {
+      labelMatcher.lastIndex = 0;
+      const matches = Array.from(line.matchAll(labelMatcher));
+      matches.forEach((match, index) => {
+        const prefixLength = match[1].length;
+        const label = match[2];
+        const valueStart = match.index! + prefixLength + label.length;
+        const nextStart = index + 1 < matches.length
+          ? matches[index + 1].index! + matches[index + 1][1].length
+          : line.length;
+        const value = line.slice(valueStart, nextStart)
+          .replace(/^\s*:\s*/, "")
+          .replace(/[\s|]+$/, "")
+          .trim();
+        entries.push([label.toLowerCase(), value]);
+      });
+    }
+    return (label: string, index = 0) => entries.filter(([key]) => key === label.toLowerCase())[index]?.[1] ?? "";
+  };
+  const clean = (value: string) => /^(?:—|–|-|--|\$—|--\s*select\s*--)$/i.test(value.trim()) ? "" : value.trim();
+  const contractDateValue = text.match(/Contract\s+Date\s*:\s*([^\r\n]+)/i)?.[1]?.trim() ?? "";
+  const contractDateParts = parseContractDate(contractDateValue);
+  const contractDate = contractDateParts.day
+    ? `${contractDateParts.year}-${contractDateParts.month}-${contractDateParts.day}`
+    : clean(contractDateValue);
+
+  const maid = parseSection(contractSection(text, "MAID DETAILS", "AGENCY & FINANCIAL DETAILS"));
+  const agency = parseSection(contractSection(text, "AGENCY & FINANCIAL DETAILS", "EMPLOYER DETAILS"));
+  const employer = parseSection(contractSection(text, "EMPLOYER DETAILS", "SPOUSE DETAILS"));
+  const spouse = parseSection(contractSection(text, "SPOUSE DETAILS", "FAMILY MEMBERS"));
+  const parseGenderDob = (value: string) => {
+    const match = value.match(/^\s*(Male|Female)\s*\/\s*(.+)$/i);
+    return { gender: match?.[1] ? match[1][0].toUpperCase() + match[1].slice(1).toLowerCase() : "", dob: parseContractDate(match?.[2] ?? "") };
+  };
+  const employerGenderDob = parseGenderDob(employer("Gender / DOB"));
+  const spouseGenderDob = parseGenderDob(spouse("Gender / DOB"));
+
+  const address = clean(employer("Address")).replace(/\s+—\s*$/, "").trim();
+  const addressPostalCode = address.match(/\b(\d{6})\s*$/)?.[1] ?? "";
+  const addressLine1 = addressPostalCode ? address.replace(/\s+\d{6}\s*$/, "").trim() : address;
+  const postalCode = clean(employer("Postal Code")) || addressPostalCode;
+  const status = (value: string) => {
+    const cleaned = clean(value).replace(/\s+/g, " ");
+    return /singapore\s+permament\s+resident/i.test(cleaned)
+      ? "Singapore Permanent Resident"
+      : cleaned;
+  };
+  const familyLines = contractSection(text, "FAMILY MEMBERS", "=== PAGE").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const familyMembers = familyLines.flatMap((line) => {
+    const row = line.match(/^(.+?)\s+([^\s]+)\s+(\S+)\s+(\d{1,2}[\s/.-]+\d{1,2}[\s/.-]+\d{2,4})$/);
+    if (!row || /^(?:name|nr ic|relationship|dob)$/i.test(row[1])) return [];
+    const dob = parseContractDate(row[4]);
+    return [{
+      name: clean(row[1]),
+      birthCertIcFin: clean(row[2]),
+      relationship: clean(row[3]),
+      dateOfBirthDay: dob.day,
+      dateOfBirthMonth: dob.month,
+      dateOfBirthYear: dob.year,
+    }];
+  });
+
+  return {
+    maid: {
+      name: clean(maid("Maid Name")),
+      nationality: clean(maid("Nationality")),
+      workPermitNo: clean(maid("Work Permit No")),
+      finNo: clean(maid("FIN No")),
+      passportNo: clean(maid("Passport No")),
+      salary: clean(maid("Salary")),
+      numberOfOffDays: maid("Off Days").match(/\d+/)?.[0] ?? "",
+      compensationNoOffday: clean(maid("No Off-day Comp.")),
+      nameOfReplacement: clean(maid("Replaced Maid")),
+      passportOfMaid: clean(maid("Replaced Passport")),
+    },
+    agency: {
+      caseReferenceNumber: reference,
+      contractDate,
+      dateOfEmploymentDay: parseContractDate(agency("Date of Deployment")).day,
+      dateOfEmploymentMonth: parseContractDate(agency("Date of Deployment")).month,
+      dateOfEmploymentYear: parseContractDate(agency("Date of Deployment")).year,
+      invoiceNumber: clean(agency("Receipt Number")),
+      serviceFee: clean(agency("Service Fee")),
+      deposit: clean(agency("Deposit")),
+      sipFee: clean(agency("SIP Fee")),
+      medicalFee: clean(agency("Medical Fee")),
+      transportFee: clean(agency("Transport Fee")),
+      documentFee: clean(agency("Document Fee")),
+      placementFee: clean(agency("Placement Fee (Loan)")),
+      insuranceFee: clean(agency("Insurance Fee")),
+      agencyWitness: clean(agency("Agency Witness")),
+    },
+    employer: {
+      name: clean(employer("Employer Name")),
+      gender: employerGenderDob.gender,
+      dateOfBirthDay: employerGenderDob.dob.day,
+      dateOfBirthMonth: employerGenderDob.dob.month,
+      dateOfBirthYear: employerGenderDob.dob.year,
+      nationality: clean(employer("Nationality")),
+      residentialStatus: status(employer("Residential Status")),
+      nric: clean(employer("NRIC / FIN")),
+      postalCode,
+      addressLine1,
+      mobileNumber: clean(employer("Contact Mobile")),
+      residentialPhone: clean(employer("Residential Tel")),
+      email: clean(employer("Email Address")),
+      monthlyCombinedIncome: clean(employer("Monthly Income")),
+      occupation: clean(employer("Occupation")),
+      company: clean(employer("Company")),
+    },
+    spouse: {
+      name: clean(spouse("Spouse Name")),
+      gender: spouseGenderDob.gender,
+      dateOfBirthDay: spouseGenderDob.dob.day,
+      dateOfBirthMonth: spouseGenderDob.dob.month,
+      dateOfBirthYear: spouseGenderDob.dob.year,
+      nationality: clean(spouse("Nationality")),
+      residentialStatus: status(spouse("Residential Status")),
+      nric: clean(spouse("NRIC / FIN")),
+      occupation: clean(spouse("Occupation")),
+      company: clean(spouse("Company Name")),
+      mobileNumber: clean(spouse("Contact Mobile")),
+      email: clean(spouse("Email Address")),
+    },
+    familyMembers,
+  };
+}
+
+/** Parse the agency's labeled Employer Contract Details PDF locally (no AI/API call). */
+export async function extractLabeledContractPdf(file: File): Promise<LocalContractDraft | null> {
+  if (!(file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"))) return null;
+  const text = await extractPdfText(file);
+  const contractDetailsDraft = extractContractDetailsExport(text);
+  if (contractDetailsDraft) return contractDetailsDraft;
+  if (!/Employer\s+Contract\s+Details/i.test(text) || !/Reference\s+Number\s*:/i.test(text)) return null;
+
+  const entries = text.split(/\r?\n/).map((line) => line.trim().match(/^([^:]+):\s*(.*?)\s*$/)).filter((entry): entry is RegExpMatchArray => !!entry);
+  const byLabel = (label: string) => entries.filter((entry) => entry[1].trim().toLowerCase() === label.toLowerCase()).map((entry) => entry[2].trim());
+  const get = (label: string, index = 0) => byLabel(label)[index] ?? "";
+  const maidNationality = get("Nationality", 2).replace(/\s+maid$/i, "");
+  const maidNationalityOption = ["Filipino", "Indian", "Indonesian", "Myanmar", "Sri Lankan"]
+    .find((option) => option.toLowerCase() === maidNationality.toLowerCase());
+  const deployment = parseContractDate(get("Date of Deployment"));
+  const contractDateParts = parseContractDate(get("Contract Date"));
+  const contractDate = contractDateParts.day
+    ? `${contractDateParts.year}-${contractDateParts.month.padStart(2, "0")}-${contractDateParts.day.padStart(2, "0")}`
+    : get("Contract Date");
+  const birthdays = byLabel("Date of Birth");
+  const familyBirthdays = byLabel("DOB");
+  const familyNames = [get("Family Member 1"), get("Family Member 2")];
+  const employerAddress = get("Address");
+  const postalCodeMatch = employerAddress.match(/\b(\d{6})\s*$/);
+  const addressLine1 = postalCodeMatch
+    ? employerAddress.slice(0, postalCodeMatch.index).trim().replace(/[,\s]+$/, "")
+    : employerAddress;
+  const familyMembers = familyNames.flatMap((name, index) => {
+    if (!name) return [];
+    const dob = parseContractDate(familyBirthdays[index] ?? "");
+    return [{ name, relationship: "", birthCertIcFin: "", dateOfBirthDay: dob.day, dateOfBirthMonth: dob.month, dateOfBirthYear: dob.year }];
+  });
+  return {
+    maid: {
+      name: get("Maid Name"),
+      nationality: maidNationalityOption ? `${maidNationalityOption} maid` : maidNationality,
+      salary: get("Salary"),
+      numberOfOffDays: get("Off-days"), compensationNoOffday: get("No Off-day Compensation"),
+    },
+    agency: {
+      caseReferenceNumber: get("Reference Number"),
+      contractDate,
+      dateOfEmploymentDay: deployment.day, dateOfEmploymentMonth: deployment.month,
+      dateOfEmploymentYear: deployment.year, deposit: get("Deposit"),
+      placementFee: get("Placement Fee (Maid Loan)"), agencyWitness: get("Agency Witness"),
+    },
+    employer: {
+      name: get("Employer Name"), gender: get("Gender", 0),
+      dateOfBirthDay: parseContractDate(birthdays[0] ?? "").day,
+      dateOfBirthMonth: parseContractDate(birthdays[0] ?? "").month,
+      dateOfBirthYear: parseContractDate(birthdays[0] ?? "").year,
+      nationality: get("Nationality", 0), residentialStatus: get("Residential Status", 0),
+      addressLine1, postalCode: postalCodeMatch?.[1] ?? "",
+      typeOfResidence: normalizeResidenceType(get("Type of Residence")),
+    },
+    spouse: {
+      name: get("Spouse Name"), gender: get("Gender", 1),
+      dateOfBirthDay: parseContractDate(birthdays[1] ?? "").day,
+      dateOfBirthMonth: parseContractDate(birthdays[1] ?? "").month,
+      dateOfBirthYear: parseContractDate(birthdays[1] ?? "").year,
+      nationality: get("Nationality", 1), residentialStatus: get("Residential Status", 1),
+    },
+    familyMembers,
+  };
+}
+
 async function splitPdfForMake(file: File): Promise<Blob[]> {
   const { PDFDocument } = await import("pdf-lib");
-  let source: InstanceType<typeof PDFDocument>;
+  let source: Awaited<ReturnType<typeof PDFDocument.load>>;
   try {
     source = await PDFDocument.load(await file.arrayBuffer());
   } catch {

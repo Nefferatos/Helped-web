@@ -465,28 +465,41 @@ const AgencyProfile = () => {
   const isMobile = width < 768;
   const isTablet = width < 1100;
 
+  const loadSummary = async () => {
+    try {
+      const response = await fetch("/api/company/profile-summary", {
+        headers: getAgencyAdminAuthHeaders(),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) return;
+      const s = (await response.json().catch(() => ({}))) as Partial<AgencySummary>;
+      setSummary({
+        publicMaids: s.publicMaids ?? 0, hiddenMaids: s.hiddenMaids ?? 0,
+        totalMaids: s.totalMaids ?? 0, maidsWithPhotos: s.maidsWithPhotos ?? 0,
+        enquiries: s.enquiries ?? 0, unreadEnquiries: s.unreadEnquiries ?? s.enquiries ?? 0,
+        totalEnquiries: s.totalEnquiries ?? 0, momPersonnel: s.momPersonnel ?? 0,
+        testimonials: s.testimonials ?? 0, galleryImages: s.galleryImages ?? 0,
+      });
+    } catch {
+      // The profile itself remains usable while optional counts are unavailable.
+    }
+  };
+
   const load = async () => {
     try {
       setIsLoading(true); setLoadError(null);
-      const [r, rs] = await Promise.all([
-        fetch("/api/company",         { headers: getAgencyAdminAuthHeaders() }),
-        fetch("/api/company/summary", { headers: getAgencyAdminAuthHeaders() }),
-      ]);
+      // Do not gate the profile on the optional summary request. Its counts can
+      // be slower than the profile payload and used to leave the whole page blank.
+      void loadSummary();
+      const r = await fetch("/api/company", {
+        headers: getAgencyAdminAuthHeaders(),
+        signal: AbortSignal.timeout(20_000),
+      });
       const data = (await r.json().catch(() => ({}))) as Partial<CompanyResponse> & { error?: string };
       if (!r.ok || !data.companyProfile) throw new Error(data.error || "Failed to load profile");
       setCompany(data.companyProfile);
       setMomPersonnel(data.momPersonnel ?? []);
       setTestimonials(data.testimonials ?? []);
-      if (rs.ok) {
-        const s = (await rs.json().catch(() => ({}))) as Partial<AgencySummary>;
-        setSummary({
-          publicMaids: s.publicMaids ?? 0, hiddenMaids: s.hiddenMaids ?? 0,
-          totalMaids: s.totalMaids ?? 0, maidsWithPhotos: s.maidsWithPhotos ?? 0,
-          enquiries: s.enquiries ?? 0, unreadEnquiries: s.unreadEnquiries ?? s.enquiries ?? 0,
-          totalEnquiries: s.totalEnquiries ?? 0, momPersonnel: s.momPersonnel ?? 0,
-          testimonials: s.testimonials ?? 0, galleryImages: s.galleryImages ?? 0,
-        });
-      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Failed to load";
       setLoadError(msg); toast.error(msg);

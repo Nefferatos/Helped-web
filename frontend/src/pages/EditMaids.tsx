@@ -789,20 +789,6 @@ const EditMaids = () => {
     return () => window.clearTimeout(timer);
   }, [maids, nowMs]);
 
-  const pendingReloadRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const scheduleBackgroundReload = useCallback((delayMs = 1500) => {
-    if (pendingReloadRef.current) clearTimeout(pendingReloadRef.current);
-    pendingReloadRef.current = setTimeout(() => {
-      startTransition(() => {
-        setListRefreshKey((v) => v + 1);
-      });
-    }, delayMs);
-  }, []);
-
-  useEffect(() => () => {
-    if (pendingReloadRef.current) clearTimeout(pendingReloadRef.current);
-  }, []);
-
   useEffect(() => {
     if (!menuSearch.trim()) { setMenuSearchResults([]); setMenuSearchOpen(false); return; }
     const controller = new AbortController();
@@ -1215,14 +1201,21 @@ const EditMaids = () => {
     const targetRefs = new Set(targets.map((maid) => maid.referenceCode));
     if (targetRefs.size === 0) return;
 
+    optimisticDeletedRefsRef.current = new Set([
+      ...optimisticDeletedRefsRef.current,
+      ...targetRefs,
+    ]);
+    writeOptimisticDeletedMaidRefs(optimisticDeletedRefsRef.current);
     removeManyLocal(targetRefs);
 
     try {
       const results = await Promise.allSettled(targets.map((maid) => deleteMaid(maid.referenceCode)));
       const failedTargets = targets.filter((_, index) => results[index].status === "rejected");
+      const failedRefs = new Set(failedTargets.map((maid) => maid.referenceCode));
+      failedRefs.forEach((referenceCode) => optimisticDeletedRefsRef.current.delete(referenceCode));
+      writeOptimisticDeletedMaidRefs(optimisticDeletedRefsRef.current);
 
       if (failedTargets.length > 0) {
-        const failedRefs = new Set(failedTargets.map((maid) => maid.referenceCode));
         setMaids((prev) => [...failedTargets, ...prev.filter((maid) => !failedRefs.has(maid.referenceCode))]);
         setTotalMaids((prev) => prev + failedTargets.length);
         clearMaidPageCache();
@@ -1232,9 +1225,22 @@ const EditMaids = () => {
       const deletedCount = targets.length - failedTargets.length;
       if (deletedCount > 0) {
         toast.success(`${deletedCount} maid${deletedCount !== 1 ? "s" : ""} deleted`);
-        scheduleBackgroundReload(400);
+        // Re-fetch the current page so the next maid fills the removed card's
+        // slot instead of leaving a short page until the user reloads.
+        clearMaidPageCache();
+        setListRefreshKey((value) => value + 1);
+        window.setTimeout(() => {
+          targetRefs.forEach((referenceCode) => {
+            if (!failedRefs.has(referenceCode)) optimisticDeletedRefsRef.current.delete(referenceCode);
+          });
+          writeOptimisticDeletedMaidRefs(optimisticDeletedRefsRef.current);
+          clearMaidPageCache();
+          setListRefreshKey((value) => value + 1);
+        }, 20_000);
       }
     } catch (error) {
+      targetRefs.forEach((referenceCode) => optimisticDeletedRefsRef.current.delete(referenceCode));
+      writeOptimisticDeletedMaidRefs(optimisticDeletedRefsRef.current);
       setMaids((prev) => [...targets, ...prev.filter((maid) => !targetRefs.has(maid.referenceCode))]);
       setTotalMaids((prev) => prev + targets.length);
       clearMaidPageCache();

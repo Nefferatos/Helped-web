@@ -2632,6 +2632,23 @@ const updateMaidVisibilityInSupabaseAppData = async (
   return payload ? normalizeMaid(payload) : null;
 };
 
+const deleteMaidFromSupabaseAppData = async (
+  config: SupabaseAppDataConfig,
+  referenceCode: string,
+): Promise<boolean | null> => {
+  const result = await tryCallSupabaseRpc<{ deleted?: boolean }>(
+    config,
+    "delete_app_maid_fast",
+    {
+      p_app_id: config.rowId,
+      p_reference_code: normalizeReferenceCode(referenceCode),
+    },
+  );
+  if (result === null) return null;
+  bustAppDataCache();
+  return result.deleted === true;
+};
+
 const createMaidInSupabaseAppData = async (
   config: SupabaseAppDataConfig,
   payload: Omit<MaidRecord, "id" | "createdAt" | "updatedAt">,
@@ -7896,6 +7913,58 @@ app.get(
   },
 );
 
+app.get("/api/dashboard/activity", requireAgencyAdminAuth, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const config = getSupabaseAppDataConfig(c.env);
+  if (config) {
+    const firstMonth = new Date();
+    firstMonth.setDate(1);
+    firstMonth.setHours(0, 0, 0, 0);
+    firstMonth.setMonth(firstMonth.getMonth() - 5);
+    const fastActivity = await tryCallSupabaseRpc<{
+      maids: Array<{ createdAt?: string; isPublic?: boolean }>;
+      applicants: Array<{ appliedAt?: string; createdAt?: string }>;
+      enquiries: Array<{ createdAt?: string }>;
+      contracts: Array<{ createdAt?: string }>;
+    }>(config, "get_helped_dashboard_activity", {
+      p_app_id: config.rowId,
+      p_agency_id: admin.agencyId,
+      p_since: firstMonth.toISOString(),
+    });
+    if (fastActivity) return c.json(fastActivity);
+  }
+
+  const data = await loadData(c.env, { readOnly: true });
+  const firstMonth = new Date();
+  firstMonth.setDate(1);
+  firstMonth.setHours(0, 0, 0, 0);
+  firstMonth.setMonth(firstMonth.getMonth() - 5);
+  const firstMonthMs = firstMonth.getTime();
+  const isRecent = (value?: string) => {
+    if (!value) return false;
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) && parsed >= firstMonthMs;
+  };
+
+  // This endpoint supplies only the six-month chart. Keep its response small
+  // and avoid asking the browser to download every dashboard list/page.
+  return c.json({
+    maids: data.maids
+      .filter((maid) => (maid.agencyId ?? 1) === admin.agencyId && isRecent(maid.createdAt))
+      .map(({ createdAt, isPublic }) => ({ createdAt, isPublic })),
+    applicants: data.ats.applications
+      .filter((applicant) => applicant.agencyId === admin.agencyId && applicant.source !== "synced_from_maid" && isRecent(applicant.appliedAt ?? applicant.createdAt))
+      .map(({ appliedAt, createdAt }) => ({ appliedAt, createdAt })),
+    enquiries: data.enquiries
+      .filter((enquiry) => (enquiry.agencyId ?? 1) === admin.agencyId && isRecent(enquiry.createdAt))
+      .map(({ createdAt }) => ({ createdAt })),
+    contracts: data.employers
+      .filter((employer) => (employer.agencyId ?? 1) === admin.agencyId && isRecent(employer.createdAt))
+      .map(({ createdAt }) => ({ createdAt })),
+    generatedAt: now(),
+  });
+}));
+
 app.get("/api/dashboard/actions", requireAgencyAdminAuth, async (c) => {
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const config = getSupabaseAppDataConfig(c.env);
@@ -7941,6 +8010,47 @@ app.get(
       companyProfile: data.companyProfile,
       momPersonnel: data.momPersonnel,
       testimonials: data.testimonials,
+    });
+  }),
+);
+
+app.get(
+  "/api/company/profile-summary",
+  requireAgencyAdminAuth,
+  safeApi(async (c) => {
+    const config = getSupabaseAppDataConfig(c.env);
+    if (config) {
+      const fastSummary = await tryCallSupabaseRpc<Record<string, number>>(
+        config,
+        "get_helped_company_profile_summary",
+        { p_app_id: config.rowId },
+      );
+      if (fastSummary) return c.json(fastSummary);
+    }
+
+    // Compatibility fallback for databases before the compact summary RPC.
+    const data = await loadData(c.env, { readOnly: true });
+    const publicMaids = data.maids.filter((maid) => maid.isPublic).length;
+    const unreadEnquiries = data.enquiries.filter((enquiry) => !enquiry.viewedAt).length;
+    const unreadAgencyChats = data.chatMessages.filter(
+      (message) => message.senderRole === "client" && !message.readByAgency,
+    ).length;
+    return c.json({
+      publicMaids,
+      hiddenMaids: data.maids.length - publicMaids,
+      totalMaids: data.maids.length,
+      maidsWithPhotos: data.maids.filter((maid) => maid.hasPhoto || Boolean(
+        (Array.isArray(maid.photoDataUrls) && maid.photoDataUrls.length > 0) || maid.photoDataUrl,
+      )).length,
+      enquiries: unreadEnquiries,
+      unreadEnquiries,
+      totalEnquiries: data.enquiries.length,
+      requests: data.directSales.length,
+      pendingRequests: data.directSales.filter((item) => item.status === "pending").length,
+      unreadAgencyChats,
+      momPersonnel: data.momPersonnel.length,
+      testimonials: data.testimonials.length,
+      galleryImages: data.companyProfile.gallery_image_data_urls?.length ?? 0,
     });
   }),
 );
@@ -9419,8 +9529,19 @@ app.delete(
   "/api/maids/:referenceCode",
   requireAgencyAdminAuth,
   safeApi(async (c) => {
-    const data = await loadData(c.env);
     const referenceCode = normalizeReferenceCode(c.req.param("referenceCode"));
+    const config = getSupabaseAppDataConfig(c.env);
+    if (config && !isNormalizedSupabaseEnabled(c.env)) {
+      const deleted = await deleteMaidFromSupabaseAppData(config, referenceCode);
+      if (deleted !== null) {
+        if (!deleted) return c.json({ error: "Maid not found" }, 404);
+        return c.json({ message: "Maid deleted successfully" });
+      }
+      // Older Supabase projects without the targeted delete RPC keep working
+      // through the existing app_data save path below.
+    }
+
+    const data = await loadData(c.env);
     const existing = data.maids.find(
       (maid) => maid.referenceCode === referenceCode,
     );
@@ -9476,6 +9597,114 @@ app.get(
       return c.json({ error: "Employer not found" }, 404);
     }
     return c.json({ employer });
+  }),
+);
+
+type EmployerContractImportInput = {
+  maid?: Record<string, unknown>;
+  agency?: Record<string, unknown>;
+  employer?: Record<string, unknown>;
+  spouse?: Record<string, unknown>;
+  familyMembers?: Array<Record<string, unknown>>;
+  notificationDate?: Record<string, unknown>;
+};
+
+const createEmployerContractInData = (
+  data: AppData,
+  input: EmployerContractImportInput,
+  agencyId: number,
+): EmployerContractRecord => {
+  const id = data.counters.employers++;
+  let refCode = formatEmployerRefCode(id);
+  while (data.employers.some((item) => item.refCode === refCode && (item.agencyId ?? 1) === agencyId)) {
+    refCode = formatEmployerRefCode(data.counters.employers++);
+  }
+  const maid = input.maid && typeof input.maid === "object" ? input.maid : {};
+  const employer = input.employer && typeof input.employer === "object" ? input.employer : {};
+  const sourceAgency = input.agency && typeof input.agency === "object" ? input.agency : {};
+  const agency = {
+    ...sourceAgency,
+    caseReferenceNumber: toTrimmedString(sourceAgency.caseReferenceNumber) || refCode,
+  };
+  const createdAt = now();
+  const employerRecord: EmployerContractRecord = {
+    id,
+    agencyId,
+    refCode,
+    maid,
+    agency,
+    employer,
+    spouse: input.spouse && typeof input.spouse === "object" ? input.spouse : {},
+    familyMembers: Array.isArray(input.familyMembers) ? input.familyMembers : [],
+    notificationDate: input.notificationDate && typeof input.notificationDate === "object" ? input.notificationDate : {},
+    documents: [],
+    createdAt,
+    updatedAt: createdAt,
+  };
+  data.employers.unshift(employerRecord);
+
+  const contractId = data.counters.employmentContracts++;
+  data.employmentContracts.unshift(normalizeEmploymentContractRecord({
+    id: contractId,
+    refCode,
+    employerRefCode: refCode,
+    employerId: id,
+    maidId: toNullableNumber((maid as { id?: unknown }).id) ?? toNullableNumber((maid as { maidId?: unknown }).maidId),
+    maidReferenceCode: toTrimmedString((maid as { referenceCode?: unknown }).referenceCode),
+    maidName: toTrimmedString((maid as { fullName?: unknown }).fullName) || toTrimmedString((maid as { name?: unknown }).name),
+    employerName: toTrimmedString((employer as { name?: unknown }).name),
+    caseReferenceNumber: toTrimmedString((agency as { caseReferenceNumber?: unknown }).caseReferenceNumber),
+    contractDate: toTrimmedString((agency as { contractDate?: unknown }).contractDate),
+    serviceFee: toTrimmedString((agency as { serviceFee?: unknown }).serviceFee),
+    placementFee: toTrimmedString((agency as { placementFee?: unknown }).placementFee),
+    agencyWitness: toTrimmedString((agency as { agencyWitness?: unknown }).agencyWitness),
+    employerSnapshot: employer,
+    maidSnapshot: maid,
+    createdAt,
+    updatedAt: createdAt,
+  }, refCode));
+  return employerRecord;
+};
+
+app.post(
+  "/api/employers/bulk",
+  requireAgencyAdminAuth,
+  canManageAgencyRecords,
+  safeApi(async (c) => {
+    const body = await parseBody<{ contracts?: EmployerContractImportInput[] }>(c.req.raw);
+    const contracts = body?.contracts;
+    if (!Array.isArray(contracts) || contracts.length === 0 || contracts.length > 25) {
+      return c.json({ error: "Provide between 1 and 25 contract PDFs." }, 400);
+    }
+    const admin = c.get("agencyAdmin") as AgencyAdminRecord | undefined;
+    if (!admin) return c.json({ error: "Unauthorized" }, 401);
+    const data = await loadData(c.env);
+    const knownReferences = new Set(data.employers
+      .filter((item) => (item.agencyId ?? 1) === admin.agencyId)
+      .map((item) => toTrimmedString((item.agency as { caseReferenceNumber?: unknown }).caseReferenceNumber).toLowerCase())
+      .filter(Boolean));
+
+    for (const [index, contract] of contracts.entries()) {
+      const employerName = toTrimmedString(contract.employer?.name);
+      const caseReference = toTrimmedString(contract.agency?.caseReferenceNumber);
+      if (!employerName || !caseReference) {
+        return c.json({ error: `Contract ${index + 1} is missing Employer Name or Case Reference Number.` }, 400);
+      }
+      const key = caseReference.toLowerCase();
+      if (knownReferences.has(key)) {
+        return c.json({ error: `Case Reference Number ${caseReference} is already in the contracts list or this batch.` }, 409);
+      }
+      knownReferences.add(key);
+    }
+
+    const created = contracts.map((contract) => createEmployerContractInData(data, contract, admin.agencyId));
+    await saveData(c.env, data);
+    return c.json({
+      employers: created.map((employer) => ({
+        refCode: employer.refCode,
+        caseReferenceNumber: toTrimmedString((employer.agency as { caseReferenceNumber?: unknown }).caseReferenceNumber),
+      })),
+    });
   }),
 );
 
@@ -12120,8 +12349,24 @@ app.get("/api/operations-board/summary", requireAgencyAdminAuth, canReviewAgency
   const next72Hours = new Date(Date.now() + 72 * 60 * 60_000).toISOString();
   // Keep each source independent: a missing/permission-blocked checklist table
   // must not hide applicant, employer, interview, or placement counts.
-  const [dataResult, tasksResult, interviewsResult, flightsResult, placementsResult] = await Promise.allSettled([
-    loadData(c.env, { readOnly: true }),
+  const [countsResult, tasksResult, interviewsResult, flightsResult, placementsResult] = await Promise.allSettled([
+    (async () => {
+      type CoreCounts = { totalApplicants: number; totalEmployers: number; newInquiries: number };
+      const fastCounts = await tryCallSupabaseRpc<CoreCounts>(config, "get_helped_operations_dashboard_counts", {
+        p_app_id: config.rowId,
+        p_agency_id: admin.agencyId,
+      });
+      if (fastCounts) return fastCounts;
+
+      // Keep compatibility with databases where the optional count RPC has
+      // not been installed yet. The RPC avoids downloading this full blob.
+      const data = await loadData(c.env, { readOnly: true });
+      return {
+        totalApplicants: data.ats.applications.filter((item) => item.agencyId === admin.agencyId).length,
+        totalEmployers: data.employers.filter((item) => (item.agencyId ?? 1) === admin.agencyId).length,
+        newInquiries: data.enquiries.filter((item) => (item.agencyId ?? 1) === admin.agencyId && (!item.status || item.status === "new")).length,
+      } satisfies CoreCounts;
+    })(),
     fetchSupabaseTableRows<{ task_key: string; status: string; due_at: string | null }>(config, "deployment_tasks", {
       select: "task_key,status,due_at", filters: { agency_id: admin.agencyId }, limit: 5000,
     }),
@@ -12149,12 +12394,12 @@ app.get("/api/operations-board/summary", requireAgencyAdminAuth, canReviewAgency
       console.error(`Operations summary source failed (${label}):`, result.reason);
     }
   };
-  noteUnavailable("applicant, employer, and enquiry counts", dataResult);
+  noteUnavailable("applicant, employer, and enquiry counts", countsResult);
   noteUnavailable("checklist task counts", tasksResult);
   noteUnavailable("upcoming interview count", interviewsResult);
   noteUnavailable("arrival count", flightsResult);
   noteUnavailable("active placement count", placementsResult);
-  const data = dataResult.status === "fulfilled" ? dataResult.value : null;
+  const coreCounts = countsResult.status === "fulfilled" ? countsResult.value : null;
   const tasks = tasksResult.status === "fulfilled" ? tasksResult.value : null;
   const interviewsResponse = interviewsResult.status === "fulfilled" ? interviewsResult.value : null;
   const flightsResponse = flightsResult.status === "fulfilled" ? flightsResult.value : null;
@@ -12166,10 +12411,10 @@ app.get("/api/operations-board/summary", requireAgencyAdminAuth, canReviewAgency
   return c.json({
     generatedAt: currentIso,
     unavailable,
-    totalApplicants: data ? data.ats.applications.filter((item) => item.agencyId === admin.agencyId).length : null,
-    totalEmployers: data ? data.employers.filter((item) => (item.agencyId ?? 1) === admin.agencyId).length : null,
+    totalApplicants: coreCounts?.totalApplicants ?? null,
+    totalEmployers: coreCounts?.totalEmployers ?? null,
     activePlacements: placements ? placements.filter((item) => !["COMPLETED", "CANCELLED", "WITHDRAWN"].includes(item.status.toUpperCase())).length : null,
-    newInquiries: data ? data.enquiries.filter((item) => (item.agencyId ?? 1) === admin.agencyId && (!item.status || item.status === "new")).length : null,
+    newInquiries: coreCounts?.newInquiries ?? null,
     upcomingInterviews: interviewsResponse?.length ?? null,
     contractsAwaitingSignatures: tasks ? unfinished("contract_signature").length : null,
     momApplicationsPending: tasks ? hasKey(/^mom_application/).length : null,
@@ -25250,10 +25495,16 @@ app.post("/api/pdf-autofill", requireAgencyAdminAuth, async (c) => {
   const makeWebhookToken = autofillScenario === "pdf_autofill"
     ? c.env.MAKE_PDF_AUTOFILL_WEBHOOK_TOKEN?.trim()
     : undefined;
-  if (makeOnly && !makeWebhookUrl) {
+  // The Add Maid PDF flow already extracts text in the browser, so it can
+  // safely use the configured model if Make is temporarily unavailable.
+  const canFallbackFromMake = autofillScenario === "pdf_autofill" && !requestedVision
+    && Boolean(openaiKey || anthropicKey || c.env.AI);
+  let fallbackFromMake = false;
+  if (makeOnly && !makeWebhookUrl && !canFallbackFromMake) {
     const serviceName = autofillScenario === "contract_autofill" ? "contract draft" : "PDF";
     return c.json({ error: `The Make ${serviceName} autofill service is not connected. Please contact your administrator.` }, 503);
   }
+  if (makeOnly && !makeWebhookUrl && canFallbackFromMake) fallbackFromMake = true;
   if (typeof body.fileDataBase64 === "string" && body.fileDataBase64.length > 4_000_000) {
     return c.json({ error: "The attached file is too large for Make autofill. Use a smaller image or scanned PDF." }, 413);
   }
@@ -25298,36 +25549,42 @@ app.post("/api/pdf-autofill", requireAgencyAdminAuth, async (c) => {
         signal: AbortSignal.timeout(55_000),
       });
       const rawBody = await response.text();
-      let result: { content?: unknown; finish_reason?: unknown; error?: unknown };
+      let result: { content?: unknown; finish_reason?: unknown; error?: unknown } = {};
       try {
         result = JSON.parse(rawBody) as { content?: unknown; finish_reason?: unknown; error?: unknown };
       } catch {
         console.error(`[pdf-autofill] Make webhook returned non-JSON (status ${response.status}):`, rawBody.slice(0, 500));
-        return c.json({ error: `Make ${autofillServiceName} autofill failed with HTTP ${response.status}. Check the matching Make scenario's execution history.` }, 502);
+        if (canFallbackFromMake && response.status >= 500) fallbackFromMake = true;
+        else return c.json({ error: `Make ${autofillServiceName} autofill failed with HTTP ${response.status}. Check the matching Make scenario's execution history.` }, 502);
       }
-      if (!response.ok || typeof result.error === "string") {
+      if (!fallbackFromMake && (!response.ok || typeof result.error === "string")) {
         console.error(`[pdf-autofill] Make webhook returned error: status=${response.status}, body=`, rawBody.slice(0, 500));
-        return c.json({ error: typeof result.error === "string" ? result.error : `Make ${autofillServiceName} autofill failed (${response.status})` }, 502);
+        if (canFallbackFromMake && response.status >= 500) fallbackFromMake = true;
+        else return c.json({ error: typeof result.error === "string" ? result.error : `Make ${autofillServiceName} autofill failed (${response.status})` }, 502);
       }
-      if (typeof result.content !== "string" || !result.content.trim()) {
+      if (!fallbackFromMake && (typeof result.content !== "string" || !result.content.trim())) {
         console.error("[pdf-autofill] Make webhook returned empty content:", rawBody.slice(0, 500));
-        return c.json({ error: `Make ${autofillServiceName} autofill returned an empty response` }, 502);
+        if (canFallbackFromMake && response.status >= 500) fallbackFromMake = true;
+        else return c.json({ error: `Make ${autofillServiceName} autofill returned an empty response` }, 502);
       }
-      return c.json({
-        content: result.content,
-        finish_reason: typeof result.finish_reason === "string" ? result.finish_reason : "stop",
-      });
+      if (!fallbackFromMake) return c.json({
+          content: result.content as string,
+          finish_reason: typeof result.finish_reason === "string" ? result.finish_reason : "stop",
+        });
     } catch (error) {
-      const message = error instanceof Error && error.name === "TimeoutError"
-        ? `Make ${autofillServiceName} autofill timed out. Please try a smaller file.`
-        : `Make ${autofillServiceName} autofill is unavailable. Please try again.`;
       console.error("[pdf-autofill] Make webhook error:", error instanceof Error ? error.message : String(error));
-      return c.json({ error: message }, 502);
+      if (canFallbackFromMake) fallbackFromMake = true;
+      else {
+        const message = error instanceof Error && error.name === "TimeoutError"
+          ? `Make ${autofillServiceName} autofill timed out. Please try a smaller file.`
+          : `Make ${autofillServiceName} autofill is unavailable. Please try again.`;
+        return c.json({ error: message }, 502);
+      }
     }
   }
 
   // ── OpenAI-compatible path (Cline / Kimi / OpenRouter) ──────────────
-  if (makeOnly) {
+  if (makeOnly && !fallbackFromMake) {
     return c.json({ error: "The Make autofill service is not connected. Please contact your administrator." }, 503);
   }
 

@@ -19,7 +19,8 @@ import { downloadMergedEmployerPdf, openEmployerDocument, printMergedEmployerPdf
 import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
 import { adminPath } from "@/lib/routes";
 import { getExperienceBucket } from "@/lib/maids";
-import { ContractDraftAutofill } from "@/components/ContractDraftAutofill";
+import { ContractDetailsPdfImport } from "@/components/ContractDraftAutofill";
+import { extractLabeledContractPdf } from "@/pages/PdfAutofill";
 
 /* ─── types ─── */
 type UploadedFile = { name: string; url: string; category: string };
@@ -165,7 +166,7 @@ const phoneInp = "h-10 w-full rounded-lg border border-gray-200 bg-gray-50 px-3 
 
 /* ─── Two-column field layout ─── */
 function Field2({ label, required, hint, children, half }: {
-  label: string; required?: boolean; hint?: string; children: React.ReactNode; half?: boolean;
+  label: React.ReactNode; required?: boolean; hint?: string; children: React.ReactNode; half?: boolean;
 }) {
   return (
     <div className={`flex flex-col gap-1 ${half ? "" : ""}`}>
@@ -339,10 +340,11 @@ const CategoryFileUpload = ({ category, hasTemplate, refCode, uploads, onUpload,
 };
 
 /* ─── BulkUploadModal ─── */
-type BulkPendingFile = { id: string; file: File; category: string; status: "pending" | "uploading" | "done" | "error"; errorMsg?: string };
+type BulkPendingFile = { id: string; file: File; category: string; status: "pending" | "uploading" | "done" | "error"; errorMsg?: string; parsing?: boolean; imported?: boolean };
 
-const BulkUploadModal = ({ open, onClose, refCode, onUploadComplete }: {
+const BulkUploadModal = ({ open, onClose, refCode, onUploadComplete, onImportDraft }: {
   open: boolean; onClose: () => void; refCode: string; onUploadComplete: (by: Record<string, UploadedFile[]>) => void;
+  onImportDraft: (data: Record<string, unknown>) => void;
 }) => {
   const [pendingFiles, setPendingFiles] = useState<BulkPendingFile[]>([]);
   const [isDragging, setIsDragging] = useState(false);
@@ -359,7 +361,22 @@ const BulkUploadModal = ({ open, onClose, refCode, onUploadComplete }: {
     return () => { document.body.style.overflow = orig; window.removeEventListener("keydown", onKey); };
   }, [open, handleClose]);
 
-  const addFiles = (files: File[]) => setPendingFiles((p) => [...p, ...files.map((f) => ({ id: `${f.name}-${Date.now()}-${Math.random()}`, file: f, category: "", status: "pending" as const }))]);
+  const addFiles = (files: File[]) => {
+    const added = files.map((file) => ({ id: `${file.name}-${Date.now()}-${Math.random()}`, file, category: "", status: "pending" as const, parsing: file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf") }));
+    setPendingFiles((previous) => [...previous, ...added]);
+    for (const item of added) {
+      if (!item.parsing) continue;
+      void extractLabeledContractPdf(item.file).then((draft) => {
+        if (!draft) return;
+        onImportDraft(draft);
+        setPendingFiles((previous) => previous.map((file) => file.id === item.id
+          ? { ...file, category: "Standard Contract Between Maid and Employer", parsing: false, imported: true }
+          : file));
+      }).catch(() => undefined).finally(() => {
+        setPendingFiles((previous) => previous.map((file) => file.id === item.id ? { ...file, parsing: false } : file));
+      });
+    }
+  };
   const handleDrop = (e: React.DragEvent) => { e.preventDefault(); setIsDragging(false); addFiles(Array.from(e.dataTransfer.files)); };
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ""; };
   const updateCategory = (id: string, cat: string) => setPendingFiles((p) => p.map((f) => f.id === id ? { ...f, category: cat } : f));
@@ -399,7 +416,8 @@ const BulkUploadModal = ({ open, onClose, refCode, onUploadComplete }: {
     setIsUploading(false); onUploadComplete(results); toast.success("Bulk upload complete");
   };
 
-  const pendingCount = pendingFiles.filter((f) => f.status === "pending").length;
+  const pendingCount = pendingFiles.filter((f) => f.status === "pending" && !f.parsing).length;
+  const isParsingContract = pendingFiles.some((file) => file.parsing);
   const doneCount = pendingFiles.filter((f) => f.status === "done").length;
   const allDone = pendingFiles.length > 0 && pendingFiles.every((f) => f.status === "done" || f.status === "error");
 
@@ -443,7 +461,9 @@ const BulkUploadModal = ({ open, onClose, refCode, onUploadComplete }: {
                   <div className="min-w-0 flex-1 space-y-1">
                     <p className="truncate text-[16px] font-medium text-black">{pf.file.name}</p>
                     {pf.status === "error" && <p className="text-[16px] text-black">{pf.errorMsg}</p>}
-                    {pf.status === "pending" && (
+                    {pf.status === "pending" && pf.parsing && <p className="text-[12px] text-sky-700">Checking for contract details locally. No AI is used.</p>}
+                    {pf.status === "pending" && pf.imported && <p className="text-[12px] font-semibold text-emerald-700">Contract fields filled locally. Review them before saving.</p>}
+                    {pf.status === "pending" && !pf.parsing && (
                       <label className="block">
                         <span className="mb-1 block text-[16px] font-medium text-black">Assign category</span>
                         <select value={pf.category} onChange={(e) => updateCategory(pf.id, e.target.value)}
@@ -470,7 +490,7 @@ const BulkUploadModal = ({ open, onClose, refCode, onUploadComplete }: {
           <button type="button" onClick={handleClose} disabled={isUploading} className="text-[16px] font-medium text-black hover:text-black disabled:opacity-40">{allDone ? "Close" : "Cancel"}</button>
           <div className="flex items-center gap-2">
             {!allDone && doneCount > 0 && <span className="text-[16px] text-black">{doneCount}/{pendingFiles.length} done</span>}
-            <button type="button" onClick={uploadAll} disabled={pendingCount === 0 || isUploading}
+            <button type="button" onClick={uploadAll} disabled={pendingCount === 0 || isUploading || isParsingContract}
               className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-[16px] font-medium transition-all ${pendingCount > 0 && !isUploading ? "bg-emerald-600 text-white hover:bg-emerald-700" : "cursor-not-allowed bg-gray-100 text-black"}`}>
               {isUploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
               {isUploading ? "Uploading…" : pendingCount === 0 && allDone ? "All Done ✓" : `Upload ${pendingCount} File${pendingCount !== 1 ? "s" : ""}`}
@@ -639,6 +659,28 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     }
     setDirty(true);
   }, []);
+
+  const handleLocalContractImport = useCallback((data: Record<string, unknown>) => {
+    applyContractDraft(data);
+    const agencyData = data.agency && typeof data.agency === "object" ? data.agency as Record<string, unknown> : {};
+    const contractDateFromPdf = toText(agencyData.contractDate).trim();
+    if (contractDateFromPdf) {
+      setAgency((current) => current.contractDate === todayIsoDate()
+        ? { ...current, contractDate: contractDateFromPdf }
+        : current);
+    }
+    const documentReference = toText(agencyData.caseReferenceNumber).trim();
+    if (documentReference) {
+      setAgency((current) => isCreateMode || !current.caseReferenceNumber.trim()
+        ? { ...current, caseReferenceNumber: documentReference }
+        : current);
+      toast.success(isCreateMode || !agency.caseReferenceNumber.trim()
+        ? `Contract fields imported locally. Case reference #${documentReference} is set; review before saving.`
+        : `Contract fields imported locally. Existing case reference kept; PDF reference is #${documentReference}.`);
+    } else {
+      toast.success("Contract fields imported locally. Review them before saving.");
+    }
+  }, [agency.caseReferenceNumber, applyContractDraft, isCreateMode]);
 
   /* ── Load contract from API ── */
   useEffect(() => {
@@ -838,14 +880,15 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
 
   const ordinal = (n: number) => ["1st","2nd","3rd","4th","5th","6th","7th","8th","9th","10th"][n - 1] ?? `${n}th`;
   const maidPhoto = useMemo(() => getPrimaryPhoto(maid as unknown as Record<string, unknown>), [maid]);
-  const showStepOne = !showStepTabs || activeStep === 1;
-  const showStepTwo = !showStepTabs || activeStep === 2;
+  // Step 1 is agency information; step 2 is the maid profile.
+  const showStepOne = !showStepTabs || activeStep === 2;
+  const showStepTwo = !showStepTabs || activeStep === 1;
   const showStepThree = !showStepTabs || activeStep === 3;
   const showStepFour = !showStepTabs || activeStep === 4;
 
   const stepItems = [
-    { id: 1 as const, label: "Maid", icon: <User className="h-3.5 w-3.5" />, color: "emerald" },
-    { id: 2 as const, label: "Agency", icon: <Building2 className="h-3.5 w-3.5" />, color: "sky" },
+    { id: 1 as const, label: "Agency", icon: <Building2 className="h-3.5 w-3.5" />, color: "sky" },
+    { id: 2 as const, label: "Maid", icon: <User className="h-3.5 w-3.5" />, color: "emerald" },
     { id: 3 as const, label: "Employer", icon: <Home className="h-3.5 w-3.5" />, color: "violet" },
     { id: 4 as const, label: "Documents", icon: <FilePlus2 className="h-3.5 w-3.5" />, color: "amber" },
   ];
@@ -914,7 +957,9 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
               </div>
             </div>
           </div>
-          {mode !== "view" && <ContractDraftAutofill onApply={applyContractDraft} />}
+          {mode !== "view" && (
+            <ContractDetailsPdfImport onApply={handleLocalContractImport} />
+          )}
         </div>
 
         {/* Step tabs */}
@@ -1091,7 +1136,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                       </div>
                     )}
                   </div>
-                  {maid.referenceCode && (
+                      {maid.referenceCode && (
                     <span className="mt-1.5 rounded-lg bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
                       Ref: {maid.referenceCode}
                     </span>
@@ -1101,16 +1146,19 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
             </Panel>
 
             {showStepTabs && (
-              <div className="flex justify-end">
-                <button onClick={() => setActiveStep(2)} className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-[13px] font-bold text-white hover:bg-sky-700 transition-colors">
-                  Next: Agency Info <ChevronRight className="h-4 w-4" />
+              <div className="flex justify-between">
+                <button onClick={() => setActiveStep(1)} className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-4 py-2 text-[13px] font-bold text-gray-700 hover:bg-gray-50 transition-colors">
+                  <ChevronLeft className="h-4 w-4" /> Back to Agency
+                </button>
+                <button onClick={() => setActiveStep(3)} className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-4 py-2 text-[13px] font-bold text-white hover:bg-violet-700 transition-colors">
+                  Next: Employer Info <ChevronRight className="h-4 w-4" />
                 </button>
               </div>
             )}
           </div>
         )}
 
-        {/* ═══ STEP 2: AGENCY ═══ */}
+        {/* ═══ STEP 1: AGENCY ═══ */}
         {showStepTwo && (
           <div className="ecp-section space-y-3">
             <Panel title="Agency Information" icon={<Building2 className="h-3.5 w-3.5 text-white" />} color="sky">
@@ -1170,12 +1218,9 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
             </Panel>
 
             {showStepTabs && (
-              <div className="flex justify-between">
-                <button onClick={() => setActiveStep(1)} className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-4 py-2 text-[13px] font-bold text-gray-700 hover:bg-gray-50 transition-colors">
-                  <ChevronLeft className="h-4 w-4" /> Back
-                </button>
-                <button onClick={() => setActiveStep(3)} className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-4 py-2 text-[13px] font-bold text-white hover:bg-violet-700 transition-colors">
-                  Next: Employer Info <ChevronRight className="h-4 w-4" />
+              <div className="flex justify-end">
+                <button onClick={() => setActiveStep(2)} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-[13px] font-bold text-white hover:bg-emerald-700 transition-colors">
+                  Next: Maid Info <ChevronRight className="h-4 w-4" />
                 </button>
               </div>
             )}
@@ -1401,7 +1446,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                   <p className="text-[14px] font-bold text-amber-800 mb-2">Document preparation checklist</p>
                   <div className="grid gap-1.5 text-[12px] text-amber-700 sm:grid-cols-2">
                     {[
-                      "Save the contract first so the record receives a reference number.",
+                      "Upload a contract-details PDF to fill the form, then review and save it to the contract list.",
                       "Confirm the maid profile and employer details before uploading signed documents.",
                       "Use bulk upload for completed PDFs or Excel files and keep categories organized.",
                       "Review uploaded files before downloading, printing, or sharing the contract set.",
@@ -1497,7 +1542,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
         )}
       </div>
 
-      <BulkUploadModal open={bulkUploadOpen} onClose={() => setBulkUploadOpen(false)} refCode={refCode || agency.caseReferenceNumber || "temp"} onUploadComplete={handleBulkUploadComplete} />
+      <BulkUploadModal open={bulkUploadOpen} onClose={() => setBulkUploadOpen(false)} refCode={refCode || agency.caseReferenceNumber || "temp"} onUploadComplete={handleBulkUploadComplete} onImportDraft={handleLocalContractImport} />
 
       {showBackToTop && (
         <button type="button" onClick={scrollToTop}

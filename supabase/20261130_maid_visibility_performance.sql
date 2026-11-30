@@ -112,4 +112,59 @@ $$;
 
 grant execute on function public.update_app_maid_visibility(text, text, boolean) to service_role;
 
+-- Remove a maid with one database-side JSON update instead of transferring and
+-- rewriting the full app_data document through the Worker.
+-- Use a new function name so any existing delete_app_maid RPC is left untouched.
+create or replace function public.delete_app_maid_fast(
+  p_app_id text,
+  p_reference_code text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_data jsonb;
+  v_existing_maid jsonb;
+  v_next_maids jsonb;
+begin
+  select data into v_data
+  from public.app_data
+  where id = p_app_id
+  for update;
+
+  if v_data is null then
+    return jsonb_build_object('deleted', false);
+  end if;
+
+  select item.value into v_existing_maid
+  from jsonb_array_elements(coalesce(v_data->'maids', '[]'::jsonb)) as item(value)
+  where item.value->>'referenceCode' = p_reference_code
+  limit 1;
+
+  if v_existing_maid is null then
+    return jsonb_build_object('deleted', false);
+  end if;
+
+  select coalesce(
+    jsonb_agg(item.value order by item.ordinality),
+    '[]'::jsonb
+  )
+  into v_next_maids
+  from jsonb_array_elements(coalesce(v_data->'maids', '[]'::jsonb))
+    with ordinality as item(value, ordinality)
+  where item.value->>'referenceCode' <> p_reference_code;
+
+  update public.app_data
+  set data = jsonb_set(v_data, '{maids}', v_next_maids, true),
+      updated_at = clock_timestamp()
+  where id = p_app_id;
+
+  return jsonb_build_object('deleted', true);
+end;
+$$;
+
+grant execute on function public.delete_app_maid_fast(text, text) to service_role;
+
 commit;

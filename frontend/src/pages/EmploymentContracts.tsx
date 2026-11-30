@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "@/components/ui/sonner";
 import {
@@ -6,6 +6,9 @@ import {
   Search,
   Trash2,
   Plus,
+  Upload,
+  Loader2,
+  FileUp,
   FileText,
   User,
   Users,
@@ -21,6 +24,7 @@ import {
 import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
 import { adminPath } from "@/lib/routes";
 import { readSafeJson } from "@/lib/safeJson";
+import { extractLabeledContractPdf, type LocalContractDraft } from "@/pages/PdfAutofill";
 
 const mockEmployers = [
   {
@@ -147,6 +151,183 @@ function ConfirmModal({
   );
 }
 
+type ContractPdfImportItem = {
+  id: string;
+  file: File;
+  status: "reading" | "ready" | "saving" | "created" | "error";
+  draft?: LocalContractDraft;
+  error?: string;
+  selected: boolean;
+};
+
+function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }: {
+  open: boolean;
+  onClose: () => void;
+  existingReferences: string[];
+  onCreated: () => Promise<void>;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [items, setItems] = useState<ContractPdfImportItem[]>([]);
+  const [isReading, setIsReading] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setItems([]);
+      setIsReading(false);
+      setIsSaving(false);
+    }
+  }, [open]);
+
+  const addFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList).filter((file) => file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"));
+    if (inputRef.current) inputRef.current.value = "";
+    if (!files.length) {
+      toast.error("Choose one or more contract-details PDFs.");
+      return;
+    }
+    if (files.length > 25) {
+      toast.error("Import up to 25 PDFs per batch.");
+      return;
+    }
+    setIsReading(true);
+    const currentItems = [...items];
+    const seenRefs = new Set([
+      ...existingReferences.map((ref) => ref.trim().toLowerCase()),
+      ...currentItems.flatMap((item) => item.draft ? [String(item.draft.agency.caseReferenceNumber ?? "").trim().toLowerCase()] : []),
+    ].filter(Boolean));
+    for (const file of files) {
+      const item: ContractPdfImportItem = {
+        id: `${file.name}-${Date.now()}-${Math.random()}`,
+        file,
+        status: "reading",
+        selected: true,
+      };
+      currentItems.push(item);
+      setItems([...currentItems]);
+      try {
+        const draft = await extractLabeledContractPdf(file);
+        if (!draft) throw new Error("Unrecognized PDF. Use the labeled Employer Contract Details format.");
+        const reference = String(draft.agency.caseReferenceNumber ?? "").trim();
+        const employerName = String(draft.employer.name ?? "").trim();
+        if (!reference) throw new Error("PDF has no Case Reference Number.");
+        if (!employerName) throw new Error("PDF has no Employer Name.");
+        if (seenRefs.has(reference.toLowerCase())) throw new Error("This Case Reference Number is already in the list or this batch.");
+        seenRefs.add(reference.toLowerCase());
+        Object.assign(item, { status: "ready", draft });
+      } catch (error) {
+        Object.assign(item, { status: "error", error: error instanceof Error ? error.message : "Could not read this PDF." });
+      }
+      setItems([...currentItems]);
+    }
+    setIsReading(false);
+    if (inputRef.current) inputRef.current.value = "";
+  };
+
+  const createSelected = async () => {
+    const selectedItems = items.filter((item) => item.status === "ready" && item.selected && item.draft);
+    if (!selectedItems.length || isSaving) return;
+    setIsSaving(true);
+    const selectedIds = new Set(selectedItems.map((item) => item.id));
+    setItems((current) => current.map((entry) => selectedIds.has(entry.id) ? { ...entry, status: "saving" } : entry));
+    let receivedServerResponse = false;
+    try {
+      const response = await fetch("/api/employers/bulk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+        signal: AbortSignal.timeout(60_000),
+        body: JSON.stringify({
+          contracts: selectedItems.map((item) => ({
+            maid: item.draft!.maid,
+            agency: item.draft!.agency,
+            employer: item.draft!.employer,
+            spouse: item.draft!.spouse,
+            familyMembers: item.draft!.familyMembers,
+            notificationDate: {},
+          })),
+        }),
+      });
+      receivedServerResponse = true;
+      const result = await readSafeJson<{ employers?: Array<{ refCode?: string }>; error?: string }>(response);
+      if (!response.ok || result.employers?.length !== selectedItems.length) {
+        throw new Error(result.error || "The server did not confirm every contract in this batch.");
+      }
+      setItems((current) => current.map((entry) => selectedIds.has(entry.id) ? { ...entry, status: "created" } : entry));
+      await onCreated();
+      toast.success(`${selectedItems.length} contract${selectedItems.length === 1 ? "" : "s"} added to the Employment Contracts list.`);
+    } catch (error) {
+      const message = error instanceof DOMException && error.name === "TimeoutError"
+        ? "The batch request timed out. Refresh the contracts list before retrying; the server may have completed the save."
+        : !receivedServerResponse
+          ? "The server did not confirm the batch. Refresh the contracts list before retrying; some or all may have been saved."
+        : error instanceof Error ? error.message : "Could not create the contracts.";
+      setItems((current) => current.map((entry) => selectedIds.has(entry.id) ? { ...entry, status: "error", error: message } : entry));
+      if (error instanceof DOMException && error.name === "TimeoutError" || !receivedServerResponse) await onCreated();
+      toast.error(message);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  if (!open) return null;
+  const readyCount = items.filter((item) => item.status === "ready" && item.selected).length;
+  const statusIcon = (status: ContractPdfImportItem["status"]) => status === "reading" || status === "saving"
+    ? <Loader2 className="h-4 w-4 animate-spin text-sky-600" />
+    : status === "created" ? <CheckSquare className="h-4 w-4 text-emerald-600" />
+      : status === "error" ? <AlertTriangle className="h-4 w-4 text-red-500" />
+        : <FileText className="h-4 w-4 text-gray-400" />;
+
+  return (
+    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm" onMouseDown={(event) => { if (event.target === event.currentTarget && !isReading && !isSaving) onClose(); }}>
+      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl">
+        <div className="flex items-start justify-between gap-4 border-b border-sky-100 bg-sky-50 px-5 py-4">
+          <div>
+            <h2 className="text-lg font-bold text-gray-900">Bulk Import Contract PDFs</h2>
+            <p className="mt-1 text-sm text-gray-600">Select multiple labeled PDFs. They’re read locally, then saved together as contracts—not attached to Documents.</p>
+          </div>
+          <button type="button" disabled={isReading || isSaving} onClick={onClose} className="rounded-lg p-1 text-gray-500 hover:bg-white disabled:opacity-40" aria-label="Close bulk import"><X className="h-5 w-5" /></button>
+        </div>
+        <div className="space-y-3 overflow-y-auto p-4">
+          <button type="button" disabled={isReading || isSaving} onClick={() => inputRef.current?.click()}
+            className="flex w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-sky-200 bg-sky-50/60 px-4 py-7 text-center hover:border-sky-400 hover:bg-sky-50 disabled:opacity-50">
+            <FileUp className="h-7 w-7 text-sky-600" />
+            <span className="font-semibold text-gray-800">Choose multiple contract PDFs</span>
+            <span className="text-xs text-gray-500">Up to 25 PDFs per batch · no AI · no Documents attachment</span>
+          </button>
+          <input ref={inputRef} type="file" accept="application/pdf,.pdf" multiple className="hidden" disabled={isReading || isSaving} onChange={(event) => void addFiles(event.currentTarget.files ?? [])} />
+          {items.map((item) => {
+            const employer = String(item.draft?.employer.name ?? "").trim();
+            const maid = String(item.draft?.maid.name ?? "").trim();
+            const reference = String(item.draft?.agency.caseReferenceNumber ?? "").trim();
+            return (
+              <div key={item.id} className={`flex items-start gap-3 rounded-xl border p-3 ${item.status === "error" ? "border-red-200 bg-red-50" : item.status === "created" ? "border-emerald-200 bg-emerald-50" : "border-gray-200 bg-white"}`}>
+                <div className="pt-0.5">{item.status === "ready" ? <input type="checkbox" checked={item.selected} onChange={(event) => setItems((current) => current.map((entry) => entry.id === item.id ? { ...entry, selected: event.target.checked } : entry))} aria-label={`Select ${item.file.name}`} /> : statusIcon(item.status)}</div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-semibold text-gray-800">{item.file.name}</p>
+                  {item.status === "reading" && <p className="mt-1 text-xs text-sky-700">Reading PDF locally…</p>}
+                  {item.status === "ready" && <p className="mt-1 text-xs text-gray-600">Case Ref: <b>{reference}</b> · Employer: {employer || "—"} · Maid: {maid || "—"}</p>}
+                  {item.status === "saving" && <p className="mt-1 text-xs text-sky-700">Saving with this batch…</p>}
+                  {item.status === "created" && <p className="mt-1 text-xs font-semibold text-emerald-700">Added to the contracts list</p>}
+                  {item.error && <p className="mt-1 text-xs text-red-700">{item.error}</p>}
+                </div>
+                {!isReading && !isSaving && item.status !== "created" && <button type="button" onClick={() => setItems((current) => current.filter((entry) => entry.id !== item.id))} className="rounded p-1 text-gray-400 hover:bg-white hover:text-red-500" aria-label={`Remove ${item.file.name}`}><X className="h-4 w-4" /></button>}
+              </div>
+            );
+          })}
+        </div>
+        <div className="flex items-center justify-between gap-3 border-t border-gray-100 bg-gray-50 px-4 py-3">
+          <button type="button" disabled={isReading || isSaving} onClick={onClose} className="rounded-lg px-3 py-2 text-sm font-semibold text-gray-600 hover:bg-gray-200 disabled:opacity-40">Close</button>
+          <button type="button" disabled={readyCount === 0 || isReading || isSaving} onClick={() => void createSelected()}
+            className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40">
+            {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+            {isSaving ? "Creating contracts…" : `Create ${readyCount} Contract${readyCount === 1 ? "" : "s"}`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* ─── Maid avatar ── */
 function MaidAvatar({ name, photo }: { name: string; photo: string }) {
   const [imgError, setImgError] = useState(false);
@@ -203,6 +384,7 @@ const EmploymentContracts = () => {
   const [isMutating, setIsMutating] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [showBulkImport, setShowBulkImport] = useState(false);
 
   /* ── Selection helpers ── */
   const toggleSelect = (ref: string) => {
@@ -476,6 +658,12 @@ const EmploymentContracts = () => {
           onCancel={() => setShowDeleteModal(false)}
         />
       )}
+      <BulkContractPdfImport
+        open={showBulkImport}
+        onClose={() => setShowBulkImport(false)}
+        existingReferences={employers.map((employer) => employer.ref)}
+        onCreated={loadEmployers}
+      />
 
       <div className="ec-root space-y-5">
 
@@ -595,6 +783,13 @@ const EmploymentContracts = () => {
                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-[14px] font-bold text-white shadow-sm hover:bg-emerald-700 active:scale-95 transition-all"
               >
                 <Plus className="h-4 w-4" /> Add New Contract
+              </button>
+              <button
+                disabled={isLoading || isMutating}
+                onClick={() => setShowBulkImport(true)}
+                className="inline-flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-5 py-2.5 text-[14px] font-bold text-sky-700 shadow-sm hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-40 transition-all"
+              >
+                <Upload className="h-4 w-4" /> Bulk Import PDFs
               </button>
               <button
                 disabled={selected.size === 0 || isMutating}

@@ -236,6 +236,7 @@ export default function AgencyOperationsCenterPage({ embedded = false }: { embed
   useEffect(() => { if (activeTab === 'knowledge') void loadKnowledgeDocuments() }, [activeTab])
 
   useEffect(() => {
+    if (activeTab !== 'matching') return
     let cancelled = false
     void api<{ loginAccounts?: EmployerLoginAccount[] }>('/api/operations-board/employer-login-accounts')
       .then(({ loginAccounts }) => {
@@ -244,7 +245,7 @@ export default function AgencyOperationsCenterPage({ embedded = false }: { embed
       })
       .catch((error) => { if (!cancelled) setNotice(error instanceof Error ? error.message : 'Unable to load employer accounts') })
     return () => { cancelled = true }
-  }, [])
+  }, [activeTab])
 
   const selectedLoginAccount = employerLoginAccounts.find((account) => account.id === selectedLoginAccountId)
   const manualLinkAccount = employerLoginAccounts.find((account) => account.id === manualLinkAccountId)
