@@ -15,7 +15,7 @@ import {
   ArrowUp, FileText, FileCheck2, Printer, ChevronRight, ChevronLeft,
   Save, Users, Building2, Home, FilePlus2, AlertCircle, Wand2, Lock,
 } from "lucide-react";
-import { downloadMergedEmployerPdf, openEmployerDocument, printMergedEmployerPdf } from "@/lib/employerPdf";
+import { downloadEmployerDocuments, downloadMergedEmployerPdf, openEmployerDocument, printMergedEmployerPdf } from "@/lib/employerPdf";
 import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
 import { adminPath } from "@/lib/routes";
 import { getExperienceBucket } from "@/lib/maids";
@@ -554,6 +554,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const emptyFamilyMember = () => ({ name: "", relationship: "", birthCertIcFin: "", dateOfBirthDay: "", dateOfBirthMonth: "", dateOfBirthYear: "" });
   const [familyMembers, setFamilyMembers] = useState([emptyFamilyMember()]);
   const [selectedDocs, setSelectedDocs] = useState<Set<string>>(new Set());
+  const [isDownloadingSelected, setIsDownloadingSelected] = useState(false);
 
   // Unsaved-changes guard: becomes true once the user edits any form field.
   const [dirty, setDirty] = useState(false);
@@ -565,10 +566,18 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const allSelected = allDocKeys.length > 0 && allDocKeys.every((k) => selectedDocs.has(k));
   const toggleDoc = (key: string) => setSelectedDocs((prev) => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next; });
   const handleSelectAll = () => setSelectedDocs(allSelected ? new Set() : new Set(allDocKeys));
-  const handleDownloadSelected = () => {
+  const handleDownloadSelected = async () => {
     const toDownload = uploadedDocuments.filter((f) => selectedDocs.has(docKey(f)));
     if (!toDownload.length) { toast.error("No documents selected."); return; }
-    toDownload.forEach((file) => { const a = document.createElement("a"); a.href = file.url; a.download = file.name; a.target = "_blank"; document.body.appendChild(a); a.click(); document.body.removeChild(a); });
+    setIsDownloadingSelected(true);
+    try {
+      await downloadEmployerDocuments(toDownload, `contract-${refCode || agency.caseReferenceNumber || "documents"}.zip`);
+      if (toDownload.length > 1) toast.success(`${toDownload.length} documents downloaded in a ZIP file.`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not download the selected documents.");
+    } finally {
+      setIsDownloadingSelected(false);
+    }
   };
 
   const applyMaidResult = useCallback(async (selectedMaid: MaidSearchResult) => {
@@ -1524,10 +1533,10 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                     <Check className="h-3.5 w-3.5" />
                     {allSelected ? "Deselect All" : "Select All"}
                   </button>
-                  <button type="button" onClick={handleDownloadSelected} disabled={selectedDocs.size === 0}
+                  <button type="button" onClick={() => void handleDownloadSelected()} disabled={selectedDocs.size === 0 || isDownloadingSelected}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2 text-[13px] font-bold text-sky-700 hover:bg-sky-100 disabled:opacity-40 disabled:cursor-default transition-colors">
-                    <Download className="h-3.5 w-3.5" />
-                    Download
+                    {isDownloadingSelected ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                    {isDownloadingSelected ? "Preparing…" : "Download"}
                     {selectedDocs.size > 0 && <span className="rounded-full bg-sky-200 px-1.5 py-0.5 text-[11px] font-black">{selectedDocs.size}</span>}
                   </button>
                 </div>

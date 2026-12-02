@@ -264,6 +264,28 @@ const navItems = [
   },
 ];
 
+// Warm route chunks as the pointer reaches a sidebar link. This keeps the
+// initial application bundle small while removing the download pause on the
+// first visit to commonly used admin pages.
+const preloadAdminRoute = (path: string) => {
+  const preloaders: Record<string, () => Promise<unknown>> = {
+    [adminPath("/dashboard")]: () => import("@/pages/HomePage"),
+    [adminPath("/ai-command-center")]: () => import("@/pages/AiCommandCenterPage"),
+    [adminPath("/add-maid")]: () => import("@/pages/AddMaid"),
+    [adminPath("/edit-maids")]: () => import("@/pages/EditMaids"),
+    [adminPath("/agency-profile")]: () => import("@/pages/AgencyProfile"),
+    [adminPath("/maid-interviews")]: () => import("@/pages/MaidInterviewsPage"),
+    [adminPath("/ai-hr-interviewer")]: () => import("@/pages/AiHrInterviewerPage"),
+    [adminPath("/recruitment")]: () => import("@/pages/AtsRecruitmentPage"),
+    [adminPath("/chat-support")]: () => import("@/pages/AdminSupportChat"),
+    [adminPath("/employment-contracts")]: () => import("@/pages/EmploymentContracts"),
+    [adminPath("/enquiry")]: () => import("@/pages/AdminEnquiry"),
+    [adminPath("/requests")]: () => import("@/pages/RequestsPage"),
+    [adminPath("/referral-leads")]: () => import("@/pages/ReferralLeadsPage"),
+  };
+  void preloaders[path]?.().catch(() => {});
+};
+
 /* ─── Badge counts type ───────────────────────────────────────────────────── */
 
 type BadgeCounts = {
@@ -965,7 +987,11 @@ const SidebarContent = ({
             <div
               key={item.path}
               style={{ position: "relative" }}
-              onMouseEnter={() => setHoveredPath(item.path)}
+              onMouseEnter={() => {
+                setHoveredPath(item.path);
+                preloadAdminRoute(item.path);
+              }}
+              onFocus={() => preloadAdminRoute(item.path)}
               onMouseLeave={() => setHoveredPath(null)}
             >
               <Link
@@ -1098,10 +1124,14 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
   // ── Polling: notifications + logo ────────────────────────────────────────
   useEffect(() => {
     let active = true;
+    let loading = false;
+    let logoLoaded = Boolean(agencyLogoUrlRef.current);
 
     const loadAll = async () => {
+      if (loading || document.visibilityState === "hidden") return;
       const authHeaders = getAgencyAdminAuthHeaders();
       if (!authHeaders.Authorization) return;
+      loading = true;
 
       try {
         const currentAgencyId = agencyAdminRef.current?.agencyId;
@@ -1121,29 +1151,27 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
         let unreadApplicants = badgeCountsRef.current.unreadApplicants;
         let dedicatedNotifications: SupportNotification[] = chatNotificationsRef.current;
 
-        try {
-          const chatSummary = await fetchAdminUnreadChatCount();
-          unreadChats = chatSummary.unreadCount;
-          dedicatedNotifications = chatSummary.notifications;
-        } catch {
-          // Keep the current state during transient network hiccups.
-        }
-
         if (!isAddMaidRoute) {
-          const [summaryResult, companyResult, applicantsResult] = await Promise.allSettled([
-            fetch("/api/company/summary", {
+          const [chatResult, summaryResult, companyResult, applicantsResult] = await Promise.allSettled([
+            fetchAdminUnreadChatCount(),
+            fetch("/api/company/profile-summary", {
               headers: authHeaders,
               cache: "no-store",
             }),
-            fetch("/api/company", {
+            !logoLoaded ? fetch("/api/company", {
               headers: authHeaders,
               cache: "no-store",
-            }),
+            }) : Promise.resolve(null),
             fetch("/api/ats/applications/unread-count", {
               headers: authHeaders,
               cache: "no-store",
             }),
           ]);
+
+          if (chatResult.status === "fulfilled") {
+            unreadChats = chatResult.value.unreadCount;
+            dedicatedNotifications = chatResult.value.notifications;
+          }
 
           if (summaryResult.status === "fulfilled") {
             summaryData = (await summaryResult.value.json().catch(() => ({}))) as {
@@ -1158,12 +1186,13 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
 
           if (
             companyResult.status === "fulfilled" &&
-            companyResult.value.ok
+            companyResult.value?.ok
           ) {
             const compData = (await companyResult.value.json().catch(() => ({}))) as {
               companyProfile?: { logo_data_url?: string };
             };
             companyLogo = compData.companyProfile?.logo_data_url || "";
+            logoLoaded = true;
           }
 
           if (applicantsResult.status === "fulfilled" && applicantsResult.value.ok) {
@@ -1200,17 +1229,24 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
         setAgencyLogoUrl(companyLogo);
       } catch (err) {
         console.warn("[AppLayout] Failed to refresh admin notifications", err);
+      } finally {
+        loading = false;
       }
     };
 
     void loadAll();
-    const iv = window.setInterval(() => void loadAll(), 5000);
+    const iv = window.setInterval(() => void loadAll(), 30_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") void loadAll();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
       active = false;
       window.clearInterval(iv);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [isAddMaidRoute, location.pathname]);
+  }, [isAddMaidRoute]);
 
   useEffect(() => {
     setAgencyAdmin(getStoredAgencyAdmin());

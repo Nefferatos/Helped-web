@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { lazy, Suspense, useEffect, useState, type ComponentType, type LazyExoticComponent, type ReactNode } from "react";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { Toaster } from "@/components/ui/toaster";
@@ -124,7 +124,9 @@ const AdminShell = ({ children }: { children: ReactNode }) => {
   const shouldShow = shouldShowGlobalAiCommandCenter(location.pathname);
   return (
     <AppLayout>
-      {children}
+      <Suspense fallback={<RouteLoader />}>
+        {children}
+      </Suspense>
       {shouldShow && (
         <Suspense fallback={null}>
           <GlobalAiCommandCenter />
@@ -152,6 +154,7 @@ interface AgencyAdminMeResponse {
 const ProtectedAdminRoute = ({ children }: { children: ReactNode }) => {
   const token = getAgencyAdminToken();
   const storedAdmin = getStoredAgencyAdmin();
+  const storedAdminId = storedAdmin?.id ?? null;
   const [status, setStatus] = useState<"checking" | "allowed" | "denied">(
     token ? (storedAdmin ? "allowed" : "checking") : "denied",
   );
@@ -198,7 +201,7 @@ const ProtectedAdminRoute = ({ children }: { children: ReactNode }) => {
     return () => {
       cancelled = true;
     };
-  }, [token, storedAdmin]);
+  }, [token, storedAdminId]);
 
   if (status === "checking") {
     return (
@@ -368,46 +371,48 @@ const App = () => {
             <Route path="/auth/tiktok/callback" element={withRouteLoader(<TikTokCallback />)} />
             <Route path="/agencies" element={withRouteLoader(<AgenciesPage />)} />
             <Route path="/agencies/:id" element={withRouteLoader(<AgencyDetailsPage />)} />
-            <Route path="/agencyadmin" element={<AdminIndexRedirect />} />
             <Route path="/agencyadmin/login" element={withRouteLoader(<AgencyPortal embedded />)} />
-            <Route path="/agencyadmin/dashboard" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><HomePage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/agency-profile" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><AgencyProfile /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/agency-profile/edit" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><AgencyProfileEdit /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/settings" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><SettingsPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/technical" element={<Navigate to="/agencyadmin/settings" replace />} />
-            <Route path="/agencyadmin/chatbot-config" element={<Navigate to="/agencyadmin/settings" replace />} />
-            <Route path="/agencyadmin/add-maid" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><AddMaid /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/edit-maids" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><EditMaids /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/maid/:refCode" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><MaidProfile /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/maid/:refCode/full" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><MaidProfileFullView /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/maid/:refCode/edit" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><EditMaid /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/maid/:refCode/edit-popup" element={withRouteLoader(<ProtectedAdminRoute><EditMaid popup /></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/change-password" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><ChangePassword /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/enquiry" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><AdminEnquiry /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/requests" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><RequestsPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/requests/:requestId" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><RequestDetailsPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/telegram-broadcast" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><TelegramBroadcastPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/whatsapp-broadcast" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><WhatsAppBroadcastPage /></AdminShell></ProtectedAdminRoute>)} />
             <Route path="/dashboard/whatsapp-broadcast" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><WhatsAppBroadcastPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/referral-leads" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><ReferralLeadsPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/ai-agents" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><AiAgentsPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/ai-command-center" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><AiCommandCenterPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/ai-hr-interviewer" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><AiHrInterviewerPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/ai-marketing" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><AiDirectMarketingPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/recruitment" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><AtsRecruitmentPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/recruitment/applicant/:applicantId" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><AtsRecruitmentPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/operations" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><OperationsBoardPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/maid-interviews" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><MaidInterviewsPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/operations/placements/:placementId" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><OperationsBoardPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/operations-center" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><AgencyOperationsCenterPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/contractor-tasks" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><ContractorTasksPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/reports" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><AgencyReportsPage /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/chat-support" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><AdminSupportChat /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/employment-contracts" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><EmploymentContracts /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/employment-contracts/new" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><AddEmployment /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/employment-contracts/:refCode" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><EmploymentContractView /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/employment-contracts/:refCode/edit" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><EditEmployer /></AdminShell></ProtectedAdminRoute>)} />
-            <Route path="/agencyadmin/tiktok" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><AiAutomationPage /></AdminShell></ProtectedAdminRoute>)} />
+            <Route path="/agencyadmin/maid/:refCode/edit-popup" element={withRouteLoader(<ProtectedAdminRoute><EditMaid popup /></ProtectedAdminRoute>)} />
+            <Route path="/agencyadmin" element={<ProtectedAdminRoute><AdminShell><Outlet /></AdminShell></ProtectedAdminRoute>}>
+              <Route index element={<AdminIndexRedirect />} />
+              <Route path="dashboard" element={<HomePage />} />
+              <Route path="agency-profile" element={<AgencyProfile />} />
+              <Route path="agency-profile/edit" element={<AgencyProfileEdit />} />
+              <Route path="settings" element={<SettingsPage />} />
+              <Route path="technical" element={<Navigate to="/agencyadmin/settings" replace />} />
+              <Route path="chatbot-config" element={<Navigate to="/agencyadmin/settings" replace />} />
+              <Route path="add-maid" element={<AddMaid />} />
+              <Route path="edit-maids" element={<EditMaids />} />
+              <Route path="maid/:refCode" element={<MaidProfile />} />
+              <Route path="maid/:refCode/full" element={<MaidProfileFullView />} />
+              <Route path="maid/:refCode/edit" element={<EditMaid />} />
+              <Route path="change-password" element={<ChangePassword />} />
+              <Route path="enquiry" element={<AdminEnquiry />} />
+              <Route path="requests" element={<RequestsPage />} />
+              <Route path="requests/:requestId" element={<RequestDetailsPage />} />
+              <Route path="telegram-broadcast" element={<TelegramBroadcastPage />} />
+              <Route path="whatsapp-broadcast" element={<WhatsAppBroadcastPage />} />
+              <Route path="referral-leads" element={<ReferralLeadsPage />} />
+              <Route path="ai-agents" element={<AiAgentsPage />} />
+              <Route path="ai-command-center" element={<AiCommandCenterPage />} />
+              <Route path="ai-hr-interviewer" element={<AiHrInterviewerPage />} />
+              <Route path="ai-marketing" element={<AiDirectMarketingPage />} />
+              <Route path="recruitment" element={<AtsRecruitmentPage />} />
+              <Route path="recruitment/applicant/:applicantId" element={<AtsRecruitmentPage />} />
+              <Route path="operations" element={<OperationsBoardPage />} />
+              <Route path="maid-interviews" element={<MaidInterviewsPage />} />
+              <Route path="operations/placements/:placementId" element={<OperationsBoardPage />} />
+              <Route path="operations-center" element={<AgencyOperationsCenterPage />} />
+              <Route path="contractor-tasks" element={<ContractorTasksPage />} />
+              <Route path="reports" element={<AgencyReportsPage />} />
+              <Route path="chat-support" element={<AdminSupportChat />} />
+              <Route path="employment-contracts" element={<EmploymentContracts />} />
+              <Route path="employment-contracts/new" element={<AddEmployment />} />
+              <Route path="employment-contracts/:refCode" element={<EmploymentContractView />} />
+              <Route path="employment-contracts/:refCode/edit" element={<EditEmployer />} />
+              <Route path="tiktok" element={<AiAutomationPage />} />
+            </Route>
             <Route path="/client/change-password" element={withRouteLoader(<ClientChangePasswordPage />)} />
 
             {/* FIX: ClientPortalLayout is now imported eagerly at the top of this

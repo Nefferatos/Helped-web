@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "@/components/ui/sonner";
 import {
@@ -20,22 +20,12 @@ import {
   AlertTriangle,
   CheckSquare,
   Square,
+  ClipboardPaste,
 } from "lucide-react";
 import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
 import { adminPath } from "@/lib/routes";
 import { readSafeJson } from "@/lib/safeJson";
-import { extractLabeledContractPdf, type LocalContractDraft } from "@/pages/PdfAutofill";
-
-const mockEmployers = [
-  {
-    recordRef: "06579",
-    ref: "06579",
-    date: "01-11-2014",
-    employer: "Suresh Satyanarayana Balasubramanian",
-    spouse: "Anupama Shivaprasad",
-    maid: "Saraswathi Murugan",
-  },
-];
+import { extractLabeledContractPdf, extractLabeledContractText, type LocalContractDraft } from "@/pages/PdfAutofill";
 
 type EmployerRow = {
   recordRef: string;
@@ -51,6 +41,8 @@ type EmployerRow = {
 };
 
 const PAGE_SIZE = 20;
+
+type EmployerCounts = { total: number; employers: number | null; spouses: number | null; maids: number | null };
 
 // ─── Shared grid layout ────────────────────────────────────────────────────────
 // Must be identical in the header row and every data row.
@@ -153,7 +145,7 @@ function ConfirmModal({
 
 type ContractPdfImportItem = {
   id: string;
-  file: File;
+  name: string;
   status: "reading" | "ready" | "saving" | "created" | "error";
   draft?: LocalContractDraft;
   error?: string;
@@ -168,12 +160,15 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [items, setItems] = useState<ContractPdfImportItem[]>([]);
+  const [pastedDetails, setPastedDetails] = useState("");
   const [isReading, setIsReading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
 
   useEffect(() => {
     if (!open) {
       setItems([]);
+      setPastedDetails("");
       setIsReading(false);
       setIsSaving(false);
     }
@@ -196,32 +191,89 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
       ...existingReferences.map((ref) => ref.trim().toLowerCase()),
       ...currentItems.flatMap((item) => item.draft ? [String(item.draft.agency.caseReferenceNumber ?? "").trim().toLowerCase()] : []),
     ].filter(Boolean));
-    for (const file of files) {
-      const item: ContractPdfImportItem = {
-        id: `${file.name}-${Date.now()}-${Math.random()}`,
-        file,
-        status: "reading",
-        selected: true,
-      };
-      currentItems.push(item);
-      setItems([...currentItems]);
-      try {
-        const draft = await extractLabeledContractPdf(file);
-        if (!draft) throw new Error("Unrecognized PDF. Use the labeled Employer Contract Details format.");
-        const reference = String(draft.agency.caseReferenceNumber ?? "").trim();
-        const employerName = String(draft.employer.name ?? "").trim();
-        if (!reference) throw new Error("PDF has no Case Reference Number.");
-        if (!employerName) throw new Error("PDF has no Employer Name.");
-        if (seenRefs.has(reference.toLowerCase())) throw new Error("This Case Reference Number is already in the list or this batch.");
-        seenRefs.add(reference.toLowerCase());
-        Object.assign(item, { status: "ready", draft });
-      } catch (error) {
-        Object.assign(item, { status: "error", error: error instanceof Error ? error.message : "Could not read this PDF." });
+    let nextFileIndex = 0;
+    const readNextFile = async () => {
+      while (nextFileIndex < files.length) {
+        const file = files[nextFileIndex++];
+        const item: ContractPdfImportItem = {
+          id: `${file.name}-${Date.now()}-${Math.random()}`,
+          name: file.name,
+          status: "reading",
+          selected: true,
+        };
+        currentItems.push(item);
+        setItems([...currentItems]);
+        try {
+          const draft = await extractLabeledContractPdf(file);
+          if (!draft) throw new Error("Could not identify contract fields in this PDF. Text-based PDFs with different layouts are supported; scanned image-only PDFs need OCR.");
+          const reference = String(draft.agency.caseReferenceNumber ?? "").trim();
+          const employerName = String(draft.employer.name ?? "").trim();
+          if (!reference) throw new Error("PDF has no Case Reference Number.");
+          if (!employerName) throw new Error("PDF has no Employer Name.");
+          if (seenRefs.has(reference.toLowerCase())) throw new Error("This Case Reference Number is already in the list or this batch.");
+          seenRefs.add(reference.toLowerCase());
+          Object.assign(item, { status: "ready", draft });
+        } catch (error) {
+          Object.assign(item, { status: "error", error: error instanceof Error ? error.message : "Could not read this PDF." });
+        }
+        setItems([...currentItems]);
       }
-      setItems([...currentItems]);
+    };
+    try {
+      // A small worker pool keeps batches moving while limiting PDF.js worker
+      // memory use. One slow PDF cannot hold all the later files in the queue.
+      await Promise.all(Array.from({ length: Math.min(3, files.length) }, () => readNextFile()));
+    } finally {
+      setIsReading(false);
+      if (inputRef.current) inputRef.current.value = "";
     }
-    setIsReading(false);
-    if (inputRef.current) inputRef.current.value = "";
+  };
+
+  const addPastedDetails = () => {
+    let blocks = pastedDetails
+      .split(/^\s*(?:-{3,}|={3,}(?:\s*contract\b[^\n]*)?)\s*$/gim)
+      .map((block) => block.trim())
+      .filter(Boolean);
+    if (blocks.length === 1) {
+      const source = blocks[0];
+      const refLabels = [...source.matchAll(/^[ \t]*(?:case\s+reference\s+(?:number|no\.?|#)|case\s+ref(?:erence)?(?:\s+no\.?|#)?|ref\.?\s*no\.?|reference\s*(?:number|no\.?))\s*[:#]/gim)];
+      if (refLabels.length > 1) {
+        const starts = refLabels.map((match) => match.index ?? 0);
+        blocks = starts.map((start, index) => source.slice(start, starts[index + 1] ?? source.length).trim()).filter(Boolean);
+      }
+    }
+    if (!blocks.length) return;
+    if (blocks.length + items.length > 25) {
+      toast.error("Import up to 25 contracts per batch.");
+      return;
+    }
+    const seenRefs = new Set([
+      ...existingReferences.map((ref) => ref.trim().toLowerCase()),
+      ...items.flatMap((item) => item.draft ? [String(item.draft.agency.caseReferenceNumber ?? "").trim().toLowerCase()] : []),
+    ].filter(Boolean));
+    const added: ContractPdfImportItem[] = [];
+    for (const [index, block] of blocks.entries()) {
+      const draft = extractLabeledContractText(block);
+      const reference = String(draft?.agency.caseReferenceNumber ?? "").trim();
+      const employerName = String(draft?.employer.name ?? "").trim();
+      const name = `Pasted contract ${index + 1}`;
+      let error = "";
+      if (!draft) error = "Could not identify labeled contract fields in this text.";
+      else if (!reference) error = "No Case Reference Number found.";
+      else if (!employerName) error = "No Employer Name found.";
+      else if (seenRefs.has(reference.toLowerCase())) error = "This Case Reference Number is already in the list or this batch.";
+      if (reference) seenRefs.add(reference.toLowerCase());
+      added.push({
+        id: `${name}-${Date.now()}-${Math.random()}`,
+        name,
+        status: error ? "error" : "ready",
+        draft: error ? undefined : draft ?? undefined,
+        error: error || undefined,
+        selected: true,
+      });
+    }
+    setItems((current) => [...current, ...added]);
+    setPastedDetails("");
   };
 
   const createSelected = async () => {
@@ -289,28 +341,39 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
         </div>
         <div className="space-y-3 overflow-y-auto p-4">
           <button type="button" disabled={isReading || isSaving} onClick={() => inputRef.current?.click()}
-            className="flex w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-sky-200 bg-sky-50/60 px-4 py-7 text-center hover:border-sky-400 hover:bg-sky-50 disabled:opacity-50">
+            onDragOver={(event) => { event.preventDefault(); if (!isReading && !isSaving) setIsDragOver(true); }}
+            onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setIsDragOver(false); }}
+            onDrop={(event) => { event.preventDefault(); setIsDragOver(false); if (!isReading && !isSaving) void addFiles(event.dataTransfer.files); }}
+            className={`flex w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-7 text-center disabled:opacity-50 ${isDragOver ? "border-sky-500 bg-sky-100" : "border-sky-200 bg-sky-50/60 hover:border-sky-400 hover:bg-sky-50"}`}>
             <FileUp className="h-7 w-7 text-sky-600" />
-            <span className="font-semibold text-gray-800">Choose multiple contract PDFs</span>
+            <span className="font-semibold text-gray-800">{isDragOver ? "Drop contract PDFs here" : "Choose multiple contract PDFs or drag them here"}</span>
             <span className="text-xs text-gray-500">Up to 25 PDFs per batch · no AI · no Documents attachment</span>
           </button>
           <input ref={inputRef} type="file" accept="application/pdf,.pdf" multiple className="hidden" disabled={isReading || isSaving} onChange={(event) => void addFiles(event.currentTarget.files ?? [])} />
+          <div className="rounded-xl border border-gray-200 p-3">
+            <label htmlFor="contract-details-paste" className="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-800"><ClipboardPaste className="h-4 w-4 text-sky-600" /> Or paste contract details</label>
+            <textarea id="contract-details-paste" value={pastedDetails} onChange={(event) => setPastedDetails(event.target.value)} disabled={isReading || isSaving} rows={5} placeholder={'Paste labeled fields, for example:\nREF. NO: 06676\nEmployer Name: Jane Doe\nMaid Name: Mary Smith'} className="w-full resize-y rounded-lg border border-gray-200 p-3 text-sm text-gray-800 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100 disabled:bg-gray-50" />
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-gray-500">Paste one contract, or separate multiple contracts with --- or repeat the Case Reference Number label. Parsed locally; no AI.</p>
+              <button type="button" onClick={addPastedDetails} disabled={!pastedDetails.trim() || isReading || isSaving} className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-sky-700 px-3 py-2 text-sm font-semibold text-white hover:bg-sky-800 disabled:opacity-40"><ClipboardPaste className="h-4 w-4" /> Parse pasted details</button>
+            </div>
+          </div>
           {items.map((item) => {
             const employer = String(item.draft?.employer.name ?? "").trim();
             const maid = String(item.draft?.maid.name ?? "").trim();
             const reference = String(item.draft?.agency.caseReferenceNumber ?? "").trim();
             return (
               <div key={item.id} className={`flex items-start gap-3 rounded-xl border p-3 ${item.status === "error" ? "border-red-200 bg-red-50" : item.status === "created" ? "border-emerald-200 bg-emerald-50" : "border-gray-200 bg-white"}`}>
-                <div className="pt-0.5">{item.status === "ready" ? <input type="checkbox" checked={item.selected} onChange={(event) => setItems((current) => current.map((entry) => entry.id === item.id ? { ...entry, selected: event.target.checked } : entry))} aria-label={`Select ${item.file.name}`} /> : statusIcon(item.status)}</div>
+                <div className="pt-0.5">{item.status === "ready" ? <input type="checkbox" checked={item.selected} onChange={(event) => setItems((current) => current.map((entry) => entry.id === item.id ? { ...entry, selected: event.target.checked } : entry))} aria-label={`Select ${item.name}`} /> : statusIcon(item.status)}</div>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold text-gray-800">{item.file.name}</p>
+                  <p className="truncate text-sm font-semibold text-gray-800">{item.name}</p>
                   {item.status === "reading" && <p className="mt-1 text-xs text-sky-700">Reading PDF locally…</p>}
                   {item.status === "ready" && <p className="mt-1 text-xs text-gray-600">Case Ref: <b>{reference}</b> · Employer: {employer || "—"} · Maid: {maid || "—"}</p>}
                   {item.status === "saving" && <p className="mt-1 text-xs text-sky-700">Saving with this batch…</p>}
                   {item.status === "created" && <p className="mt-1 text-xs font-semibold text-emerald-700">Added to the contracts list</p>}
                   {item.error && <p className="mt-1 text-xs text-red-700">{item.error}</p>}
                 </div>
-                {!isReading && !isSaving && item.status !== "created" && <button type="button" onClick={() => setItems((current) => current.filter((entry) => entry.id !== item.id))} className="rounded p-1 text-gray-400 hover:bg-white hover:text-red-500" aria-label={`Remove ${item.file.name}`}><X className="h-4 w-4" /></button>}
+                {!isReading && !isSaving && item.status !== "created" && <button type="button" onClick={() => setItems((current) => current.filter((entry) => entry.id !== item.id))} className="rounded p-1 text-gray-400 hover:bg-white hover:text-red-500" aria-label={`Remove ${item.name}`}><X className="h-4 w-4" /></button>}
               </div>
             );
           })}
@@ -368,17 +431,9 @@ const EmploymentContracts = () => {
   const navigate = useNavigate();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [page, setPage] = useState(1);
-  const [employers, setEmployers] = useState<EmployerRow[]>(() =>
-    sortByRefDesc(
-      mockEmployers.map((item) => ({
-        ...item,
-        employerNationality: "",
-        spouseNationality: "",
-        maidNationality: "",
-        maidPhoto: "",
-      })),
-    ),
-  );
+  const [employers, setEmployers] = useState<EmployerRow[]>([]);
+  const [employerCounts, setEmployerCounts] = useState<EmployerCounts | null>(null);
+  const [totalResults, setTotalResults] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isMutating, setIsMutating] = useState(false);
@@ -397,43 +452,18 @@ const EmploymentContracts = () => {
   };
 
   const toggleAll = () => {
-    if (selected.size === paginatedEmployers.length) {
+    const currentPageRefs = paginatedEmployers.map((employer) => employer.recordRef);
+    if (currentPageRefs.length > 0 && currentPageRefs.every((ref) => selected.has(ref))) {
       setSelected(new Set());
     } else {
-      setSelected(new Set(paginatedEmployers.map((e) => e.recordRef)));
+      setSelected((previous) => new Set([...previous, ...currentPageRefs]));
     }
   };
 
   /* ── Filtering & pagination ── */
-  const filteredEmployers = useMemo(() => {
-    const term = searchTerm.trim().toLowerCase();
-    const filtered = term
-      ? employers.filter((r) =>
-          [
-            r.ref,
-            r.recordRef,
-            r.employer,
-            r.employerNationality,
-            r.spouse,
-            r.spouseNationality,
-            r.maid,
-            r.maidNationality,
-          ]
-            .join(" ")
-            .toLowerCase()
-            .includes(term),
-        )
-      : employers;
-    return sortByRefDesc(filtered);
-  }, [employers, searchTerm]);
-
-  const totalPages = Math.max(1, Math.ceil(filteredEmployers.length / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(totalResults / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
-
-  const paginatedEmployers = useMemo(() => {
-    const start = (currentPage - 1) * PAGE_SIZE;
-    return filteredEmployers.slice(start, start + PAGE_SIZE);
-  }, [currentPage, filteredEmployers]);
+  const paginatedEmployers = employers;
 
   useEffect(() => {
     if (page !== currentPage) setPage(currentPage);
@@ -445,11 +475,13 @@ const EmploymentContracts = () => {
   }, [searchTerm]);
 
   /* ── Load employers ── */
-  const loadEmployers = async () => {
+  const loadEmployers = useCallback(async (signal?: AbortSignal) => {
     try {
       setIsLoading(true);
       setLoadError(null);
-      const response = await fetch("/api/employers", { headers: { ...getAgencyAdminAuthHeaders() } });
+      const query = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE) });
+      if (searchTerm.trim()) query.set("search", searchTerm.trim());
+      const response = await fetch(`/api/employers/list?${query.toString()}`, { headers: { ...getAgencyAdminAuthHeaders() }, signal });
       const data = await readSafeJson<{
         employers?: Array<{
           refCode?: string;
@@ -460,10 +492,12 @@ const EmploymentContracts = () => {
           employer?: Record<string, unknown>;
           spouse?: Record<string, unknown>;
         }>;
+        total?: number;
+        counts?: EmployerCounts;
         error?: string;
       }>(response);
       if (!response.ok) throw new Error(data.error || "Failed to load employers");
-      if (!Array.isArray(data.employers)) return;
+      if (!Array.isArray(data.employers) || signal?.aborted) return;
 
       const rows: EmployerRow[] = data.employers.map((record) => {
         const emp = (record.employer as Record<string, unknown>) || {};
@@ -486,18 +520,26 @@ const EmploymentContracts = () => {
       });
 
       setEmployers(sortByRefDesc(rows.filter((r) => r.recordRef)));
+      setTotalResults(Number(data.total ?? 0));
+      setEmployerCounts(data.counts ?? null);
     } catch (error) {
+      if (signal?.aborted) return;
       setLoadError(
         error instanceof Error ? error.message : "Failed to load employers",
       );
     } finally {
-      setIsLoading(false);
+      if (!signal?.aborted) setIsLoading(false);
     }
-  };
+  }, [page, searchTerm]);
 
   useEffect(() => {
-    void loadEmployers();
-  }, []);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => void loadEmployers(controller.signal), searchTerm.trim() ? 250 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [loadEmployers, searchTerm]);
 
   /* ── Duplicate ── */
   const handleDuplicate = async () => {
@@ -608,6 +650,7 @@ const EmploymentContracts = () => {
       const deletedRefs = new Set(refs);
       setEmployers((current) => current.filter((item) => !deletedRefs.has(item.recordRef)));
       setSelected(new Set());
+      await loadEmployers();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to delete");
     } finally {
@@ -633,6 +676,15 @@ const EmploymentContracts = () => {
     }
     return pages;
   }, [totalPages, currentPage]);
+
+  const refreshAfterCreate = async () => {
+    setSelected(new Set());
+    if (page !== 1) {
+      setPage(1);
+      return;
+    }
+    await loadEmployers();
+  };
 
   const allSelected =
     paginatedEmployers.length > 0 &&
@@ -662,7 +714,7 @@ const EmploymentContracts = () => {
         open={showBulkImport}
         onClose={() => setShowBulkImport(false)}
         existingReferences={employers.map((employer) => employer.ref)}
-        onCreated={loadEmployers}
+        onCreated={refreshAfterCreate}
       />
 
       <div className="ec-root space-y-5">
@@ -691,7 +743,7 @@ const EmploymentContracts = () => {
             <div className="flex items-center gap-2 rounded-2xl bg-emerald-50 border border-emerald-100 px-4 py-2">
               <div className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
               <span className="text-[15px] font-bold text-emerald-800">
-                {filteredEmployers.length}
+                {employerCounts ? totalResults : isLoading ? "…" : "—"}
               </span>
               <span className="text-[13px] text-emerald-700 font-medium">
                 {searchTerm ? "matching" : "total"}
@@ -701,7 +753,7 @@ const EmploymentContracts = () => {
               <div className="flex items-center gap-2 rounded-2xl bg-gray-100 border border-gray-200 px-4 py-2">
                 <span className="text-[13px] text-gray-500 font-medium">of</span>
                 <span className="text-[15px] font-bold text-gray-800">
-                  {employers.length}
+                  {employerCounts?.total ?? "—"}
                 </span>
                 <span className="text-[13px] text-gray-500 font-medium">total</span>
               </div>
@@ -724,28 +776,28 @@ const EmploymentContracts = () => {
           {[
             {
               label: "Total Contracts",
-              value: employers.length,
+      value: employerCounts?.total ?? (isLoading ? "…" : "—"),
               color: "text-emerald-700",
               bg: "bg-emerald-50 border-emerald-100",
               icon: <FileText className="h-5 w-5 text-emerald-600" />,
             },
             {
               label: "Employers",
-              value: employers.filter((e) => e.employer).length,
+      value: employerCounts?.employers ?? (isLoading ? "…" : "—"),
               color: "text-sky-700",
               bg: "bg-sky-50 border-sky-100",
               icon: <User className="h-5 w-5 text-sky-600" />,
             },
             {
               label: "With Spouse",
-              value: employers.filter((e) => e.spouse).length,
+      value: employerCounts?.spouses ?? (isLoading ? "…" : "—"),
               color: "text-violet-700",
               bg: "bg-violet-50 border-violet-100",
               icon: <Users className="h-5 w-5 text-violet-600" />,
             },
             {
               label: "Maids Placed",
-              value: employers.filter((e) => e.maid).length,
+      value: employerCounts?.maids ?? (isLoading ? "…" : "—"),
               color: "text-amber-700",
               bg: "bg-amber-50 border-amber-100",
               icon: <Star className="h-5 w-5 text-amber-500" />,
@@ -1108,11 +1160,11 @@ const EmploymentContracts = () => {
             Showing{" "}
             <span className="font-bold text-gray-700">
               {(currentPage - 1) * PAGE_SIZE + 1}–
-              {Math.min(currentPage * PAGE_SIZE, filteredEmployers.length)}
+              {Math.min(currentPage * PAGE_SIZE, totalResults)}
             </span>{" "}
             of{" "}
             <span className="font-bold text-gray-700">
-              {filteredEmployers.length}
+              {totalResults}
             </span>{" "}
             contracts
           </p>

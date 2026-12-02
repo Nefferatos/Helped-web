@@ -304,10 +304,17 @@ export default function AgencyOperationsCenterPage({ embedded = false }: { embed
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmEmployerAccount: true }),
       })
       const { loginAccounts } = await api<{ loginAccounts?: EmployerLoginAccount[] }>('/api/operations-board/employer-login-accounts')
-      setEmployerLoginAccounts(loginAccounts ?? [])
+      const refreshedAccounts = loginAccounts ?? []
+      setEmployerLoginAccounts(refreshedAccounts)
+      // Keep the linked account selected in the matching form so placements
+      // created from this workflow carry the same employer link into the checklist.
+      setSelectedLoginAccountId(account.id)
+      setEmployerId(result.employer.id)
+      setMatches(null)
+      setPlacementCandidate(null)
       const resultText = result.alreadyExisted
-        ? `${account.name || account.email} is linked to this agency through employer record ${result.employer.refCode}.`
-        : `Created employer record ${result.employer.refCode} for ${account.name || account.email} and linked it to this agency.`
+        ? `${account.name || account.email} is linked to this agency through employer record ${result.employer.refCode} and selected for matching.`
+        : `Created employer record ${result.employer.refCode} for ${account.name || account.email}, linked it to this agency, and selected it for matching.`
       setManualLinkMessage(resultText)
     } catch (error) {
       setManualLinkMessage(error instanceof Error ? error.message : 'Could not link this employer account.')

@@ -2402,8 +2402,8 @@ const ProfileTab = memo(({ formData, setFormData, onSave, isSaving, onUploadPhot
                   onChange={(e) => setFormData((p) => ({ ...p, height: Number(e.target.value || 0) }))}
                   options={[
                     { value: "", label: "Select Height", disabled: true },
-                    ...Array.from({ length: 81 }, (_, i) => {
-                      const cm = 150 + i;
+                    ...Array.from({ length: 131 }, (_, i) => {
+                      const cm = 100 + i;
                       const totalInches = cm / 2.54;
                       const feet = Math.floor(totalInches / 12);
                       const inches = Math.round(totalInches % 12);

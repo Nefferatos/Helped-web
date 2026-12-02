@@ -28,6 +28,7 @@ type CommandCenterAction = {
 
 type ChatMessage = { id: string; role: "assistant" | "user"; content: string; actions?: CommandCenterAction[] };
 type SavedConversation = { id: string; title: string; updatedAt: number; storageKey: string };
+type CloudConversation = { id: string; title: string; created_at: string; updated_at: string };
 type BroadcastWatch = { channel: "whatsapp" | "telegram"; id: string };
 type PendingAction = {
   id: string;
@@ -277,6 +278,54 @@ export default function AiCommandCenterPage() {
   const speechUrlRef = useRef<string | null>(null);
   const speechGenerationRef = useRef(0);
   const speechRequestsRef = useRef<Set<AbortController>>(new Set());
+  const cloudHistoryReady = useRef(false);
+
+  const loadCloudConversation = useCallback(async (id: string) => {
+    try {
+      const response = await fetch(`/api/ai-command-center/conversations/${encodeURIComponent(id)}`, { headers: getAgencyAdminAuthHeaders() });
+      if (!response.ok) return null;
+      const body = await response.json() as { messages?: Array<{ id?: string; role?: string; content?: string }> };
+      return (body.messages || []).filter((m): m is { id?: string; role: "user" | "assistant"; content: string } => (m.role === "user" || m.role === "assistant") && typeof m.content === "string").map((m, i) => ({ id: m.id || `cloud-${id}-${i}`, role: m.role, content: m.content })).slice(-100);
+    } catch { return null; }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    cloudHistoryReady.current = false;
+    void (async () => {
+      try {
+        const response = await fetch("/api/ai-command-center/conversations", { headers: getAgencyAdminAuthHeaders() });
+        if (!response.ok) throw new Error(await errorMessage(response));
+        const body = await response.json() as { conversations?: CloudConversation[] };
+        if (cancelled) return;
+        const cloud = (body.conversations || []).map((item) => ({ id: item.id, title: item.title || "New chat", updatedAt: new Date(item.updated_at).getTime() || Date.now(), storageKey: `${accountStorageKey}:thread:${item.id}` }));
+        if (cloud.length) {
+          const latest = cloud[0];
+          const remoteMessages = await loadCloudConversation(latest.id);
+          if (cancelled) return;
+          setConversationList(cloud);
+          setActiveConversationId(latest.id);
+          setConversationStorageKey(latest.storageKey);
+          if (remoteMessages?.length) setMessages(remoteMessages);
+        } else {
+          // Migrate the existing browser thread into the account on first sync.
+          const localMessages = loadConversation(conversationStorageKey).filter((m) => m.id !== "welcome");
+          const id = crypto.randomUUID();
+          const migrated: SavedConversation = { id, title: conversationList[0]?.title || "New chat", updatedAt: Date.now(), storageKey: `${accountStorageKey}:thread:${id}` };
+          const create = await fetch("/api/ai-command-center/conversations", { method: "POST", headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() }, body: JSON.stringify({ id, title: migrated.title }) });
+          if (create.ok) {
+            setConversationList([migrated]); setActiveConversationId(id); setConversationStorageKey(migrated.storageKey);
+            if (localMessages.length) setMessages(localMessages);
+            if (localMessages.length) await fetch(`/api/ai-command-center/conversations/${encodeURIComponent(id)}`, { method: "PUT", headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() }, body: JSON.stringify({ title: migrated.title, messages: localMessages }) });
+          }
+        }
+        cloudHistoryReady.current = true;
+      } catch {
+        if (!cancelled) { setHistoryError("Cloud chat history is unavailable. This device copy is still saved."); cloudHistoryReady.current = true; }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [accountStorageKey, loadCloudConversation]);
 
   const loadPendingActions = useCallback(async () => {
     setQueueError("");
@@ -336,6 +385,18 @@ export default function AiCommandCenterPage() {
       setHistoryError("Chat history couldn’t be saved in this browser.");
     }
   }, [messages, conversationStorageKey, accountStorageKey]);
+  useEffect(() => {
+    if (!cloudHistoryReady.current || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(activeConversationId)) return;
+    const conversation = conversationList.find((item) => item.id === activeConversationId);
+    if (!conversation) return;
+    const timer = window.setTimeout(() => {
+      void fetch(`/api/ai-command-center/conversations/${encodeURIComponent(activeConversationId)}`, {
+        method: "PUT", headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+        body: JSON.stringify({ title: conversation.title, messages: messages.filter((m) => m.id !== "welcome").map(({ id, role, content }) => ({ id, role, content })) }),
+      }).then((response) => { if (!response.ok) throw new Error("Cloud save failed"); setHistoryError(""); }).catch(() => setHistoryError("Cloud history could not sync. This device copy is still saved."));
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [activeConversationId, conversationList, messages]);
   useEffect(() => {
     try { window.localStorage.setItem(getBroadcastWatchKey(conversationStorageKey), JSON.stringify(broadcastWatches)); } catch { /* Chat history storage warning covers unavailable local storage. */ }
   }, [broadcastWatches, conversationStorageKey]);
@@ -431,6 +492,10 @@ export default function AiCommandCenterPage() {
     setChatError("");
     setHistoryOpen(false);
     setHelpOpen(false);
+    void fetch("/api/ai-command-center/conversations", { method: "POST", headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() }, body: JSON.stringify({ id: next.id, title: next.title }) }).then(async (response) => {
+      if (!response.ok) throw new Error(await errorMessage(response));
+      cloudHistoryReady.current = true;
+    }).catch(() => setHistoryError("New chat is saved on this device and will sync when cloud history is available."));
   };
 
   const openSavedConversation = (conversation: SavedConversation) => {
@@ -440,6 +505,7 @@ export default function AiCommandCenterPage() {
     setActiveConversationId(conversation.id);
     setConversationStorageKey(conversation.storageKey);
     setMessages(loadConversation(conversation.storageKey));
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(conversation.id)) void loadCloudConversation(conversation.id).then((remote) => { if (remote?.length) setMessages(remote); });
     setBroadcastWatches(loadBroadcastWatches(conversation.storageKey));
     setInstruction("");
     setChatError("");
@@ -449,7 +515,8 @@ export default function AiCommandCenterPage() {
   const deleteConversation = (conversationId = activeConversationId) => {
     if (planning && conversationId === activeConversationId) return;
     const target = conversationList.find((conversation) => conversation.id === conversationId);
-    if (!target || !window.confirm("Delete " + target.title + " from this browser? This cannot be undone.")) return;
+    if (!target || !window.confirm("Delete " + target.title + " from your account? This cannot be undone.")) return;
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(target.id)) void fetch(`/api/ai-command-center/conversations/${encodeURIComponent(target.id)}`, { method: "DELETE", headers: getAgencyAdminAuthHeaders() }).catch(() => setHistoryError("Cloud conversation could not be deleted."));
     window.localStorage.removeItem(target.storageKey);
     window.localStorage.removeItem(getBroadcastWatchKey(target.storageKey));
     const remaining = conversationList.filter((conversation) => conversation.id !== target.id);
@@ -764,8 +831,10 @@ export default function AiCommandCenterPage() {
       const priorChats = [...conversationList]
         .filter((conversation) => conversation.id !== activeConversationId)
         .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, 15)
         .reverse();
-      const memoryLines = priorChats.flatMap((savedChat) => loadConversation(savedChat.storageKey)
+      const priorHistory = await Promise.all(priorChats.map(async (savedChat) => ({ savedChat, messages: /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(savedChat.id) ? await loadCloudConversation(savedChat.id) || loadConversation(savedChat.storageKey) : loadConversation(savedChat.storageKey) })));
+      const memoryLines = priorHistory.flatMap(({ savedChat, messages: priorMessages }) => priorMessages
         .filter((message) => message.id !== "welcome")
         .map((message) => `${savedChat.title} | ${message.role === "user" ? "You" : "Assistant"}: ${message.content.replace(/\s+/g, " ").slice(0, 420)}`));
       const memoryText = memoryLines.join("\n").slice(-6500);
@@ -779,7 +848,7 @@ export default function AiCommandCenterPage() {
       }).reverse();
       const latestUserMessage = boundedCurrentMessages.pop();
       const conversation = [...boundedCurrentMessages, ...(latestUserMessage ? [latestUserMessage] : [])];
-      const response = await fetch("/api/ai/command-center/chat", {
+        const response = await fetch("/api/ai/command-center/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
         body: JSON.stringify({ messages: conversation.map(({ role, content }) => ({ role, content })), savedChatMemory: memoryText, currentPage: `${window.location.pathname}${window.location.search}`, ...(uploadedMedia ? { attachment: uploadedMedia } : {}) }),
@@ -1033,11 +1102,11 @@ export default function AiCommandCenterPage() {
           </div>)}</div>)}
           {!historyItems.length && <p className="cc-side-label px-2 py-3 text-xs text-blue-100/80">No chats match that search.</p>}
           <button type="button" onClick={startNewConversation} className="cc-side-label mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-white/20 px-3 py-2 text-xs font-semibold text-white hover:bg-white/10"><MessageCircle className="h-3.5 w-3.5"/>New chat</button>
-        </div> : <div className="cc-side-caption mt-auto px-2 pb-1 pt-8 text-xs leading-5 text-blue-100/80">Your agency assistant<br/>Chat history stays saved on this device.</div>}
+        </div> : <div className="cc-side-caption mt-auto px-2 pb-1 pt-8 text-xs leading-5 text-blue-100/80">Your agency assistant<br/>Chat history syncs to your account.</div>}
        </aside>
        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="cc-header relative z-40 flex shrink-0 items-center justify-between gap-3 border-b px-4 py-3 sm:px-7 sm:py-4">
-          <div className="min-w-0"><div className="flex items-center gap-3"><span className={`h-3.5 w-3.5 rounded-full ${isRecording ? "bg-rose-500" : isSpeaking ? "bg-blue-500" : "bg-emerald-500"}`} /><span className="text-lg font-medium text-[#11194f]">{isRecording ? "Listening" : isSpeaking ? "Speaking" : "Online"}</span><ChevronRight className="h-4 w-4 rotate-90 text-[#11194f]" /></div><p className="cc-side-caption text-xs text-slate-500">Your agency workspace | chat saved in this browser</p></div>
+          <div className="min-w-0"><div className="flex items-center gap-3"><span className={`h-3.5 w-3.5 rounded-full ${isRecording ? "bg-rose-500" : isSpeaking ? "bg-blue-500" : "bg-emerald-500"}`} /><span className="text-lg font-medium text-[#11194f]">{isRecording ? "Listening" : isSpeaking ? "Speaking" : "Online"}</span><ChevronRight className="h-4 w-4 rotate-90 text-[#11194f]" /></div><p className="cc-side-caption text-xs text-slate-500">Your agency workspace | chat saved to your account</p></div>
           <div className="flex shrink-0 items-center gap-1.5">
             <Button type="button" size="icon" variant="ghost" aria-label={voiceEnabled ? "Mute AI voice" : "Enable AI voice"} title={voiceEnabled ? "Mute AI voice" : "Enable AI voice"} onClick={() => { const enabled = !voiceEnabled; setVoiceEnabled(enabled); window.localStorage.setItem(COMMAND_CENTER_VOICE_KEY, String(enabled)); window.dispatchEvent(new CustomEvent(COMMAND_CENTER_VOICE_EVENT, { detail: { enabled } })); if (!enabled) { stopSpeaking(); setTypingMessageId(null); } }} className="cc-icon-button rounded-xl">{voiceEnabled ? <Volume2 className="h-6 w-6" /> : <VolumeX className="h-6 w-6" />}</Button>
             {isSpeaking && <Button type="button" size="icon" variant="ghost" aria-label="Stop speaking" title="Stop speaking" onClick={() => { stopSpeaking(); setTypingMessageId(null); }} className="cc-icon-button rounded-xl"><Square className="h-4 w-4" /></Button>}
@@ -1057,7 +1126,7 @@ export default function AiCommandCenterPage() {
               <article className="rounded-2xl border border-blue-100 bg-white p-5 shadow-sm"><div className="flex items-center gap-2 font-semibold text-[#14245e]"><MessageCircle className="h-5 w-5 text-blue-600"/>Ask for help</div><p className="mt-2 text-sm leading-6 text-slate-600">Ask a question, find a dashboard page, or request a supported task. Include names, dates, channel, and audience when they matter.</p><p className="mt-3 rounded-xl bg-blue-50 p-3 text-xs leading-5 text-blue-900">Example: “Find the latest enquiry from Mei and summarize what she needs.”</p></article>
               <article className="rounded-2xl border border-blue-100 bg-white p-5 shadow-sm"><div className="flex items-center gap-2 font-semibold text-[#14245e]"><ShieldCheck className="h-5 w-5 text-blue-600"/>Review before actions</div><p className="mt-2 text-sm leading-6 text-slate-600">For supported changes and outbound messages, check the action card in chat and approve it before it proceeds. If details are unclear, tell the assistant what to change first.</p><p className="mt-3 rounded-xl bg-blue-50 p-3 text-xs leading-5 text-blue-900">Broadcast example: specify the channel, audience, message, media, and send or schedule time.</p></article>
               <article className="rounded-2xl border border-blue-100 bg-white p-5 shadow-sm"><div className="flex items-center gap-2 font-semibold text-[#14245e]"><Mic className="h-5 w-5 text-blue-600"/>Speak or attach files</div><p className="mt-2 text-sm leading-6 text-slate-600">Use the large microphone to dictate a message. Use the paperclip to attach an Excel/CSV contact list or supported image/video for a broadcast. Review the file and audience details before approving.</p></article>
-              <article className="rounded-2xl border border-blue-100 bg-white p-5 shadow-sm"><div className="flex items-center gap-2 font-semibold text-[#14245e]"><Clock3 className="h-5 w-5 text-blue-600"/>History and memory</div><p className="mt-2 text-sm leading-6 text-slate-600">Your conversations are saved in this browser under History. When you send a message, the assistant receives the current chat and a limited set of excerpts from your other saved chats on this device for continuity. This does not train the AI model, and it won’t sync to another device. Clearing browser storage removes these chats.</p></article>
+              <article className="rounded-2xl border border-blue-100 bg-white p-5 shadow-sm"><div className="flex items-center gap-2 font-semibold text-[#14245e]"><Clock3 className="h-5 w-5 text-blue-600"/>History and memory</div><p className="mt-2 text-sm leading-6 text-slate-600">Your conversations are saved to your agency account and appear under History when you sign in on another device. The assistant receives the current chat and excerpts from recent saved chats for continuity. This does not train the AI model. Deleting a chat archives it from your history.</p></article>
             </div>
             <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-950"><b>Good to know:</b> The assistant only sees data and actions made available to its connected services. It will tell you if a record, channel, or action is unavailable; it cannot guarantee a message was delivered until the connected broadcast service reports completion.</div>
             <Button type="button" onClick={() => setHelpOpen(false)} className="mt-6 rounded-xl bg-blue-700 text-white hover:bg-blue-800">Back to chat</Button>
@@ -1121,7 +1190,7 @@ export default function AiCommandCenterPage() {
             <Button type="button" size="icon" variant="ghost" disabled={planning || contactImporting} onClick={() => attachmentInputRef.current?.click()} aria-label="Attach a contact spreadsheet or broadcast media" title="Attach Excel/CSV or campaign media" className="cc-icon-button mb-0.5 shrink-0 rounded-2xl"><Paperclip className="h-5 w-5" /></Button>
             <Button type="submit" disabled={planning || (!instruction.trim() && !stagedMedia)} size="icon" aria-label="Send message" className="mb-0.5 mr-1 h-14 w-14 shrink-0 rounded-full bg-gradient-to-br from-sky-500 to-blue-700 text-white shadow-lg shadow-blue-500/25 hover:brightness-110">{planning ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}</Button>
           </div>
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-2 text-[11px] text-slate-500"><span>Enter to send · Shift+Enter for a new line · Tap the mic to speak</span><span>{historyError || `Chat saved on this device · saved chats provide limited continuity · Fish Audio voice ${voiceEnabled ? "on" : "off"}`}</span></div>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-2 text-[11px] text-slate-500"><span>Enter to send · Shift+Enter for a new line · Tap the mic to speak</span><span>{historyError || `Chat history syncs to your account · Fish Audio voice ${voiceEnabled ? "on" : "off"}`}</span></div>
         </form>}
        </div>
       </div>

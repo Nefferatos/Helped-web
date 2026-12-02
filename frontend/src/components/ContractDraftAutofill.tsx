@@ -264,7 +264,7 @@ export function ContractDetailsPdfImport({ onApply }: { onApply: (data: Record<s
     setLoading(true);
     try {
       const data = await extractLabeledContractPdf(file);
-      if (!data) throw new Error("This PDF format is not recognized. Use Import Details PDF with the labeled Employer Contract Details PDF.");
+      if (!data) throw new Error("Could not identify contract fields in this PDF. Text-based PDFs with different layouts are supported; scanned image-only PDFs need OCR.");
       onApply(data);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not read this contract details PDF.");

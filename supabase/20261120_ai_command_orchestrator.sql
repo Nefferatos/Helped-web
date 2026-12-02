@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS public.ai_command_conversations (
   agency_id INTEGER NOT NULL,
   actor_id TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT '',
+  archived_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (id, agency_id, actor_id)

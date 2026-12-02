@@ -120,6 +120,43 @@ export const openEmployerDocument = async (
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
 };
 
+/** Download one selected file, or package multiple authenticated files into one ZIP. */
+export const downloadEmployerDocuments = async (
+  files: EmployerDocumentFile[],
+  zipFilename = "contract-documents.zip",
+) => {
+  if (!files.length) throw new Error("No documents selected.");
+  if (files.length === 1) {
+    await openEmployerDocument(files[0], true);
+    return;
+  }
+
+  const JSZip = (await import("jszip")).default;
+  const zip = new JSZip();
+  const usedPaths = new Set<string>();
+  const safeName = (value: string) => value.replace(/[<>:"/\\|?*\x00-\x1F]/g, "_").trim() || "document";
+
+  for (const file of files) {
+    const url = getEmployerDocumentUrl(file.url);
+    const response = await fetch(url, {
+      headers: url.startsWith("/api/") ? { ...getAgencyAdminAuthHeaders() } : undefined,
+    });
+    if (!response.ok) throw new Error(`Failed to download ${file.name}`);
+    const folder = safeName(file.category);
+    const name = safeName(file.name);
+    let path = `${folder}/${name}`;
+    let suffix = 2;
+    const extensionIndex = name.lastIndexOf(".");
+    const base = extensionIndex > 0 ? name.slice(0, extensionIndex) : name;
+    const extension = extensionIndex > 0 ? name.slice(extensionIndex) : "";
+    while (usedPaths.has(path.toLowerCase())) path = `${folder}/${base} (${suffix++})${extension}`;
+    usedPaths.add(path.toLowerCase());
+    zip.file(path, await response.arrayBuffer());
+  }
+
+  downloadBlob(zipFilename, await zip.generateAsync({ type: "blob" }));
+};
+
 const getPdfFiles = (files: EmployerDocumentFile[]) => {
   const pdfFiles = files.filter(isPdfFile);
   if (pdfFiles.length === 0) {

@@ -7,8 +7,13 @@ import JSZip from "jszip";
 
 // ─── pdf.js setup ─────────────────────────────────────────────────────────────
 import * as pdfjsLib from "pdfjs-dist";
-import PdfWorker from "pdfjs-dist/build/pdf.worker?url";
-pdfjsLib.GlobalWorkerOptions.workerSrc = PdfWorker;
+import PdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?worker";
+// A worker belongs to one PDF loading task. Reusing one workerPort across
+// concurrent bulk imports lets one task's destroy() terminate the others.
+const createPdfWorker = () => new pdfjsLib.PDFWorker(
+  // pdfjs-dist's public constructor type omits its documented worker port.
+  { port: new PdfWorker() } as unknown as ConstructorParameters<typeof pdfjsLib.PDFWorker>[0],
+);
 
 // Models ordered by preference — remove json_object mode so we handle parsing ourselves
 const GROQ_MODELS = [
@@ -279,38 +284,60 @@ async function extractPdfText(file: File): Promise<string> {
     throw new Error("PDF is too large. Please upload a PDF smaller than 10MB.");
   }
   const arrayBuffer = await file.arrayBuffer();
-  const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
-  const pdf         = await loadingTask.promise;
-  if (pdf.numPages > MAX_PDF_PAGES) {
-    throw new Error(`PDF has too many pages. Please keep it to ${MAX_PDF_PAGES} pages or fewer.`);
+  const worker = createPdfWorker();
+  const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer, worker });
+  let destroyed = false;
+  const destroyTask = () => {
+    if (destroyed) return;
+    destroyed = true;
+    void loadingTask.destroy().catch(() => undefined);
+  };
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timeoutId = setTimeout(() => {
+      destroyTask();
+      reject(new Error("Reading this PDF took too long. Try saving a text-readable copy and import it again."));
+    }, 20_000);
+  });
+
+  try {
+    const readText = async () => {
+      const pdf = await loadingTask.promise;
+      if (pdf.numPages > MAX_PDF_PAGES) {
+        throw new Error(`PDF has too many pages. Please keep it to ${MAX_PDF_PAGES} pages or fewer.`);
+      }
+      const pageTexts: string[] = [];
+      for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+        const page = await pdf.getPage(pageNum);
+        const textContent = await page.getTextContent();
+        const allItems: TextItem[] = [];
+        const lineMap: Map<number, TextItem[]> = new Map();
+        for (const item of textContent.items) {
+          if (!("str" in item)) continue;
+          const ti = item as TextItem;
+          allItems.push(ti);
+          const y = Math.round(ti.transform[5] / 2) * 2;
+          if (!lineMap.has(y)) lineMap.set(y, []);
+          lineMap.get(y)!.push(ti);
+        }
+        const pageCols = findYesNoColumns(allItems);
+        const sortedLines = Array.from(lineMap.entries())
+          .sort(([a], [b]) => b - a)
+          .map(([, items]) => annotateCheckboxes(items, pageCols))
+          .filter(Boolean);
+        pageTexts.push(`=== PAGE ${pageNum} ===\n` + sortedLines.join("\n"));
+      }
+      const combinedText = pageTexts.join("\n\n");
+      if (combinedText.length > MAX_PDF_TEXT_CHARS) {
+        throw new Error("PDF text is too long to process safely. Please upload a shorter biodata PDF.");
+      }
+      return combinedText;
+    };
+    return await Promise.race([readText(), timeout]);
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+    destroyTask();
   }
-  const pageTexts: string[] = [];
-  for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-    const page        = await pdf.getPage(pageNum);
-    const textContent = await page.getTextContent();
-    const allItems: TextItem[] = [];
-    const lineMap: Map<number, TextItem[]> = new Map();
-    for (const item of textContent.items) {
-      if (!("str" in item)) continue;
-      const ti  = item as TextItem;
-      allItems.push(ti);
-      const y   = Math.round(ti.transform[5] / 2) * 2;
-      if (!lineMap.has(y)) lineMap.set(y, []);
-      lineMap.get(y)!.push(ti);
-    }
-    // Pre-compute Yes/No column positions for the entire page
-    const pageCols = findYesNoColumns(allItems);
-    const sortedLines = Array.from(lineMap.entries())
-      .sort(([a], [b]) => b - a)                                       // top → bottom
-      .map(([, items]) => annotateCheckboxes(items, pageCols))          // spatial-aware
-      .filter(Boolean);
-    pageTexts.push(`=== PAGE ${pageNum} ===\n` + sortedLines.join("\n"));
-  }
-  const combinedText = pageTexts.join("\n\n");
-  if (combinedText.length > MAX_PDF_TEXT_CHARS) {
-    throw new Error("PDF text is too long to process safely. Please upload a shorter biodata PDF.");
-  }
-  return combinedText;
 }
 
 export type LocalContractDraft = {
@@ -521,12 +548,243 @@ function extractContractDetailsExport(text: string): LocalContractDraft | null {
   };
 }
 
+/**
+ * Read the Add Employment form's known fields from other text-based contract
+ * layouts. This intentionally maps only known form fields; it does not infer
+ * missing values or send the PDF to an AI service.
+ */
+function extractFlexibleContractPdf(text: string): LocalContractDraft | null {
+  type Section = "maid" | "agency" | "employer" | "spouse" | "family";
+  type Field = { section: Section | "current"; key: string; labels: string[] };
+  const fields: Field[] = [
+    { section: "agency", key: "caseReferenceNumber", labels: ["Case Reference Number", "Case Reference No", "Case Ref No", "Reference Number", "Reference No", "Contract Reference", "Contract Ref", "Ref. No", "Ref No.", "Ref #"] },
+    { section: "agency", key: "contractDate", labels: ["Contract Date", "Date of Contract"] },
+    { section: "agency", key: "dateOfEmployment", labels: ["Date of Deployment", "Employment Date", "Date of Employment", "Deployment Date"] },
+    { section: "agency", key: "invoiceNumber", labels: ["Invoice Number", "Invoice No", "Receipt Number", "Receipt No"] },
+    { section: "agency", key: "serviceFee", labels: ["Service Fee"] },
+    { section: "agency", key: "deposit", labels: ["Deposit"] },
+    { section: "agency", key: "sipFee", labels: ["SIP Fee", "SIP"] },
+    { section: "agency", key: "medicalFee", labels: ["Medical Fee"] },
+    { section: "agency", key: "transportFee", labels: ["Transport Fee"] },
+    { section: "agency", key: "documentFee", labels: ["Document Fee"] },
+    { section: "agency", key: "placementFee", labels: ["Placement Fee (Maid Loan)", "Placement Fee (Loan)", "Placement Fee"] },
+    { section: "agency", key: "placementFee", labels: ["Maid Loan"] },
+    { section: "agency", key: "insuranceFee", labels: ["Insurance Fee"] },
+    { section: "agency", key: "agencyWitness", labels: ["Agency Witness", "Witness"] },
+    { section: "maid", key: "name", labels: ["Maid Name", "FDW Name", "Helper Name", "Foreign Domestic Worker Name", "Name of Maid", "Name of FDW"] },
+    { section: "maid", key: "nationality", labels: ["Maid Nationality", "FDW Nationality", "Nationality"] },
+    { section: "maid", key: "workPermitNo", labels: ["Work Permit Number", "Work Permit No", "Work Permit", "WP Number", "WP No"] },
+    { section: "maid", key: "finNo", labels: ["FIN Number", "FIN No"] },
+    { section: "maid", key: "passportNo", labels: ["Passport Number", "Passport No", "Passport"] },
+    { section: "maid", key: "salary", labels: ["Monthly Salary", "Salary", "Monthly Wage", "Wage"] },
+    { section: "maid", key: "numberOfOffDays", labels: ["Number of Off Days", "Off Days per Month", "Off-days", "Off Days", "Rest Days"] },
+    { section: "maid", key: "compensationNoOffday", labels: ["No Off-day Compensation", "No Off-day Comp", "Off Day Compensation"] },
+    { section: "maid", key: "nameOfReplacement", labels: ["Replaced Maid", "Replacement Maid"] },
+    { section: "maid", key: "passportOfMaid", labels: ["Replaced Passport", "Replacement Passport"] },
+    { section: "employer", key: "name", labels: ["Employer Name", "Name of Employer", "Employer's Name"] },
+    { section: "spouse", key: "name", labels: ["Spouse Name", "Name of Spouse", "Spouse's Name"] },
+    { section: "current", key: "genderDob", labels: ["Gender / DOB", "Gender and Date of Birth"] },
+    { section: "current", key: "name", labels: ["Full Name", "Name"] },
+    { section: "current", key: "gender", labels: ["Gender", "Sex"] },
+    { section: "current", key: "dob", labels: ["Date of Birth", "Birth Date", "DOB"] },
+    { section: "current", key: "nationality", labels: ["Nationality", "Country of Nationality"] },
+    { section: "current", key: "residentialStatus", labels: ["Residential Status", "Residency Status", "Residency"] },
+    { section: "current", key: "nric", labels: ["NRIC / FIN / PP", "NRIC / FIN", "NRIC/FIN", "NRIC", "FIN"] },
+    { section: "current", key: "postalCode", labels: ["Postal Code", "Postal", "Zip Code"] },
+    { section: "current", key: "addressLine1", labels: ["Residential Address", "Home Address", "Address"] },
+    { section: "current", key: "mobileNumber", labels: ["Contact Mobile", "Mobile Number", "Mobile", "Contact Number", "Phone Number"] },
+    { section: "current", key: "residentialPhone", labels: ["Residential Tel", "Residential Telephone", "Home Telephone"] },
+    { section: "current", key: "email", labels: ["Email Address", "Email"] },
+    { section: "employer", key: "monthlyCombinedIncome", labels: ["Monthly Combined Income", "Monthly Income", "Combined Income", "Income"] },
+    { section: "current", key: "occupation", labels: ["Occupation", "Profession"] },
+    { section: "current", key: "company", labels: ["Company Name", "Company", "Employer Company"] },
+    { section: "employer", key: "typeOfResidence", labels: ["Type of Residence", "Residence Type", "Type of Housing"] },
+    { section: "current", key: "familyName", labels: ["Family Member Name", "Family Member"] },
+  ];
+  const sections: Array<{ section: Section; pattern: RegExp }> = [
+    { section: "maid", pattern: /^(?:maid|fdw|helper|foreign domestic worker)(?:\s+(?:particulars|details|information))?$/i },
+    { section: "agency", pattern: /^(?:agency(?:\s*(?:&|and)\s*financial)?|financial|fee|placement|contract)(?:\s+(?:particulars|details|information))?$/i },
+    { section: "employer", pattern: /^(?:employer|employer personal)(?:\s+(?:particulars|details|information))?$/i },
+    { section: "spouse", pattern: /^(?:spouse|spouse personal)(?:\s+(?:particulars|details|information))?$/i },
+    { section: "family", pattern: /^(?:family|family members?|children)(?:\s+(?:particulars|details|information))?$/i },
+  ];
+  const normalizeLabel = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const aliasMap = new Map<string, Field>();
+  for (const field of fields) for (const label of field.labels) aliasMap.set(normalizeLabel(label), field);
+  const matcher = new RegExp(`(^|[^A-Za-z0-9])(${[...aliasMap.values()].flatMap((field) => field.labels).sort((a, b) => b.length - a.length).map(escapeRegExp).join("|")})(?=$|[^A-Za-z0-9])`, "gi");
+  const values: Record<Section, Record<string, string>> = { maid: {}, agency: {}, employer: {}, spouse: {}, family: {} };
+  const ambiguousOccurrences = new Map<string, number>();
+  const lines = text.split(/\r?\n/).map((line) => line.replace(/^===\s*PAGE\s+\d+\s*===\s*/i, "").replace(/\*\*/g, "").replace(/`/g, "").trim().replace(/\\+\s*$/, "").trim().replace(/^(?:[-*•]\s+)/, "")).filter(Boolean);
+  const parsedFamilyMembers: Array<Record<string, string>> = [];
+  let currentSection: Section | null = null;
+  let pending: { section: Section; key: string } | null = null;
+  for (const line of lines) {
+    const heading = line.replace(/^=+|=+$/g, "").replace(/:$/, "").trim();
+    const detectedSection = sections.find(({ pattern }) => pattern.test(heading));
+    if (detectedSection) {
+      currentSection = detectedSection.section;
+      pending = null;
+      continue;
+    }
+    if (currentSection === "family") {
+      const familyEntry = line.match(/^(.+?)\s*\(\s*([^,()]+)\s*,\s*(?:DOB|Date of Birth)\s*:\s*([^()]+)\)$/i);
+      if (familyEntry) {
+        const dob = parseContractDate(familyEntry[3]);
+        parsedFamilyMembers.push({
+          name: familyEntry[1].trim().replace(/^[-*•]\s*/, ""),
+          relationship: familyEntry[2].trim(),
+          birthCertIcFin: "",
+          dateOfBirthDay: dob.day,
+          dateOfBirthMonth: dob.month,
+          dateOfBirthYear: dob.year,
+        });
+        continue;
+      }
+    }
+    matcher.lastIndex = 0;
+    const matches = Array.from(line.matchAll(matcher));
+    if (!matches.length) {
+      if (pending && !/^(?:page\s+\d+|contract\s+details|employer contract details)/i.test(line)) {
+        const prior = values[pending.section][pending.key] ?? "";
+        values[pending.section][pending.key] = [prior, line].filter(Boolean).join(" ").trim();
+      }
+      pending = null;
+      continue;
+    }
+    pending = null;
+    matches.forEach((match, index) => {
+      const label = match[2];
+      const field = aliasMap.get(normalizeLabel(label));
+      if (!field) return;
+      let section = field.section === "current" ? currentSection : field.section;
+      if (!section) {
+        const occurrenceKey = field.key;
+        const occurrence = ambiguousOccurrences.get(occurrenceKey) ?? 0;
+        ambiguousOccurrences.set(occurrenceKey, occurrence + 1);
+        const fallbackSections: Record<string, Section[]> = {
+          nationality: ["maid", "employer", "spouse"],
+          genderDob: ["employer", "spouse"],
+          gender: ["employer", "spouse"],
+          dob: ["employer", "spouse"],
+          residentialStatus: ["employer", "spouse"],
+          nric: ["employer", "spouse"],
+          occupation: ["employer", "spouse"],
+          company: ["employer", "spouse"],
+          mobileNumber: ["employer", "spouse"],
+          email: ["employer", "spouse"],
+        };
+        section = fallbackSections[field.key]?.[occurrence] ?? "employer";
+      }
+      const valueStart = match.index! + match[0].length;
+      const nextStart = index + 1 < matches.length ? matches[index + 1].index! : line.length;
+      let value = line.slice(valueStart, nextStart).replace(/^\s*[:#=\-–—|]*\s*/, "").trim();
+      value = value.replace(/\s*[|•]+\s*$/, "").trim();
+      if (!value && index === matches.length - 1) {
+        pending = { section, key: field.key };
+        return;
+      }
+      if (value && !values[section][field.key]) {
+        values[section][field.key] = field.key === "name" && section === "maid"
+          ? value.replace(/\s*\(\s*ID\s*:\s*[^)]+\)\s*$/i, "").trim()
+          : value;
+      }
+    });
+  }
+  // A reference may appear in a title rather than beside a form label.
+  const titleReference = text.match(/(?:contract\s+details|employment\s+contract|case)\s*\([^)]*(?:ref(?:erence)?\s*(?:no|number)?|case\s*ref)\s*[:#]?\s*([A-Z0-9-]+)/i)?.[1];
+  const maid = values.maid;
+  const agency = values.agency;
+  const employer = values.employer;
+  const spouse = values.spouse;
+  if (!agency.caseReferenceNumber && titleReference) agency.caseReferenceNumber = titleReference;
+  const splitGenderDob = (value: string) => {
+    const match = value.match(/^\s*(male|female)\s*(?:\/|,|\||\s{2,})\s*(.+)$/i);
+    return { gender: match?.[1] ? match[1][0].toUpperCase() + match[1].slice(1).toLowerCase() : "", dob: match?.[2] ?? "" };
+  };
+  for (const section of ["employer", "spouse"] as const) {
+    const group = values[section];
+    const genderDob = splitGenderDob(group.genderDob ?? "");
+    group.gender = group.gender || genderDob.gender;
+    group.dob = group.dob || genderDob.dob;
+  }
+  const parseDateParts = (value: string) => parseContractDate(value);
+  const employerDob = parseDateParts(employer.dob ?? "");
+  const spouseDob = parseDateParts(spouse.dob ?? "");
+  const employmentDate = parseDateParts(agency.dateOfEmployment ?? "");
+  const contractDateParts = parseDateParts(agency.contractDate ?? "");
+  const reference = String(agency.caseReferenceNumber ?? "").replace(/[.)]+$/, "").trim();
+  const address = String(employer.addressLine1 ?? "").trim();
+  const postalMatch = address.match(/\b(\d{6})\s*$/);
+  const postalCode = String(employer.postalCode ?? postalMatch?.[1] ?? "").trim();
+  const normalizedAddress = postalMatch ? address.slice(0, postalMatch.index).replace(/[\s,]+$/, "") : address;
+  const rawMaidNationality = String(maid.nationality ?? "").trim().replace(/\s+maid$/i, "");
+  const maidNationalityOption = ["Filipino", "Indian", "Indonesian", "Myanmar", "Sri Lankan"]
+    .find((option) => option.toLowerCase() === rawMaidNationality.toLowerCase());
+  const normalizedMaidNationality = maidNationalityOption ? `${maidNationalityOption} maid` : rawMaidNationality;
+  const meaningfulValueCount = Object.values(values).reduce((count, group) => count + Object.values(group).filter(Boolean).length, 0);
+  if (meaningfulValueCount < 2 || (!reference && !employer.name && !maid.name)) return null;
+  return {
+    maid: {
+      name: maid.name ?? "", nationality: normalizedMaidNationality, workPermitNo: maid.workPermitNo ?? "",
+      finNo: maid.finNo ?? "", passportNo: maid.passportNo ?? "", salary: maid.salary ?? "",
+      numberOfOffDays: String(maid.numberOfOffDays ?? "").match(/\d+/)?.[0] ?? "",
+      compensationNoOffday: maid.compensationNoOffday ?? "", nameOfReplacement: maid.nameOfReplacement ?? "",
+      passportOfMaid: maid.passportOfMaid ?? "",
+    },
+    agency: {
+      caseReferenceNumber: reference,
+      contractDate: contractDateParts.day ? `${contractDateParts.year}-${contractDateParts.month}-${contractDateParts.day}` : agency.contractDate ?? "",
+      dateOfEmploymentDay: employmentDate.day, dateOfEmploymentMonth: employmentDate.month, dateOfEmploymentYear: employmentDate.year,
+      invoiceNumber: agency.invoiceNumber ?? "", serviceFee: agency.serviceFee ?? "", deposit: agency.deposit ?? "",
+      sipFee: agency.sipFee ?? "", medicalFee: agency.medicalFee ?? "", transportFee: agency.transportFee ?? "",
+      documentFee: agency.documentFee ?? "", placementFee: agency.placementFee ?? "", insuranceFee: agency.insuranceFee ?? "",
+      agencyWitness: agency.agencyWitness ?? "",
+    },
+    employer: {
+      name: employer.name ?? "", gender: employer.gender ?? "", dateOfBirthDay: employerDob.day,
+      dateOfBirthMonth: employerDob.month, dateOfBirthYear: employerDob.year,
+      nationality: employer.nationality ?? "", residentialStatus: employer.residentialStatus ?? "", nric: employer.nric ?? "",
+      postalCode, addressLine1: normalizedAddress, typeOfResidence: normalizeResidenceType(employer.typeOfResidence ?? ""),
+      mobileNumber: employer.mobileNumber ?? "", residentialPhone: employer.residentialPhone ?? "", email: employer.email ?? "",
+      monthlyCombinedIncome: employer.monthlyCombinedIncome ?? "", occupation: employer.occupation ?? "", company: employer.company ?? "",
+    },
+    spouse: {
+      name: spouse.name ?? "", gender: spouse.gender ?? "", dateOfBirthDay: spouseDob.day,
+      dateOfBirthMonth: spouseDob.month, dateOfBirthYear: spouseDob.year,
+      nationality: spouse.nationality ?? "", residentialStatus: spouse.residentialStatus ?? "", nric: spouse.nric ?? "",
+      occupation: spouse.occupation ?? "", company: spouse.company ?? "", mobileNumber: spouse.mobileNumber ?? "", email: spouse.email ?? "",
+    },
+    familyMembers: parsedFamilyMembers,
+  };
+}
+
+/** Parse pasted contract details with the same local, known-field mapping as PDF imports. */
+export function extractLabeledContractText(text: string): LocalContractDraft | null {
+  const contractDetailsDraft = extractContractDetailsExport(text);
+  const flexibleDraft = extractFlexibleContractPdf(text);
+  if (contractDetailsDraft && flexibleDraft) {
+    const mergeKnownFields = (primary: Record<string, string>, fallback: Record<string, string>) =>
+      Object.fromEntries([...new Set([...Object.keys(fallback), ...Object.keys(primary)])]
+        .map((key) => [key, primary[key]?.trim() ? primary[key] : fallback[key] ?? ""]));
+    return {
+      maid: mergeKnownFields(contractDetailsDraft.maid, flexibleDraft.maid),
+      agency: mergeKnownFields(contractDetailsDraft.agency, flexibleDraft.agency),
+      employer: mergeKnownFields(contractDetailsDraft.employer, flexibleDraft.employer),
+      spouse: mergeKnownFields(contractDetailsDraft.spouse, flexibleDraft.spouse),
+      familyMembers: contractDetailsDraft.familyMembers.length
+        ? contractDetailsDraft.familyMembers
+        : flexibleDraft.familyMembers,
+    };
+  }
+  return contractDetailsDraft ?? flexibleDraft;
+}
+
 /** Parse the agency's labeled Employer Contract Details PDF locally (no AI/API call). */
 export async function extractLabeledContractPdf(file: File): Promise<LocalContractDraft | null> {
   if (!(file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"))) return null;
   const text = await extractPdfText(file);
-  const contractDetailsDraft = extractContractDetailsExport(text);
-  if (contractDetailsDraft) return contractDetailsDraft;
+  const mappedDraft = extractLabeledContractText(text);
+  if (mappedDraft) return mappedDraft;
   if (!/Employer\s+Contract\s+Details/i.test(text) || !/Reference\s+Number\s*:/i.test(text)) return null;
 
   const entries = text.split(/\r?\n/).map((line) => line.trim().match(/^([^:]+):\s*(.*?)\s*$/)).filter((entry): entry is RegExpMatchArray => !!entry);
@@ -621,7 +879,8 @@ async function splitPdfForMake(file: File): Promise<Blob[]> {
 }
 
 async function rasterizePdfPage(file: File, pageIndex: number): Promise<Blob> {
-  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+  const worker = createPdfWorker();
+  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer(), worker }).promise;
   try {
     const page = await pdf.getPage(pageIndex + 1);
     for (const scale of [1.6, 1.35, 1.1, 0.9]) {

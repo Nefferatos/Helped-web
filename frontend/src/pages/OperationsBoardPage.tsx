@@ -508,8 +508,7 @@ function OperationsBoardPageContent() {
               <div className="mt-1.5 flex min-w-0 items-center gap-2">
                 <select id={`placement-employer-${placement.id}`} aria-label={`Employer for ${placement.maid_reference_code || "placement"}`} value={employerDrafts[placement.id] ?? placement.employer_id ?? ""} onChange={(event) => setEmployerDrafts((current) => ({ ...current, [placement.id]: event.target.value }))} className="h-10 min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 text-sm text-black shadow-sm focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-100">
                   <option value="">Unassigned</option>
-                  {placement.employer_id && !employers.some((employer) => employer.id === placement.employer_id) && <option value={placement.employer_id}>Employer {placement.employer_id}</option>}
-                  {employers.map((employer) => <option key={employer.id} value={employer.id}>{employer.refCode} · {employer.name}{employer.email ? ` · ${employer.email}` : ""}{employer.hasLogin ? " · Employer login active" : " · No verified login"}</option>)}
+                  {employers.filter((employer) => employer.hasLogin).map((employer) => <option key={employer.id} value={employer.id}>{employer.refCode} · {employer.name}{employer.email ? ` · ${employer.email}` : ""}</option>)}
                 </select>
                 {(employerDrafts[placement.id] ?? placement.employer_id ?? "") !== (placement.employer_id ?? "") && <Button type="button" size="sm" disabled={savingEmployerPlacementId === placement.id} onClick={() => void saveEmployerLink(placement)} className="shrink-0 bg-emerald-700 text-white hover:bg-emerald-800">{savingEmployerPlacementId === placement.id ? <LoaderCircle className="h-4 w-4 animate-spin" /> : "Save employer"}</Button>}
               </div>

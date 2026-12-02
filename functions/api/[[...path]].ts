@@ -3347,6 +3347,13 @@ const mergeAgencyAdminSessions = (sessions: AgencyAdminSessionRecord[]) => {
 const getAgencyAdminSessionStoreRowId = (config: SupabaseAppDataConfig) =>
   `${config.rowId}:agency-admin-sessions`;
 
+// Store new sessions in separate rows. A single JSON array row can lose one
+// device's session when two logins read and replace it at the same time.
+const getAgencyAdminSessionTokenRowId = (
+  config: SupabaseAppDataConfig,
+  token: string,
+) => `${config.rowId}:agency-admin-session:${token}`;
+
 const getAgencyAdminAuthStoreRowId = (config: SupabaseAppDataConfig) =>
   `${config.rowId}:agency-admin-auth`;
 
@@ -3449,25 +3456,116 @@ const loadAgencyAdminSessionsFromSupabase = async (
   config: SupabaseAppDataConfig,
 ) => {
   const table = encodeURIComponent(config.table);
-  const rowId = encodeURIComponent(getAgencyAdminSessionStoreRowId(config));
-  const url = `${config.baseUrl}/rest/v1/${table}?id=eq.${rowId}&select=data&limit=1`;
+  const legacyId = getAgencyAdminSessionStoreRowId(config);
+  const readRows = async (filter: string) => {
+    const params = new URLSearchParams({ select: "data", id: filter });
+    const response = await fetch(
+      `${config.baseUrl}/rest/v1/${table}?${params.toString()}`,
+      { method: "GET", headers: supabaseHeaders(config, { accept: "application/json" }) },
+    );
+    if (!response.ok) {
+      const details = await readSupabaseError(response);
+      throw new Error(`Supabase session read failed (${response.status}): ${details}`);
+    }
+    return (await response.json()) as Array<{
+      data?: AgencyAdminSessionStoreRecord & { agencyAdminSession?: AgencyAdminSessionRecord };
+    }>;
+  };
 
-  const response = await fetch(url, {
+  const [legacyRows, tokenRows] = await Promise.all([
+    readRows(`eq.${legacyId}`),
+    readRows(`like.${config.rowId}:agency-admin-session:*`),
+  ]);
+  return mergeAgencyAdminSessions([
+    ...(legacyRows[0]?.data?.agencyAdminSessions ?? []),
+    ...tokenRows.map((row) => row.data?.agencyAdminSession).filter(
+      (session): session is AgencyAdminSessionRecord => Boolean(session),
+    ),
+  ]);
+};
+
+const loadAgencyAdminSessionsFromSupabaseLegacy = async (
+  config: SupabaseAppDataConfig,
+) => {
+  const table = encodeURIComponent(config.table);
+  const params = new URLSearchParams({
+    select: "data",
+    id: `eq.${getAgencyAdminSessionStoreRowId(config)}`,
+    limit: "1",
+  });
+  const response = await fetch(`${config.baseUrl}/rest/v1/${table}?${params.toString()}`, {
     method: "GET",
     headers: supabaseHeaders(config, { accept: "application/json" }),
   });
-
   if (!response.ok) {
     const details = await readSupabaseError(response);
-    throw new Error(
-      `Supabase session read failed (${response.status}): ${details}`,
-    );
+    throw new Error(`Supabase session read failed (${response.status}): ${details}`);
   }
-
-  const rows = (await response.json()) as Array<{
-    data?: AgencyAdminSessionStoreRecord;
-  }>;
+  const rows = (await response.json()) as Array<{ data?: AgencyAdminSessionStoreRecord }>;
   return mergeAgencyAdminSessions(rows[0]?.data?.agencyAdminSessions ?? []);
+};
+
+const loadAgencyAdminSessionFromSupabase = async (
+  config: SupabaseAppDataConfig,
+  token: string,
+) => {
+  const table = encodeURIComponent(config.table);
+  const params = new URLSearchParams({
+    select: "data",
+    id: `eq.${getAgencyAdminSessionTokenRowId(config, token)}`,
+    limit: "1",
+  });
+  const response = await fetch(`${config.baseUrl}/rest/v1/${table}?${params.toString()}`, {
+    method: "GET",
+    headers: supabaseHeaders(config, { accept: "application/json" }),
+  });
+  if (!response.ok) {
+    const details = await readSupabaseError(response);
+    throw new Error(`Supabase session lookup failed (${response.status}): ${details}`);
+  }
+  const rows = (await response.json()) as Array<{ data?: { agencyAdminSession?: AgencyAdminSessionRecord } }>;
+  const session = rows[0]?.data?.agencyAdminSession;
+  return session ? mergeAgencyAdminSessions([session])[0] ?? null : null;
+};
+
+const saveAgencyAdminSessionToSupabase = async (
+  config: SupabaseAppDataConfig,
+  session: AgencyAdminSessionRecord,
+) => {
+  const table = encodeURIComponent(config.table);
+  const params = new URLSearchParams({ on_conflict: "id" });
+  const response = await fetch(`${config.baseUrl}/rest/v1/${table}?${params.toString()}`, {
+    method: "POST",
+    headers: supabaseHeaders(config, {
+      "content-type": "application/json",
+      prefer: "resolution=merge-duplicates,return=minimal",
+    }),
+    body: JSON.stringify([{
+      id: getAgencyAdminSessionTokenRowId(config, session.token),
+      data: { agencyAdminSession: session },
+      updated_at: now(),
+    }]),
+  });
+  if (!response.ok) {
+    const details = await readSupabaseError(response);
+    throw new Error(`Supabase session write failed (${response.status}): ${details}`);
+  }
+};
+
+const deleteAgencyAdminSessionFromSupabase = async (
+  config: SupabaseAppDataConfig,
+  token: string,
+) => {
+  const table = encodeURIComponent(config.table);
+  const params = new URLSearchParams({ id: `eq.${getAgencyAdminSessionTokenRowId(config, token)}` });
+  const response = await fetch(`${config.baseUrl}/rest/v1/${table}?${params.toString()}`, {
+    method: "DELETE",
+    headers: supabaseHeaders(config, { prefer: "return=minimal" }),
+  });
+  if (!response.ok) {
+    const details = await readSupabaseError(response);
+    throw new Error(`Supabase session delete failed (${response.status}): ${details}`);
+  }
 };
 
 const loadAgencyAdminAuthFromSupabase = async (
@@ -3681,8 +3779,14 @@ const createAgencyAdminSession = async (
     createdAt: now(),
   };
 
-  const existing = await loadAgencyAdminSessions(env);
-  await saveAgencyAdminSessions(env, [session, ...existing]);
+  const supabase = getSupabaseAppDataConfig(env);
+  if (supabase && !isNormalizedSupabaseEnabled(env)) {
+    bustSessionsCache();
+    await saveAgencyAdminSessionToSupabase(supabase, session);
+  } else {
+    const existing = await loadAgencyAdminSessions(env);
+    await saveAgencyAdminSessions(env, [session, ...existing]);
+  }
   return session;
 };
 
@@ -3711,11 +3815,29 @@ const saveAgencyAdminChangesWithSession = async (
       );
     }
   }
-  const existingSessions = await loadAgencyAdminSessions(env, latest);
-  await saveAgencyAdminSessions(env, [session, ...existingSessions]);
+  if (supabase && !isNormalizedSupabaseEnabled(env)) {
+    bustSessionsCache();
+    await saveAgencyAdminSessionToSupabase(supabase, session);
+  } else {
+    const existingSessions = await loadAgencyAdminSessions(env, latest);
+    await saveAgencyAdminSessions(env, [session, ...existingSessions]);
+  }
 };
 
 const deleteAgencyAdminSession = async (env: Bindings, token: string) => {
+  const supabase = getSupabaseAppDataConfig(env);
+  if (supabase && !isNormalizedSupabaseEnabled(env)) {
+    bustSessionsCache();
+    const legacySessions = await loadAgencyAdminSessionsFromSupabaseLegacy(supabase);
+    await Promise.all([
+      deleteAgencyAdminSessionFromSupabase(supabase, token),
+      saveAgencyAdminSessionsToSupabase(
+        supabase,
+        legacySessions.filter((item) => item.token !== token),
+      ),
+    ]);
+    return;
+  }
   const existing = await loadAgencyAdminSessions(env);
   await saveAgencyAdminSessions(
     env,
@@ -3954,7 +4076,16 @@ const requireAgencyAdminAuth = async (c: any, next: () => Promise<void>) => {
     }
 
     const sessions = await loadAgencyAdminSessions(c.env);
-    const session = sessions.find((item) => item.token === token);
+    let session = sessions.find((item) => item.token === token);
+    // Another Worker isolate may still have a short-lived cache from before
+    // this device logged in. Check the token's dedicated row before treating a
+    // newly created, valid device session as expired.
+    if (!session) {
+      const supabase = getSupabaseAppDataConfig(c.env);
+      if (supabase && !isNormalizedSupabaseEnabled(c.env)) {
+        session = await loadAgencyAdminSessionFromSupabase(supabase, token) ?? undefined;
+      }
+    }
     if (session) {
       const admin = session.admin
         ? {
@@ -7346,6 +7477,81 @@ app.get("/api/ai-command-center/executions", requireAgencyAdminAuth, safeApi(asy
   return c.json({ executions });
 }));
 
+// Durable chat history for the agency command center. Rows are always scoped
+// to both the authenticated agency and administrator.
+app.get("/api/ai-command-center/conversations", requireAgencyAdminAuth, safeApi(async (c) => {
+  const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Command storage is not configured" }, 503);
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const agencyId = Number(admin.agencyId);
+  const actorId = String(admin.id);
+  const params = new URLSearchParams({ select: "id,title,created_at,updated_at", agency_id: `eq.${agencyId}`, actor_id: `eq.${actorId}`, archived_at: "is.null", order: "updated_at.desc", limit: "100" });
+  const conversations = await commandDbRequest<Array<{ id: string; title: string; created_at: string; updated_at: string }>>(config, `ai_command_conversations?${params}`);
+  return c.json({ conversations });
+}));
+
+app.post("/api/ai-command-center/conversations", requireAgencyAdminAuth, safeApi(async (c) => {
+  const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Command storage is not configured" }, 503);
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const agencyId = Number(admin.agencyId);
+  const actorId = String(admin.id);
+  const body = await parseBody<{ id?: string; title?: string }>(c.req.raw);
+  const id = typeof body?.id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.id) ? body.id : undefined;
+  const row = { ...(id ? { id } : {}), agency_id: agencyId, actor_id: actorId, title: String(body?.title || "New chat").slice(0, 100) };
+  const created = await commandDbRequest<Array<{ id: string; title: string; created_at: string; updated_at: string }>>(config, "ai_command_conversations", { method: "POST", headers: { prefer: "return=representation" }, body: JSON.stringify([row]) });
+  return c.json({ conversation: created[0] }, 201);
+}));
+
+app.get("/api/ai-command-center/conversations/:conversationId", requireAgencyAdminAuth, safeApi(async (c) => {
+  const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Command storage is not configured" }, 503);
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const agencyId = Number(admin.agencyId);
+  const actorId = String(admin.id);
+  const conversationId = c.req.param("conversationId");
+  const conversationParams = new URLSearchParams({ select: "id,title,created_at,updated_at", id: `eq.${conversationId}`, agency_id: `eq.${agencyId}`, actor_id: `eq.${actorId}`, limit: "1" });
+  const rows = await commandDbRequest<Array<{ id: string; title: string; created_at: string; updated_at: string }>>(config, `ai_command_conversations?${conversationParams}`);
+  if (!rows.length) return c.json({ error: "Conversation not found" }, 404);
+  const messageParams = new URLSearchParams({ select: "id,role,content,created_at", conversation_id: `eq.${conversationId}`, agency_id: `eq.${agencyId}`, actor_id: `eq.${actorId}`, order: "created_at.asc", limit: "500" });
+  const messages = await commandDbRequest<Array<{ id: string; role: string; content: string; created_at: string }>>(config, `ai_command_messages?${messageParams}`);
+  return c.json({ conversation: rows[0], messages });
+}));
+
+app.put("/api/ai-command-center/conversations/:conversationId", requireAgencyAdminAuth, safeApi(async (c) => {
+  const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Command storage is not configured" }, 503);
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const agencyId = Number(admin.agencyId);
+  const actorId = String(admin.id);
+  const conversationId = c.req.param("conversationId");
+  const body = await parseBody<{ title?: string; messages?: Array<{ id?: string; role?: string; content?: string }> }>(c.req.raw);
+  if (!Array.isArray(body?.messages) || body.messages.length > 100) return c.json({ error: "Up to 100 messages are required" }, 400);
+  const scoped = new URLSearchParams({ select: "id", id: `eq.${conversationId}`, agency_id: `eq.${agencyId}`, actor_id: `eq.${actorId}`, limit: "1" });
+  const ownsConversation = await commandDbRequest<Array<{ id: string }>>(config, `ai_command_conversations?${scoped}`);
+  if (!ownsConversation.length) return c.json({ error: "Conversation not found" }, 404);
+  const existingParams = new URLSearchParams({ select: "role,content", conversation_id: `eq.${conversationId}`, agency_id: `eq.${agencyId}`, actor_id: `eq.${actorId}`, order: "created_at.asc", limit: "500" });
+  const existing = await commandDbRequest<Array<{ role: string; content: string }>>(config, `ai_command_messages?${existingParams}`);
+  const valid = body.messages.filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim()).slice(-100);
+  let prefix = 0;
+  while (prefix < existing.length && prefix < valid.length && existing[prefix].role === valid[prefix].role && existing[prefix].content === valid[prefix].content) prefix += 1;
+  if (prefix === existing.length && valid.length > prefix) {
+    await commandDbRequest(config, "ai_command_messages", { method: "POST", headers: { prefer: "return=minimal" }, body: JSON.stringify(valid.slice(prefix).map((m) => ({ conversation_id: conversationId, agency_id: agencyId, actor_id: actorId, role: m.role, content: m.content!.slice(0, 8000), metadata: { clientMessageId: String(m.id || "").slice(0, 100) } }))) });
+  }
+  const title = typeof body.title === "string" ? body.title.slice(0, 100) : "";
+  await commandDbRequest(config, `ai_command_conversations?id=eq.${encodeURIComponent(conversationId)}&agency_id=eq.${agencyId}&actor_id=eq.${actorId}`, { method: "PATCH", headers: { prefer: "return=minimal" }, body: JSON.stringify({ ...(title ? { title } : {}), updated_at: new Date().toISOString() }) });
+  return c.json({ saved: true });
+}));
+
+app.delete("/api/ai-command-center/conversations/:conversationId", requireAgencyAdminAuth, safeApi(async (c) => {
+  const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Command storage is not configured" }, 503);
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const params = new URLSearchParams({ id: `eq.${c.req.param("conversationId")}`, agency_id: `eq.${Number(admin.agencyId)}`, actor_id: `eq.${String(admin.id)}` });
+  await commandDbRequest(config, `ai_command_conversations?${params}`, { method: "PATCH", headers: { prefer: "return=minimal" }, body: JSON.stringify({ archived_at: new Date().toISOString(), updated_at: new Date().toISOString() }) });
+  return c.json({ deleted: true });
+}));
+
 app.post("/api/ai-command-center/commands", requireAgencyAdminAuth, safeApi(async (c) => {
   const config = getSupabaseAppDataConfig(c.env);
   if (!config) return c.json({ error: "Command storage is not configured" }, 503);
@@ -9577,6 +9783,190 @@ app.get(
       compareReferenceCodes(left.refCode, right.refCode),
     );
     return c.json({ employers });
+  }),
+);
+
+app.get(
+  "/api/employers/list",
+  requireAgencyAdminAuth,
+  canReviewAgencyRecords,
+  safeApi(async (c) => {
+    const admin = c.get("agencyAdmin") as AgencyAdminRecord | undefined;
+    if (!admin) return c.json({ error: "Unauthorized" }, 401);
+    const page = Math.max(1, Number.parseInt(c.req.query("page") ?? "1", 10) || 1);
+    const pageSize = Math.min(50, Math.max(1, Number.parseInt(c.req.query("pageSize") ?? "20", 10) || 20));
+    const search = (c.req.query("search") ?? "").trim().toLowerCase();
+    // Read the compact, trigger-maintained query table when available. The
+    // canonical app_data row contains every agency record (including maid
+    // photos/documents); downloading that entire JSON document just to render
+    // one page becomes slow and can time out after large contract imports.
+    const supabase = getSupabaseAppDataConfig(c.env);
+    if (supabase) {
+      try {
+        const table = "helped_query_employers";
+        const params = new URLSearchParams({
+          select: "ref_code,created_at,updated_at,payload",
+          app_id: `eq.${supabase.rowId}`,
+          order: "ref_code.desc",
+        });
+        if (admin.agencyId === 1) {
+          params.set("or", `(agency_id.eq.1,agency_id.is.null)`);
+        } else {
+          params.set("agency_id", `eq.${admin.agencyId}`);
+        }
+        if (search) {
+          const safeSearch = search.replace(/[(),]/g, " ").replace(/\s+/g, " ").trim();
+          if (safeSearch) {
+            const pattern = `*${safeSearch}*`;
+            params.set("and", `(or(${[
+              `ref_code.ilike.${pattern}`,
+              `payload->agency->>caseReferenceNumber.ilike.${pattern}`,
+              `payload->employer->>name.ilike.${pattern}`,
+              `payload->employer->>nationality.ilike.${pattern}`,
+              `payload->spouse->>name.ilike.${pattern}`,
+              `payload->spouse->>nationality.ilike.${pattern}`,
+              `payload->maid->>name.ilike.${pattern}`,
+              `payload->maid->>nationality.ilike.${pattern}`,
+            ].join(",")}))`);
+          }
+        }
+        const first = (page - 1) * pageSize;
+        const pageResponse = await fetch(`${supabase.baseUrl}/rest/v1/${table}?${params.toString()}`, {
+          headers: supabaseHeaders(supabase, {
+            accept: "application/json",
+            prefer: "count=exact,statement_timeout=5000",
+            "range-unit": "items",
+            range: `${first}-${first + pageSize - 1}`,
+          }),
+        });
+        if (!pageResponse.ok) {
+          const details = await readSupabaseError(pageResponse);
+          throw new Error(`Contract query table unavailable (${pageResponse.status}): ${details}`);
+        }
+        const rows = await pageResponse.json() as Array<{
+          ref_code?: string;
+          created_at?: string;
+          updated_at?: string;
+          payload?: EmployerContractRecord;
+        }>;
+        const totalHeader = pageResponse.headers.get("content-range")?.split("/").at(-1);
+        const total = Number.parseInt(totalHeader ?? "", 10);
+        const slimRows = rows.map((row) => {
+          const record = row.payload ?? ({} as EmployerContractRecord);
+          return {
+            refCode: toTrimmedString(row.ref_code ?? record.refCode),
+            createdAt: row.created_at ?? record.createdAt,
+            updatedAt: row.updated_at ?? record.updatedAt,
+            agency: {
+              caseReferenceNumber: toTrimmedString(record.agency?.caseReferenceNumber),
+              contractDate: toTrimmedString(record.agency?.contractDate),
+            },
+            employer: {
+              name: toTrimmedString(record.employer?.name),
+              nationality: toTrimmedString(record.employer?.nationality),
+            },
+            spouse: {
+              name: toTrimmedString(record.spouse?.name),
+              nationality: toTrimmedString(record.spouse?.nationality),
+            },
+            maid: {
+              name: toTrimmedString(record.maid?.name),
+              nationality: toTrimmedString(record.maid?.nationality),
+            },
+          };
+        });
+        // Summary counts come from one small Supabase RPC; contract payloads
+        // and maid documents never have to be loaded just to draw these cards.
+        if (Number.isFinite(total)) {
+          let summary: { total?: unknown; employers?: unknown; spouses?: unknown; maids?: unknown } | null = null;
+          try {
+            summary = await callSupabaseRpc(supabase, "get_helped_contract_list_summary", {
+              p_app_id: supabase.rowId,
+              p_agency_id: admin.agencyId,
+            });
+          } catch (error) {
+            // The SQL migration is additive and may be applied after the Worker
+            // is deployed. Keep the list available while the function is absent.
+            console.warn("Contract summary RPC is not installed yet:", errMsg(error));
+          }
+          const asCount = (value: unknown): number | null => {
+            const parsed = typeof value === "number" ? value : Number(value);
+            return Number.isFinite(parsed) ? parsed : null;
+          };
+          return c.json({
+            employers: slimRows,
+            total,
+            page,
+            pageSize,
+            counts: {
+              total: asCount(summary?.total) ?? total,
+              employers: asCount(summary?.employers),
+              spouses: asCount(summary?.spouses),
+              maids: asCount(summary?.maids),
+            },
+          });
+        }
+      } catch (error) {
+        // Preserve compatibility with installations that have not yet
+        // installed the compact query table. The fallback is read-only.
+        console.warn("Compact employment-contract list unavailable; using app_data fallback:", errMsg(error));
+      }
+    }
+
+    const data = await loadData(c.env, { readOnly: true });
+    const allRecords = data.employers.filter((item) => (item.agencyId ?? 1) === admin.agencyId);
+    const matchesSearch = (record: EmployerContractRecord) => {
+      if (!search) return true;
+      const agency = record.agency ?? {};
+      const employer = record.employer ?? {};
+      const spouse = record.spouse ?? {};
+      const maid = record.maid ?? {};
+      return [
+        record.refCode,
+        agency.caseReferenceNumber,
+        employer.name,
+        employer.nationality,
+        spouse.name,
+        spouse.nationality,
+        maid.name,
+        maid.nationality,
+      ].some((value) => toTrimmedString(value).toLowerCase().includes(search));
+    };
+    const matchingRecords = allRecords.filter(matchesSearch).sort((left, right) => compareReferenceCodes(left.refCode, right.refCode));
+    const start = (page - 1) * pageSize;
+    const employers = matchingRecords.slice(start, start + pageSize).map((record) => ({
+      refCode: record.refCode,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+      agency: {
+        caseReferenceNumber: toTrimmedString(record.agency?.caseReferenceNumber),
+        contractDate: toTrimmedString(record.agency?.contractDate),
+      },
+      employer: {
+        name: toTrimmedString(record.employer?.name),
+        nationality: toTrimmedString(record.employer?.nationality),
+      },
+      spouse: {
+        name: toTrimmedString(record.spouse?.name),
+        nationality: toTrimmedString(record.spouse?.nationality),
+      },
+      maid: {
+        name: toTrimmedString(record.maid?.name),
+        nationality: toTrimmedString(record.maid?.nationality),
+      },
+    }));
+    return c.json({
+      employers,
+      total: matchingRecords.length,
+      page,
+      pageSize,
+      counts: {
+        total: allRecords.length,
+        employers: allRecords.filter((record) => toTrimmedString(record.employer?.name)).length,
+        spouses: allRecords.filter((record) => toTrimmedString(record.spouse?.name)).length,
+        maids: allRecords.filter((record) => toTrimmedString(record.maid?.name)).length,
+      },
+    });
   }),
 );
 
@@ -13029,9 +13419,18 @@ app.patch("/api/operations-board/placements/:placementId/employer", requireAgenc
     employerId = Number(rawEmployerId);
     if (!Number.isSafeInteger(employerId) || employerId <= 0) return c.json({ error: "Choose a valid employer" }, 400);
     const data = await loadData(c.env, { readOnly: true });
-    if (!data.employers.some((record) => record.id === employerId && (record.agencyId ?? 1) === admin.agencyId)) {
+    const employerRecord = data.employers.find((record) => record.id === employerId && (record.agencyId ?? 1) === admin.agencyId);
+    if (!employerRecord) {
       return c.json({ error: "That employer is not available to this agency" }, 404);
     }
+    const employer = employerRecord.employer && typeof employerRecord.employer === "object" ? employerRecord.employer as Record<string, unknown> : {};
+    const linkedUserId = toTrimmedString(employer.supabaseUserId);
+    const linkedClientAccountId = toTrimmedString(employer.clientAccountId);
+    const linkedAccount = data.clients.some((client) =>
+      client.emailVerified !== false && (Boolean(client.supabaseUserId) || Boolean(client.password.trim())) &&
+      (linkedUserId ? client.supabaseUserId === linkedUserId : linkedClientAccountId ? String(client.id) === linkedClientAccountId : false)
+    );
+    if (!linkedAccount) return c.json({ error: "Link this employer record to a verified employer account before assigning it to a placement" }, 400);
   }
   const placement = await fetchAgencyPlacement(config, placementId, admin.agencyId);
   if (!placement) return c.json({ error: "Placement not found" }, 404);
