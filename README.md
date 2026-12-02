@@ -224,12 +224,20 @@ Common causes:
 - `SUPABASE_SERVICE_ROLE_KEY` is missing/incorrect
 - You did not run `supabase/app_data.sql` yet
 
-### Problem: "Server Temporarily Unavailable" when uploading contract PDFs
+### Problem: "Server error (503)" when bulk-importing contract PDFs
 
-Run `supabase/20261102_employer_contract_storage_bucket.sql` in the Supabase SQL
-Editor. It creates or repairs the private `helped-employer-contracts` bucket
-used by the Cloudflare Worker. Confirm that the Worker has a valid
-`SUPABASE_SERVICE_ROLE_KEY` for the same Supabase project, then retry the upload.
+The Employment Contracts bulk importer reads PDFs locally and sends the parsed
+contract details to `POST /api/employers/bulk`; it does not upload those PDFs to
+Supabase Storage. A response shown as `Server error (503)` means the browser
+received an HTML error page instead of the API's JSON response. Check the
+Cloudflare Worker request logs for `POST /api/employers/bulk` at the time of the
+failure, then verify the deployed Worker and its app-data storage configuration.
+Refresh the contracts list before retrying, because a gateway error can leave
+the save outcome uncertain.
+
+The `supabase/20261102_employer_contract_storage_bucket.sql` migration is for
+files uploaded through `/api/employer-files`; it does not fix failures in the
+bulk importer.
 
 ### Problem: "Wrangler gives login, auth, or permission errors"
 

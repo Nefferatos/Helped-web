@@ -391,6 +391,9 @@ const AboutUs = ({ embedded = false }: AboutUsProps) => {
                 <div className="space-y-4 text-[0.9375rem] font-light leading-[1.9] text-[#54707A]">
                   <p>In 2005, as a Singaporean Chinese who had traveled India far and wide, we became the <strong className="font-semibold text-[#0B2024]">first agency</strong> to introduce helpers from Lahaul and Spiti, Himachal Pradesh, and Ladakh to Singapore families.</p>
                   <p>RINZIN has been providing quality North East Indian, Indian Nepalese, Nepalese, Filipino, Myanmar and Indonesian domestic helpers to Singapore families for over two decades. We recruit from Darjeeling, Manipur, Sikkim, Mizoram, Arunachal Pradesh and Assam.</p>
+                  <Link to="/darjeeling-maids-singapore/" className="inline-flex font-semibold text-[#0E4E5E] underline underline-offset-4">
+                    Explore Darjeeling and North East Indian helper profiles
+                  </Link>
                   <p>Our candidates include fresh and transfer maids, as well as domestic helpers with previous experience in Singapore, the Middle East and Hong Kong.</p>
                   <p>We deal with real people from different cultures. When problems arise, we face and solve them swiftly — every challenge has made us a better agency.</p>
                 </div>

@@ -181,8 +181,8 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
       toast.error("Choose one or more contract-details PDFs.");
       return;
     }
-    if (files.length > 25) {
-      toast.error("Import up to 25 PDFs per batch.");
+    if (items.length + files.length > 25) {
+      toast.error("You can add up to 25 PDFs at a time. Please choose fewer files.");
       return;
     }
     setIsReading(true);
@@ -205,12 +205,12 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
         setItems([...currentItems]);
         try {
           const draft = await extractLabeledContractPdf(file);
-          if (!draft) throw new Error("Could not identify contract fields in this PDF. Text-based PDFs with different layouts are supported; scanned image-only PDFs need OCR.");
+          if (!draft) throw new Error("We couldn't read the contract details in this PDF. Try a clearer PDF or paste the details instead.");
           const reference = String(draft.agency.caseReferenceNumber ?? "").trim();
           const employerName = String(draft.employer.name ?? "").trim();
-          if (!reference) throw new Error("PDF has no Case Reference Number.");
-          if (!employerName) throw new Error("PDF has no Employer Name.");
-          if (seenRefs.has(reference.toLowerCase())) throw new Error("This Case Reference Number is already in the list or this batch.");
+          if (!reference) throw new Error("We couldn't find a contract reference in this PDF. Check the file and try again.");
+          if (!employerName) throw new Error("We couldn't find the employer's name in this PDF. Check the file and try again.");
+          if (seenRefs.has(reference.toLowerCase())) throw new Error("This contract reference is already on the list or in this batch.");
           seenRefs.add(reference.toLowerCase());
           Object.assign(item, { status: "ready", draft });
         } catch (error) {
@@ -244,7 +244,7 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
     }
     if (!blocks.length) return;
     if (blocks.length + items.length > 25) {
-      toast.error("Import up to 25 contracts per batch.");
+      toast.error("You can add up to 25 contracts at a time. Please remove some and try again.");
       return;
     }
     const seenRefs = new Set([
@@ -258,10 +258,10 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
       const employerName = String(draft?.employer.name ?? "").trim();
       const name = `Pasted contract ${index + 1}`;
       let error = "";
-      if (!draft) error = "Could not identify labeled contract fields in this text.";
-      else if (!reference) error = "No Case Reference Number found.";
-      else if (!employerName) error = "No Employer Name found.";
-      else if (seenRefs.has(reference.toLowerCase())) error = "This Case Reference Number is already in the list or this batch.";
+      if (!draft) error = "We couldn't find contract details in this text. Check the labels and try again.";
+      else if (!reference) error = "We couldn't find a contract reference in this text.";
+      else if (!employerName) error = "We couldn't find the employer's name in this text.";
+      else if (seenRefs.has(reference.toLowerCase())) error = "This contract reference is already on the list or in this batch.";
       if (reference) seenRefs.add(reference.toLowerCase());
       added.push({
         id: `${name}-${Date.now()}-${Math.random()}`,
@@ -283,6 +283,7 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
     const selectedIds = new Set(selectedItems.map((item) => item.id));
     setItems((current) => current.map((entry) => selectedIds.has(entry.id) ? { ...entry, status: "saving" } : entry));
     let receivedServerResponse = false;
+    let responseStatus: number | null = null;
     try {
       const response = await fetch("/api/employers/bulk", {
         method: "POST",
@@ -300,21 +301,34 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
         }),
       });
       receivedServerResponse = true;
+      responseStatus = response.status;
       const result = await readSafeJson<{ employers?: Array<{ refCode?: string }>; error?: string }>(response);
-      if (!response.ok || result.employers?.length !== selectedItems.length) {
-        throw new Error(result.error || "The server did not confirm every contract in this batch.");
+      if (!response.ok) {
+        const message = response.status === 409
+          ? "One or more contract references are already on the list. Remove the duplicate or check the reference numbers, then try again."
+          : response.status >= 500
+            ? "We couldn't save the contracts right now. Please try again in a moment."
+            : result.error || "We couldn't save these contracts. Check the details and try again.";
+        throw new Error(message);
+      }
+      if (result.employers?.length !== selectedItems.length) {
+        throw new Error("We couldn't confirm that every contract was added. Refresh the contracts list before trying again.");
       }
       setItems((current) => current.map((entry) => selectedIds.has(entry.id) ? { ...entry, status: "created" } : entry));
       await onCreated();
       toast.success(`${selectedItems.length} contract${selectedItems.length === 1 ? "" : "s"} added to the Employment Contracts list.`);
     } catch (error) {
       const message = error instanceof DOMException && error.name === "TimeoutError"
-        ? "The batch request timed out. Refresh the contracts list before retrying; the server may have completed the save."
+        ? "This is taking longer than expected. Refresh the contracts list before trying again; the contracts may already be saved."
         : !receivedServerResponse
-          ? "The server did not confirm the batch. Refresh the contracts list before retrying; some or all may have been saved."
-        : error instanceof Error ? error.message : "Could not create the contracts.";
+          ? "We couldn't confirm the batch. Refresh the contracts list before trying again; some or all contracts may already be saved."
+        : responseStatus !== null && responseStatus >= 500
+          ? `We couldn't save the contracts right now. Refresh the contracts list before trying again; they may already be saved.`
+        : error instanceof Error ? error.message : "We couldn't create the contracts. Please try again.";
       setItems((current) => current.map((entry) => selectedIds.has(entry.id) ? { ...entry, status: "error", error: message } : entry));
-      if (error instanceof DOMException && error.name === "TimeoutError" || !receivedServerResponse) await onCreated();
+      const shouldRefreshContracts = (error instanceof DOMException && error.name === "TimeoutError") ||
+        !receivedServerResponse || (responseStatus !== null && responseStatus >= 500);
+      if (shouldRefreshContracts) await onCreated();
       toast.error(message);
     } finally {
       setIsSaving(false);

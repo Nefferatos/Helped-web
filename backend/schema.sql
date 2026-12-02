@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS telegram_direct_broadcasts (
   agency_id INTEGER NOT NULL,
   idempotency_key TEXT NOT NULL,
   message TEXT NOT NULL,
+  media_type TEXT CHECK (media_type IN ('image','video')),
+  media_file_name TEXT,
   total_recipients INTEGER NOT NULL DEFAULT 0,
   consent_acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
   matched_count INTEGER NOT NULL DEFAULT 0,
@@ -29,6 +31,10 @@ CREATE TABLE IF NOT EXISTS telegram_direct_broadcasts (
   completed_at TIMESTAMPTZ,
   UNIQUE (agency_id, idempotency_key)
 );
+
+ALTER TABLE telegram_direct_broadcasts
+  ADD COLUMN IF NOT EXISTS media_type TEXT,
+  ADD COLUMN IF NOT EXISTS media_file_name TEXT;
 
 -- Immutable operator/machine timeline. Make.com and AI workers report their
 -- work here; entity_id is TEXT to support UUIDs and reference codes.

@@ -4,11 +4,16 @@ import { Link } from "react-router-dom";
 
 const footerLinks = [
   { label: "Home", to: "/" },
-  { label: "Search Maids", to: "/search-maids" },
-  { label: "About Us", to: "/about" },
-  { label: "Agency", to: "/agency" },
-  { label: "Enquiry", to: "/enquiry2" },
-  { label: "FAQ", to: "/faq" },
+  { label: "Search Maids", to: "/search-maids/" },
+  { label: "Darjeeling & Indian Helpers", to: "/darjeeling-maids-singapore/" },
+  { label: "Elderly Care Helpers", to: "/services/elderly-care/" },
+  { label: "Infant Care Helpers", to: "/services/infant-care/" },
+  { label: "Child Care Helpers", to: "/services/kid-care/" },
+  { label: "Housekeeping Helpers", to: "/services/housekeeping/" },
+  { label: "About Us", to: "/about/" },
+  { label: "Agency", to: "/agency/" },
+  { label: "Enquiry", to: "/enquiry2/" },
+  { label: "FAQ", to: "/faq/" },
 ];
 
 const PublicSiteFooter = () => (

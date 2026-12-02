@@ -13,6 +13,12 @@ app.use("/api/telegram-direct", (req, res, next) => {
   next();
 });
 app.use("/api/telegram-direct", telegramDirectRoutes);
+app.use((error: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (typeof error === "object" && error !== null && "type" in error && error.type === "entity.too.large") {
+    return res.status(413).json({ error: "Attachments must be 10 MB or smaller." });
+  }
+  return next(error);
+});
 
 app.listen(port, "0.0.0.0", () => {
   console.info(`[telegram-direct] DATABASE_URL configured: ${Boolean(process.env.DATABASE_URL?.trim())}`);

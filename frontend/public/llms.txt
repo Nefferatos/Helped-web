@@ -1,18 +1,26 @@
-# AT The Agency (formerly Rinzin Agency)
+# AT The Agency (formerly Rinzin Agency Pte. Ltd.)
 
-AT The Agency is a Singapore employment agency helping employers find verified domestic helpers, with a focus on North East Indian and Indian Nepali candidates from Darjeeling, Manipur, Sikkim, Mizoram, Arunachal Pradesh, and Assam.
+AT The Agency is a Singapore employment agency helping households find domestic helpers. The agency specializes in North East Indian and Indian Nepali candidates from Darjeeling, Manipur, Sikkim, Mizoram, Arunachal Pradesh, and Assam.
 
-## Main pages
+## Public pages
 
 - [Home](https://rinzinagency.com/): Agency overview, featured helpers, and maid search.
-- [Search maids](https://rinzinagency.com/search-maids): Browse and filter available domestic-helper profiles.
-- [Services](https://rinzinagency.com/services): Domestic-helper placement and agency services.
-- [About us](https://rinzinagency.com/about-us): Information about the agency.
-- [Frequently asked questions](https://rinzinagency.com/faq): Answers for employers and applicants.
+- [Search maids](https://rinzinagency.com/search-maids/): Browse and filter available domestic-helper profiles.
+- [Darjeeling & North East Indian helpers](https://rinzinagency.com/darjeeling-maids-singapore/): Learn about helper profiles from Darjeeling and other North East Indian regions for Singapore households.
+- [Agency services](https://rinzinagency.com/agency/): Recruitment, matching, placement, and support services.
+- [Housekeeping helpers](https://rinzinagency.com/services/housekeeping/): Helpers experienced in household tasks.
+- [Elderly care helpers](https://rinzinagency.com/services/elderly-care/): Helpers with elderly-care experience.
+- [Infant care helpers](https://rinzinagency.com/services/infant-care/): Helpers with infant-care experience.
+- [Child care helpers](https://rinzinagency.com/services/kid-care/): Helpers with child-care experience.
+- [About us](https://rinzinagency.com/about/): Information about the agency and its recruitment focus.
+- [Frequently asked questions](https://rinzinagency.com/faq/): Answers for employers and applicants.
+- [Make an enquiry](https://rinzinagency.com/enquiry2/): Contact the agency about finding a helper.
+- [Apply as a helper](https://rinzinagency.com/apply-as-maid/): Public recruitment application information.
 
 ## Guidance for agents
 
 - Public informational pages and publicly listed maid profiles may be read and summarized.
 - Use the canonical HTTPS URLs on rinzinagency.com.
+- For current employment regulations, confirm details with Singapore's Ministry of Manpower.
 - Do not infer or expose private applicant, employer, or account information.
 - Interactive submissions require the user's review and consent.

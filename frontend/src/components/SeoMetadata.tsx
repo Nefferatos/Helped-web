@@ -4,63 +4,72 @@ import { useLocation } from "react-router-dom";
 const SITE_URL = "https://rinzinagency.com";
 const SITE_NAME = "At The Agency (formerly Rinzin Agency Pte. Ltd)";
 const DEFAULT_DESCRIPTION =
-  "Find verified North East Indian domestic helpers from Darjeeling, Manipur, Sikkim, Mizoram, Arunachal Pradesh and Assam in Singapore.";
-const DEFAULT_KEYWORDS = [
-  "Darjeeling maid Singapore",
-  "Manipur maid Singapore",
-  "Sikkim maid Singapore",
-  "Mizoram maid Singapore",
-  "Arunachal Pradesh maid Singapore",
-  "Assam maid Singapore",
-  "North East Indian maid Singapore",
-  "NE Indian maid Singapore",
-  "domestic helper Singapore",
-].join(", ");
+  "Find verified North East Indian and Indian Nepali domestic helpers from Darjeeling, Manipur, Sikkim, Mizoram, Arunachal Pradesh and Assam in Singapore.";
 
-const pageMetadata: Record<string, { title: string; description: string }> = {
+const pageMetadata: Record<string, { title: string; description: string; image?: string; imageAlt?: string; imageWidth?: number; imageHeight?: number }> = {
   "/": {
-    title: SITE_NAME,
-    description: DEFAULT_DESCRIPTION,
+    title: "North East Indian Maid Agency Singapore | AT The Agency",
+    description: "Find verified North East Indian and Indian Nepali domestic helpers from Darjeeling, Manipur, Sikkim, Mizoram, Arunachal Pradesh and Assam in Singapore.",
   },
   "/search-maids": {
-    title: "Search North East Indian Maids Singapore | AT The Agency",
-    description: "Browse verified NE Indian helpers from Darjeeling, Manipur, Sikkim, Mizoram, Arunachal Pradesh and Assam.",
+    title: "Indian Maid Agency in Singapore | AT The Agency",
+    description: "Browse verified North East Indian, Indian Nepali, Filipino, Indonesian and Myanmar domestic helpers available through AT The Agency in Singapore.",
+  },
+  "/darjeeling-maids-singapore": {
+    title: "Darjeeling Maid Agency Singapore | AT The Agency",
+    description: "Looking for a Darjeeling or North East Indian domestic helper in Singapore? Ask AT The Agency about profiles from Darjeeling, Sikkim, Manipur, Mizoram, Arunachal Pradesh and Assam.",
+    image: `${SITE_URL}/darjeeling-domestic-helper-singapore.png`,
+    imageAlt: "Illustrative domestic helper portrait for Darjeeling and North East Indian recruitment enquiries in Singapore",
+    imageWidth: 500,
+    imageHeight: 500,
   },
   "/about": {
-    title: "North East Indian Maid Specialists | AT The Agency",
-    description: "Meet Singapore's North East Indian maid specialists recruiting from Darjeeling, Manipur, Sikkim, Mizoram, Arunachal Pradesh and Assam.",
+    title: "North East Indian Maid Specialists | AT The Agency Singapore",
+    description: "Learn about AT The Agency, a Singapore employment agency specializing in verified North East Indian and Indian Nepali domestic helpers.",
   },
   "/agency": {
     title: "Maid Agency Services in Singapore | AT The Agency",
-    description: "Explore domestic helper placement and support services from AT The Agency in Singapore.",
+    description: "Explore domestic-helper recruitment, matching, placement and support services from AT The Agency in Singapore.",
   },
   "/faq": {
-    title: "Maid Hiring FAQ | AT The Agency Singapore",
-    description: "Answers to common questions about finding, hiring and supporting a domestic helper in Singapore.",
+    title: "Domestic Helper Hiring FAQ | AT The Agency Singapore",
+    description: "Get answers about finding, hiring and supporting a domestic helper through AT The Agency in Singapore.",
   },
   "/enquiry2": {
     title: "Maid Agency Enquiry | AT The Agency Singapore",
     description: "Send an enquiry to AT The Agency for help finding a suitable domestic helper in Singapore.",
   },
   "/apply-as-maid": {
-    title: "Apply as a Domestic Helper | AT The Agency",
-    description: "Apply to join AT The Agency's domestic helper recruitment network.",
+    title: "Apply as a Domestic Helper | AT The Agency Singapore",
+    description: "Apply to join AT The Agency's domestic-helper recruitment network for placement opportunities in Singapore.",
   },
   "/services/housekeeping": {
     title: "Housekeeping Helpers in Singapore | AT The Agency",
-    description: "Find trained domestic helpers for cleaning, laundry, cooking and daily household care.",
+    description: "Find domestic helpers experienced in cleaning, laundry, cooking and everyday household organization in Singapore.",
   },
   "/services/elderly-care": {
     title: "Elderly Care Helpers in Singapore | AT The Agency",
-    description: "Find compassionate domestic helpers experienced in elderly care and daily assistance.",
+    description: "Find compassionate domestic helpers experienced in elderly care, companionship and daily assistance in Singapore.",
   },
   "/services/infant-care": {
     title: "Infant Care Helpers in Singapore | AT The Agency",
-    description: "Find verified domestic helpers experienced in newborn, infant and toddler care.",
+    description: "Find verified domestic helpers experienced in newborn, infant and toddler care for Singapore families.",
   },
   "/services/kid-care": {
     title: "Child Care Helpers in Singapore | AT The Agency",
-    description: "Find trusted domestic helpers experienced in child care, routines and family support.",
+    description: "Find domestic helpers experienced in child care, school routines, meals and safe supervision in Singapore.",
+  },
+  "/privacy-policy": {
+    title: "Privacy Policy | AT The Agency",
+    description: "Read how AT The Agency handles personal information on its website and services.",
+  },
+  "/terms-of-service": {
+    title: "Terms of Service | AT The Agency",
+    description: "Review the terms for using the AT The Agency website and online services.",
+  },
+  "/data-deletion": {
+    title: "Data Deletion Requests | AT The Agency",
+    description: "Find out how to request deletion of personal data held by AT The Agency.",
   },
 };
 
@@ -71,7 +80,12 @@ const noIndexPrefixes = [
   "/employer-login",
   "/hire/",
   "/search-maids/results",
+  "/apply-as-maid/chat",
   "/apply-as-maid/status",
+  "/contractor/acknowledge",
+  "/employer/",
+  "/user-portal",
+  "/userportal",
 ];
 
 const upsertMeta = (
@@ -94,28 +108,76 @@ const SeoMetadata = () => {
 
   useEffect(() => {
     const normalizedPath = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
-    const metadata = pageMetadata[normalizedPath] ?? pageMetadata["/"];
-    const canonicalUrl = `${SITE_URL}${normalizedPath === "/" ? "/" : normalizedPath}`;
-    const shouldNoIndex = noIndexPrefixes.some((prefix) => normalizedPath.startsWith(prefix));
+    const maidProfile = normalizedPath.match(/^\/maids\/([^/]+)$/);
+    const metadata = pageMetadata[normalizedPath] ?? (maidProfile
+      ? {
+          title: `Domestic Helper Profile ${maidProfile[1]} | AT The Agency`,
+          description: "View this publicly listed domestic helper profile from AT The Agency in Singapore.",
+        }
+      : null);
+    const resolvedMetadata = metadata ?? {
+      title: `Page not found | ${SITE_NAME}`,
+      description: "This page could not be found on the AT The Agency website.",
+    };
+    const canonicalUrl = `${SITE_URL}${normalizedPath === "/" ? "/" : `${normalizedPath}/`}`;
+    const shouldNoIndex = !metadata || noIndexPrefixes.some((prefix) => normalizedPath.startsWith(prefix));
 
-    document.title = metadata.title;
-    upsertMeta('meta[name="description"]', "name", "description", metadata.description);
-    upsertMeta('meta[name="keywords"]', "name", "keywords", DEFAULT_KEYWORDS);
+    document.title = resolvedMetadata.title;
     upsertMeta(
       'meta[name="robots"]',
       "name",
       "robots",
       shouldNoIndex ? "noindex, nofollow" : "index, follow",
     );
-    upsertMeta('meta[property="og:title"]', "property", "og:title", metadata.title);
+    upsertMeta('meta[name="description"]', "name", "description", resolvedMetadata.description);
+    upsertMeta('meta[property="og:title"]', "property", "og:title", resolvedMetadata.title);
     upsertMeta('meta[property="og:site_name"]', "property", "og:site_name", SITE_NAME);
+    upsertMeta(
+      'meta[property="og:image"]',
+      "property",
+      "og:image",
+      metadata?.image ?? `${SITE_URL}/favicon.png`,
+    );
+    upsertMeta(
+      'meta[property="og:image:alt"]',
+      "property",
+      "og:image:alt",
+      metadata?.imageAlt ?? "AT The Agency brand emblem",
+    );
+    upsertMeta(
+      'meta[property="og:image:width"]',
+      "property",
+      "og:image:width",
+      String(metadata?.imageWidth ?? 1254),
+    );
+    upsertMeta(
+      'meta[property="og:image:height"]',
+      "property",
+      "og:image:height",
+      String(metadata?.imageHeight ?? 1254),
+    );
     upsertMeta(
       'meta[property="og:description"]',
       "property",
       "og:description",
-      metadata.description,
+      resolvedMetadata.description,
     );
     upsertMeta('meta[property="og:url"]', "property", "og:url", canonicalUrl);
+    upsertMeta('meta[name="twitter:card"]', "name", "twitter:card", "summary_large_image");
+    upsertMeta('meta[name="twitter:title"]', "name", "twitter:title", resolvedMetadata.title);
+    upsertMeta('meta[name="twitter:description"]', "name", "twitter:description", resolvedMetadata.description);
+    upsertMeta(
+      'meta[name="twitter:image"]',
+      "name",
+      "twitter:image",
+      metadata?.image ?? `${SITE_URL}/favicon.png`,
+    );
+    upsertMeta(
+      'meta[name="twitter:image:alt"]',
+      "name",
+      "twitter:image:alt",
+      metadata?.imageAlt ?? "AT The Agency brand emblem",
+    );
 
     let canonical = document.head.querySelector<HTMLLinkElement>('link[rel="canonical"]');
     if (!canonical) {

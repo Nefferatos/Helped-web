@@ -178,7 +178,7 @@ const ServiceDetail = () => {
                   Get in touch with us to discuss your requirements and find the perfect helper for your home.
                 </p>
                 <Link
-                  to="/enquiry2"
+                  to="/enquiry2/"
                   className="block w-full text-center bg-primary text-primary-foreground font-body font-medium py-3 rounded-lg hover:bg-primary/90 transition-colors mb-3"
                 >
                   Submit an Enquiry
@@ -193,7 +193,7 @@ const ServiceDetail = () => {
                     .map(([key, s]) => (
                       <li key={key}>
                         <Link
-                          to={`/services/${key}`}
+                          to={`/services/${key}/`}
                           className="font-body text-sm text-primary hover:underline"
                         >
                           {s.title}

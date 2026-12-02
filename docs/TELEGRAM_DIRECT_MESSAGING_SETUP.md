@@ -1,6 +1,6 @@
 # Telegram direct messaging setup
 
-The Telegram page keeps the existing Bot API broadcast. The additional **Phone numbers** mode signs in a normal Telegram user account using MTProto, imports each supplied number as a contact, then sends one-to-one text messages to contacts Telegram returns. Imported recipients remain in that Telegram account's contacts. Telegram privacy settings can prevent number lookup, so a submitted number is not proof that a Telegram account can be reached.
+The Telegram page keeps the existing Bot API broadcast. The additional **Phone numbers** mode signs in a normal Telegram user account using MTProto, imports each supplied number as a contact, then sends one-to-one messages to contacts Telegram returns. It supports text, images, and videos; images/videos are limited to 10 MB and captions to 1,024 characters. Imported recipients remain in that Telegram account's contacts. Telegram privacy settings can prevent number lookup, so a submitted number is not proof that a Telegram account can be reached.
 
 ## Deploy the Node API on Render Free
 
@@ -40,15 +40,18 @@ The backend runs `backend/schema.sql` at startup. The Telegram tables must also 
 - For a separate PostgreSQL database, use `backend/sql/20261128_telegram_direct_messaging.sql` instead.
 
 Running the migration in Supabase is not enough if `DATABASE_URL` points to a different database. Make sure both refer to the same database.
+If the direct-messaging tables were created before media support, also run `supabase/20261202_telegram_direct_broadcast_media.sql` (or `backend/sql/20261202_telegram_direct_broadcast_media.sql` for a separate database) before sending an attachment.
 
 ## Sign in and send
 
 1. Open Telegram Broadcast and select **Phone numbers**.
 2. Connect an agency Telegram account. Enter its number, the login code Telegram sends, and its two-step password if requested.
-3. Enter up to 25 recipient numbers in international format, write the message, and confirm each recipient agreed to receive Telegram messages.
+3. Enter up to 25 recipient numbers in international format, write the message, optionally attach an image/video, and confirm each recipient agreed to receive Telegram messages.
 4. Review the sent, unmatched, and failed counts returned after sending.
 
-The direct path currently sends text only. Requests have idempotency keys and are recorded in `telegram_direct_broadcasts`; do not resend a request that returned an uncertain network error until its outcome has been checked. Keep sends small and consent-based: Telegram controls discovery and can limit accounts that send unsolicited messages.
+The connected sender account and phone number are stored encrypted/server-side per agency and remain connected when staff sign out of the website. Use **Disconnect Telegram account** only when you intend to log out of Telegram and remove the saved account. Requests have idempotency keys and are recorded in `telegram_direct_broadcasts`; do not resend a request that returned an uncertain network error until its outcome has been checked. Keep sends small and consent-based: Telegram controls discovery and can limit accounts that send unsolicited messages.
+
+The direct-message status check distinguishes revoked/expired Telegram authorization from temporary Telegram or network errors. Refresh after an unavailable result; reconnect only when the status explicitly reports an expired session.
 
 ## Secret handling
 

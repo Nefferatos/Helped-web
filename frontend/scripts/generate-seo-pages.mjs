@@ -16,10 +16,21 @@ const pages = [
   },
   {
     path: "/search-maids",
-    title: "Search Verified Domestic Helpers in Singapore | AT The Agency",
+    title: "Indian Maid Agency in Singapore | AT The Agency",
     description: "Browse verified North East Indian, Indian Nepali, Filipino, Indonesian and Myanmar domestic helpers available through AT The Agency in Singapore.",
     heading: "Search verified domestic helpers in Singapore",
     copy: "Compare available helpers by nationality, experience and household-care skills. AT The Agency supports Singapore families through selection, placement and after-placement care.",
+  },
+  {
+    path: "/darjeeling-maids-singapore",
+    title: "Darjeeling Maid Agency Singapore | AT The Agency",
+    description: "Looking for a Darjeeling or North East Indian domestic helper in Singapore? Ask AT The Agency about profiles from Darjeeling, Sikkim, Manipur, Mizoram, Arunachal Pradesh and Assam.",
+    heading: "Darjeeling & North East Indian Helpers in Singapore",
+    copy: "AT The Agency helps Singapore families explore domestic-helper profiles from Darjeeling and other North East Indian regions. Ask about suitable profiles and current availability.",
+    image: "/darjeeling-domestic-helper-singapore.png",
+    imageAlt: "Illustrative domestic helper portrait for Darjeeling and North East Indian recruitment enquiries in Singapore",
+    imageWidth: 500,
+    imageHeight: 500,
   },
   {
     path: "/about",
@@ -95,14 +106,15 @@ const escapeHtml = (value) => value
 const navigation = `
   <nav aria-label="Public website pages">
     <a href="/">Home</a>
-    <a href="/search-maids">Search Maids</a>
-    <a href="/services/housekeeping">Housekeeping</a>
-    <a href="/services/elderly-care">Elderly Care</a>
-    <a href="/services/infant-care">Infant Care</a>
-    <a href="/services/kid-care">Child Care</a>
-    <a href="/about">About</a>
-    <a href="/faq">FAQ</a>
-    <a href="/enquiry2">Enquire</a>
+    <a href="/search-maids/">Search Maids</a>
+    <a href="/darjeeling-maids-singapore/">Darjeeling &amp; Indian Helpers</a>
+    <a href="/services/housekeeping/">Housekeeping</a>
+    <a href="/services/elderly-care/">Elderly Care</a>
+    <a href="/services/infant-care/">Infant Care</a>
+    <a href="/services/kid-care/">Child Care</a>
+    <a href="/about/">About</a>
+    <a href="/faq/">FAQ</a>
+    <a href="/enquiry2/">Enquire</a>
   </nav>`;
 
 // Keep the route-specific HTML available to crawlers and screen readers without
@@ -122,16 +134,45 @@ const snapshotStyles = `<style id="seo-snapshot-styles">
 </style>`;
 
 for (const page of pages) {
-  const canonical = `https://rinzinagency.com${page.path}`;
-  const content = `<main class="seo-snapshot"><h1>${escapeHtml(page.heading)}</h1><p>${escapeHtml(page.copy)}</p>${navigation}</main>`;
+  const canonicalPath = page.path === "/" ? "/" : `${page.path}/`;
+  const canonical = `https://rinzinagency.com${canonicalPath}`;
+  const image = page.image
+    ? `<figure><img src="${escapeHtml(page.image)}" alt="${escapeHtml(page.imageAlt)}" width="500" height="500" /><figcaption>Illustrative portrait; candidate backgrounds and experience vary by profile.</figcaption></figure>`
+    : "";
+  const content = `<main class="seo-snapshot"><h1>${escapeHtml(page.heading)}</h1><p>${escapeHtml(page.copy)}</p>${image}${navigation}</main>`;
+  const webpageSchema = JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    "@id": `${canonical}#webpage`,
+    url: canonical,
+    name: page.title,
+    description: page.description,
+    ...(page.image ? {
+      primaryImageOfPage: {
+        "@type": "ImageObject",
+        url: `https://rinzinagency.com${page.image}`,
+        caption: page.imageAlt,
+      },
+    } : {}),
+    isPartOf: { "@id": "https://rinzinagency.com/#website" },
+    about: { "@id": "https://rinzinagency.com/#agency" },
+  }).replaceAll("<", "\\u003c");
   let html = template
     .replace(/<title>.*?<\/title>/s, `<title>${escapeHtml(page.title)}</title>`)
     .replace(/(<meta\s+name="description"\s+content=")[^"]*("\s*\/?>)/s, `$1${escapeHtml(page.description)}$2`)
     .replace(/(<meta\s+property="og:title"\s+content=")[^"]*("\s*\/?>)/s, `$1${escapeHtml(page.title)}$2`)
     .replace(/(<meta\s+property="og:description"\s+content=")[^"]*("\s*\/?>)/s, `$1${escapeHtml(page.description)}$2`)
+    .replace(/(<meta\s+name="twitter:title"\s+content=")[^"]*("\s*\/?>)/s, `$1${escapeHtml(page.title)}$2`)
+    .replace(/(<meta\s+name="twitter:description"\s+content=")[^"]*("\s*\/?>)/s, `$1${escapeHtml(page.description)}$2`)
     .replace(/(<meta\s+property="og:url"\s+content=")[^"]*("\s*\/?>)/s, `$1${canonical}$2`)
+    .replace(/(<meta\s+property="og:image"\s+content=")[^"]*("\s*\/?>)/s, `$1${escapeHtml(page.image ? `https://rinzinagency.com${page.image}` : "https://rinzinagency.com/favicon.png")}$2`)
+    .replace(/(<meta\s+property="og:image:alt"\s+content=")[^"]*("\s*\/?>)/s, `$1${escapeHtml(page.imageAlt ?? "AT The Agency brand emblem")}$2`)
+    .replace(/(<meta\s+property="og:image:width"\s+content=")[^"]*("\s*\/?>)/s, `$1${page.imageWidth ?? 1254}$2`)
+    .replace(/(<meta\s+property="og:image:height"\s+content=")[^"]*("\s*\/?>)/s, `$1${page.imageHeight ?? 1254}$2`)
+    .replace(/(<meta\s+name="twitter:image"\s+content=")[^"]*("\s*\/?>)/s, `$1${escapeHtml(page.image ? `https://rinzinagency.com${page.image}` : "https://rinzinagency.com/favicon.png")}$2`)
+    .replace(/(<meta\s+name="twitter:image:alt"\s+content=")[^"]*("\s*\/?>)/s, `$1${escapeHtml(page.imageAlt ?? "AT The Agency brand emblem")}$2`)
     .replace(/(<link\s+rel="canonical"\s+href=")[^"]*("\s*\/?>)/s, `$1${canonical}$2`)
-    .replace("</head>", `${snapshotStyles}\n</head>`)
+    .replace("</head>", `<script type="application/ld+json">${webpageSchema}</script>\n${snapshotStyles}\n</head>`)
     .replace('<div id="root"></div>', `<div id="root">${content}</div>`);
 
   const outputPath = page.path === "/"

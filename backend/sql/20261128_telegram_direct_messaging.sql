@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS telegram_direct_broadcasts (
   agency_id INTEGER NOT NULL,
   idempotency_key TEXT NOT NULL,
   message TEXT NOT NULL,
+  media_type TEXT CHECK (media_type IN ('image','video')),
+  media_file_name TEXT,
   total_recipients INTEGER NOT NULL DEFAULT 0,
   consent_acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
   matched_count INTEGER NOT NULL DEFAULT 0,

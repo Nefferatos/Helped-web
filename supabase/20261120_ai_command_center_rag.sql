@@ -1,7 +1,16 @@
 -- Phase 4: agency policy/procedure RAG, versioning and pgvector retrieval.
 -- Keep this separate from maid_embeddings and never index private applicant or employer files.
 
+-- This project installs pgvector in the `findmaids` schema. Include it along
+-- with Supabase's usual `extensions` schema so vector types/operators resolve.
+SET search_path TO public, extensions, findmaids;
+
 CREATE EXTENSION IF NOT EXISTS vector;
+
+-- The extension type/operator class lives in this project's `findmaids`
+-- schema. PostgREST's service role needs schema USAGE to call the RPC whose
+-- input parameter uses that type.
+GRANT USAGE ON SCHEMA findmaids TO service_role;
 
 ALTER TABLE public.knowledge_documents
   ADD COLUMN IF NOT EXISTS current_version INTEGER NOT NULL DEFAULT 1,
@@ -100,7 +109,7 @@ RETURNS TABLE (
   document_id UUID, title TEXT, category TEXT, source_key TEXT,
   version INTEGER, chunk_index INTEGER, content TEXT, similarity FLOAT, metadata JSONB
 )
-LANGUAGE SQL STABLE SECURITY DEFINER SET search_path = public, extensions AS $$
+LANGUAGE SQL STABLE SECURITY DEFINER SET search_path = public, extensions, findmaids AS $$
   SELECT d.id, d.title, d.category, d.source_key, v.version, e.chunk_index, e.content,
     (1 - (e.embedding <=> p_query_embedding))::FLOAT AS similarity, e.metadata
   FROM public.ai_knowledge_embeddings e
@@ -148,7 +157,7 @@ CREATE OR REPLACE FUNCTION public.ingest_ai_knowledge_document(
   p_source_storage_path TEXT DEFAULT NULL
 )
 RETURNS TABLE (document_id UUID, version INTEGER, duplicate BOOLEAN)
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions, findmaids AS $$
 DECLARE
   existing_doc public.knowledge_documents%ROWTYPE;
   prior_version public.knowledge_document_versions%ROWTYPE;

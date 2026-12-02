@@ -45,6 +45,96 @@ export const getUserFacingError = (error: unknown): UserFacingErrorMessage => {
   const rawMessage = textFromUnknown(error).trim();
   const normalized = rawMessage.toLowerCase();
 
+  if (normalized.includes("telegram sign-in code expired")) {
+    return {
+      kind: "validation",
+      title: "Telegram code expired",
+      description: "Request a fresh sign-in code from Telegram, then enter the new code here.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  if (normalized.includes("telegram sign-in code is incorrect")) {
+    return {
+      kind: "validation",
+      title: "Check the Telegram code",
+      description: "Enter the latest code Telegram sent, or request a fresh code if this one no longer works.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  if (normalized.includes("telegram two-step verification password")) {
+    return {
+      kind: "validation",
+      title: "Telegram password needed",
+      description: "Enter the two-step verification password set on the Telegram account to finish connecting.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  if (normalized.includes("telegram sign-in could not be completed")) {
+    return {
+      kind: "server",
+      title: "Telegram sign-in failed",
+      description: "Request a fresh Telegram code and try again. If it still fails, ask an administrator to check the direct-message service configuration.",
+      actionLabel: "Close",
+      icon: <CircleAlert className="h-5 w-5 text-red-600" aria-hidden="true" />,
+    };
+  }
+
+  if (normalized.includes("telegram rate-limited or restricted this sender")) {
+    return {
+      kind: "validation",
+      title: "Telegram sending limit reached",
+      description: "Wait before trying again. Repeating the broadcast immediately can worsen a Telegram restriction.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  if (normalized.includes("telegram matched the number, but the recipient's privacy settings")) {
+    return {
+      kind: "unauthorized",
+      title: "Recipient privacy blocked the message",
+      description: "Telegram found the account, but its privacy or account settings do not allow this sender to message it. Use a recipient who can be contacted or the bot-subscriber channel.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  if (normalized.includes("telegram could not match the number")) {
+    return {
+      kind: "notFound",
+      title: "No reachable Telegram account found",
+      description: "Check the country code and number. Telegram's phone-number privacy settings can prevent account matching.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  if (normalized.includes("telegram did not confirm delivery")) {
+    return {
+      kind: "server",
+      title: "Telegram delivery not confirmed",
+      description: "Check Direct-message history before retrying to avoid sending a duplicate.",
+      actionLabel: "Close",
+      icon: <CircleAlert className="h-5 w-5 text-red-600" aria-hidden="true" />,
+    };
+  }
+
+  if (normalized.includes("telegram rejected this direct message")) {
+    return {
+      kind: "validation",
+      title: "Telegram rejected the message",
+      description: "Check the recipient and sender account's messaging status. The failure reason is shown beside the broadcast result.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
   if (normalized.includes("invalid username or password") || normalized.includes("invalid credentials")) {
     return {
       kind: "validation",
