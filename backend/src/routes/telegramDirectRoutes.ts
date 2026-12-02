@@ -1,9 +1,12 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from "crypto";
+import express from "express";
 import { Router, Request, Response, NextFunction } from "express";
 import { Api, TelegramClient } from "teleproto";
+import { CustomFile } from "teleproto/client/uploads";
 import { StringSession } from "teleproto/sessions";
 import { query } from "../db";
 import { createRateLimit } from "../middleware/rateLimit";
+import { inspectTelegramSession, isTelegramSessionExpiredCode, telegramErrorCode } from "../telegramDirectSession";
 
 const router = Router();
 const MAX_RECIPIENTS = 25;
@@ -53,10 +56,29 @@ const getAccount = async (agencyId: number) => {
 const createClient = (session: string) => {
   const { apiId, apiHash } = credentials();
   if (!Number.isSafeInteger(apiId) || apiId < 1 || !apiHash) throw new Error("Set TELEGRAM_API_ID and TELEGRAM_API_HASH on the backend.");
-  return new TelegramClient(new StringSession(session), apiId, apiHash, { connectionRetries: 3, autoReconnect: false });
+  return new TelegramClient(new StringSession(session), apiId, apiHash, {
+    connectionRetries: 3,
+    reconnectRetries: 3,
+    autoReconnect: true,
+  });
 };
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : "Telegram request failed.";
+
+const describeDeliveryFailure = (error: unknown) => {
+  const code = telegramErrorCode(error);
+  if (isTelegramSessionExpiredCode(code)) {
+    return { code, message: "The saved Telegram sign-in has expired. Reconnect this account before sending direct messages.", uncertain: false };
+  }
+  if (/PEER_FLOOD|FLOOD_WAIT(?:_\d+)?/.test(code)) {
+    return { code: code || "TELEGRAM_RATE_LIMIT", message: "Telegram rate-limited or restricted this sender. Wait before retrying; don't repeat the broadcast immediately.", uncertain: false };
+  }
+  if (/USER_PRIVACY_RESTRICTED|USER_NOT_MUTUAL_CONTACT|CHAT_WRITE_FORBIDDEN|YOU_BLOCKED_USER|USER_IS_BLOCKED|USER_DEACTIVATED|INPUT_USER_DEACTIVATED/.test(code)) {
+    return { code, message: "Telegram matched the number, but the recipient's privacy settings or account state blocked this message.", uncertain: false };
+  }
+  if (code) return { code, message: "Telegram rejected this direct message. Check the recipient and sender account's messaging status.", uncertain: false };
+  return { code: "DELIVERY_UNCONFIRMED", message: "Telegram did not confirm delivery. Check direct-message history before retrying.", uncertain: true };
+};
 
 router.get("/status", internalAuth, async (req, res) => {
   try {
@@ -71,20 +93,32 @@ router.get("/status", internalAuth, async (req, res) => {
       try {
         client = createClient(unseal(account.encrypted_session));
         await client.connect();
-        connected = await client.checkAuthorization();
-        sessionStatus = connected ? "connected" : "expired";
+        const session = await inspectTelegramSession(client);
+        connected = session.status === "connected";
+        sessionStatus = session.status;
+        if (session.status === "unavailable") {
+          sessionError = "Telegram could not verify the saved session right now. Refresh and try again; reconnect only if it is reported expired.";
+        }
+        if (session.status !== "connected") {
+          console.warn("[telegram-direct] Saved session verification failed", {
+            agencyId,
+            sessionStatus: session.status,
+            errorName: session.errorName,
+            telegramErrorCode: session.errorCode || undefined,
+          });
+        }
       } catch (error) {
         sessionStatus = "unavailable";
         sessionError = "Telegram could not verify the saved session. Try refreshing; reconnect only if the session is still reported expired.";
         console.warn("[telegram-direct] Session health check unavailable", { agencyId, errorName: error instanceof Error ? error.name : "unknown" });
       } finally {
-        await client?.disconnect().catch(() => undefined);
+        await client?.destroy().catch(() => undefined);
       }
     } else if (account?.encrypted_session && !configured) {
       sessionStatus = "unavailable";
       sessionError = "Telegram direct-message credentials are not configured on the messaging service.";
     }
-    const recent = await query("SELECT id, message, total_recipients, matched_count, successful_count, failed_count, status, created_at, completed_at FROM telegram_direct_broadcasts WHERE agency_id = $1 ORDER BY created_at DESC LIMIT 25", [agencyId]);
+    const recent = await query("SELECT id, message, media_type, media_file_name, total_recipients, matched_count, successful_count, failed_count, status, created_at, completed_at FROM telegram_direct_broadcasts WHERE agency_id = $1 ORDER BY created_at DESC LIMIT 25", [agencyId]);
     return res.json({ configured, connected, sessionStatus, ...(sessionError ? { error: sessionError } : {}), accountPhone: account?.account_phone || null, maxRecipients: MAX_RECIPIENTS, broadcasts: recent.rows });
   } catch (error) {
     const details = error as { name?: string; code?: string };
@@ -110,11 +144,13 @@ router.post("/login/start", internalAuth, createRateLimit({ keyPrefix: "telegram
     await query("INSERT INTO telegram_direct_accounts (agency_id, pending_auth, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (agency_id) DO UPDATE SET pending_auth = EXCLUDED.pending_auth, updated_at = NOW()", [agencyId, pendingAuth]);
     return res.json({ codeSent: true, sentVia: sent.isCodeViaApp ? "Telegram app" : "SMS" });
   } catch (error) { return res.status(502).json({ error: errorText(error) }); }
-  finally { await client?.disconnect().catch(() => undefined); }
+  finally { await client?.destroy().catch(() => undefined); }
 });
 
 router.post("/login/complete", internalAuth, createRateLimit({ keyPrefix: "telegram-direct-login-verify", maxRequests: 10, windowMs: 15 * 60_000 }), async (req, res) => {
-  const agencyId = requireAgencyId(req.body?.agencyId);
+  let agencyId: number;
+  try { agencyId = requireAgencyId(req.body?.agencyId); }
+  catch { return res.status(400).json({ error: "A valid agency ID is required." }); }
   const code = String(req.body?.code || "").trim();
   const password = String(req.body?.password || "");
   if (!/^\d{4,8}$/.test(code)) return res.status(400).json({ error: "Enter the Telegram verification code." });
@@ -148,9 +184,17 @@ router.post("/login/complete", internalAuth, createRateLimit({ keyPrefix: "teleg
     return res.json({ connected: true, accountPhone: pending.phoneNumber });
   } catch (error) {
     const message = errorText(error);
-    const status = /PHONE_CODE_INVALID|PHONE_CODE_EXPIRED|PASSWORD_HASH_INVALID|SESSION_PASSWORD_NEEDED/.test(message) ? 400 : 502;
-    return res.status(status).json({ error: message.includes("PASSWORD") ? "The Telegram two-step verification password was not accepted." : "Telegram sign-in could not be completed. Check the code and try again." });
-  } finally { await client?.disconnect().catch(() => undefined); }
+    console.warn("[telegram-direct] Login completion failed", {
+      agencyId,
+      errorName: error instanceof Error ? error.name : "unknown",
+      telegramErrorCode: telegramErrorCode(error) || undefined,
+    });
+    if (/PHONE_CODE_EXPIRED/i.test(message)) return res.status(410).json({ error: "The Telegram sign-in code expired. Request a fresh code and try again." });
+    if (/PHONE_CODE_INVALID/i.test(message)) return res.status(400).json({ error: "The Telegram sign-in code is incorrect. Check it or request a fresh code." });
+    if (/PASSWORD_HASH_INVALID/i.test(message)) return res.status(400).json({ error: "The Telegram two-step verification password was not accepted. Try it again." });
+    if (/SESSION_PASSWORD_NEEDED/i.test(message)) return res.status(428).json({ passwordRequired: true, error: "Enter your Telegram two-step verification password to finish sign-in." });
+    return res.status(502).json({ error: "Telegram sign-in could not be completed. Request a fresh code and try again." });
+  } finally { await client?.destroy().catch(() => undefined); }
 });
 
 router.post("/logout", internalAuth, async (req, res) => {
@@ -161,25 +205,40 @@ router.post("/logout", internalAuth, async (req, res) => {
     if (!account?.encrypted_session) return res.json({ connected: false });
     client = createClient(unseal(account.encrypted_session));
     await client.connect();
-    if (await client.checkAuthorization()) await client.logOut();
+    const session = await inspectTelegramSession(client);
+    if (session.status === "unavailable") {
+      console.warn("[telegram-direct] Could not verify session before disconnect", {
+        agencyId,
+        errorName: session.errorName,
+        telegramErrorCode: session.errorCode || undefined,
+      });
+      return res.status(503).json({ error: "Could not verify the Telegram session, so it was not disconnected. Try again shortly." });
+    }
+    if (session.status === "connected") await client.logOut();
     await query("DELETE FROM telegram_direct_accounts WHERE agency_id = $1", [agencyId]);
     return res.json({ connected: false });
   } catch (error) { return res.status(502).json({ error: `Could not disconnect the Telegram account: ${errorText(error)}` }); }
-  finally { await client?.disconnect().catch(() => undefined); }
+  finally { await client?.destroy().catch(() => undefined); }
 });
 
-router.post("/broadcasts", internalAuth, async (req, res) => {
-  const agencyId = requireAgencyId(req.body?.agencyId);
-  const message = String(req.body?.message || "").trim();
-  const consentAcknowledged = req.body?.consentAcknowledged === true;
-  const idempotencyKey = String(req.body?.idempotencyKey || "").trim().slice(0, 120);
-  const rawNumbers = Array.isArray(req.body?.phoneNumbers) ? req.body.phoneNumbers : [];
+type DirectMediaUpload = { buffer: Buffer; type: "image" | "video"; mimeType: string; fileName: string };
+
+const sendDirectBroadcast = async (req: Request, res: Response, media?: DirectMediaUpload) => {
+  const body = req.body as Record<string, unknown> | undefined;
+  const agencyId = requireAgencyId(body?.agencyId);
+  const message = String(body?.message || "").trim();
+  const consentAcknowledged = body?.consentAcknowledged === true;
+  const idempotencyKey = String(body?.idempotencyKey || "").trim().slice(0, 120);
+  const rawNumbers = Array.isArray(body?.phoneNumbers) ? body.phoneNumbers : [];
   const phoneNumbers: string[] = [...new Set<string>(rawNumbers.map((value: unknown) => String(value).trim().replace(/[\s()-]/g, "")))];
   if (!message || message.length > 4096) return res.status(400).json({ error: "Enter a message between 1 and 4,096 characters." });
+  if (media && (!media.mimeType.startsWith(`${media.type}/`) || !media.buffer.length || media.buffer.length > 10 * 1024 * 1024 || message.length > 1024)) return res.status(400).json({ error: "Choose an image or video smaller than 10 MB and keep its caption to 1,024 characters or fewer." });
   if (!consentAcknowledged) return res.status(400).json({ error: "Confirm that every recipient has agreed to receive messages on Telegram." });
   if (!idempotencyKey) return res.status(400).json({ error: "A unique request key is required." });
   if (!phoneNumbers.length || phoneNumbers.length > MAX_RECIPIENTS || phoneNumbers.some((phone) => !/^\+[1-9]\d{7,14}$/.test(phone))) return res.status(400).json({ error: `Enter 1 to ${MAX_RECIPIENTS} unique phone numbers in international format.` });
 
+  const safeMediaFileName = media?.fileName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120) || "";
+  if (media && (!safeMediaFileName || safeMediaFileName === "." || safeMediaFileName === "..")) return res.status(400).json({ error: "The attachment filename is invalid." });
   let client: TelegramClient | null = null;
   let auditId: string | null = null;
   let sendsStarted = false;
@@ -187,7 +246,7 @@ router.post("/broadcasts", internalAuth, async (req, res) => {
   try {
     const account = await getAccount(agencyId);
     if (!account?.encrypted_session) return res.status(409).json({ error: "Connect a Telegram user account before sending direct messages." });
-    const started = await query("INSERT INTO telegram_direct_broadcasts (agency_id, idempotency_key, message, total_recipients, consent_acknowledged, status, created_at) VALUES ($1, $2, $3, $4, TRUE, 'sending', NOW()) ON CONFLICT (agency_id, idempotency_key) DO NOTHING RETURNING id", [agencyId, idempotencyKey, message, phoneNumbers.length]);
+    const started = await query("INSERT INTO telegram_direct_broadcasts (agency_id, idempotency_key, message, media_type, media_file_name, total_recipients, consent_acknowledged, status, created_at) VALUES ($1, $2, $3, $4, $5, $6, TRUE, 'sending', NOW()) ON CONFLICT (agency_id, idempotency_key) DO NOTHING RETURNING id", [agencyId, idempotencyKey, message, media?.type || null, media ? safeMediaFileName : null, phoneNumbers.length]);
     if (!started.rows[0]) {
       const previous = await query("SELECT id, status, total_recipients, matched_count, successful_count, failed_count, created_at, completed_at FROM telegram_direct_broadcasts WHERE agency_id = $1 AND idempotency_key = $2 LIMIT 1", [agencyId, idempotencyKey]);
       console.warn("[telegram-direct] Duplicate broadcast request", { agencyId, auditFound: Boolean(previous.rows[0]) });
@@ -196,9 +255,19 @@ router.post("/broadcasts", internalAuth, async (req, res) => {
     auditId = String(started.rows[0].id);
     client = createClient(unseal(account.encrypted_session));
     await client.connect();
-    if (!await client.checkAuthorization()) {
+    const session = await inspectTelegramSession(client);
+    if (session.status !== "connected") {
       await query("UPDATE telegram_direct_broadcasts SET status = 'failed', failed_count = total_recipients, completed_at = NOW() WHERE id = $1", [auditId]);
-      return res.status(409).json({ error: "The Telegram account session expired. Connect the account again." });
+      console.warn("[telegram-direct] Could not verify session before broadcast", {
+        agencyId,
+        sessionStatus: session.status,
+        errorName: session.errorName,
+        telegramErrorCode: session.errorCode || undefined,
+      });
+      if (session.status === "expired") {
+        return res.status(409).json({ error: "The Telegram account session expired. Reconnect the account." });
+      }
+      return res.status(503).json({ error: "Telegram could not verify the saved session right now. Try again shortly.", retrySafe: true });
     }
 
     const imported = await client.importContacts(phoneNumbers.map((phone, index) => ({ phone, firstName: `Recipient ${index + 1}`, clientId: index + 1 })));
@@ -212,25 +281,71 @@ router.post("/broadcasts", internalAuth, async (req, res) => {
     const matchedCount = recipients.filter(Boolean).length;
     sendsStarted = true;
     const failures: string[] = [];
+    const failureReasons = new Map<string, { code: string; message: string }>();
     let deliveryUncertain = false;
     for (let index = 0; index < phoneNumbers.length; index += 1) {
       const phone = phoneNumbers[index];
       const recipient = recipients[index];
-      if (!recipient) { failures.push(phone); continue; }
+      if (!recipient) {
+        failures.push(phone);
+        failureReasons.set("NO_TELEGRAM_ACCOUNT_MATCH", {
+          code: "NO_TELEGRAM_ACCOUNT_MATCH",
+          message: "Telegram could not match the number to a reachable account. Check the country code and recipient privacy settings.",
+        });
+        continue;
+      }
       try {
-        await client.sendMessage(recipient, { message });
+        if (media) {
+          await client.sendFile(recipient, {
+            file: new CustomFile(safeMediaFileName, media.buffer.length, "", media.buffer),
+            caption: message,
+          });
+        } else {
+          await client.sendMessage(recipient, { message });
+        }
         sentCount += 1;
-      } catch { deliveryUncertain = true; failures.push(phone); }
+      } catch (error) {
+        const failure = describeDeliveryFailure(error);
+        if (failure.uncertain) deliveryUncertain = true;
+        failureReasons.set(failure.code, { code: failure.code, message: failure.message });
+        console.warn("[telegram-direct] Recipient delivery failed", { agencyId, telegramErrorCode: failure.code });
+        failures.push(phone);
+      }
       if (index < phoneNumbers.length - 1) await new Promise((resolve) => setTimeout(resolve, 1200));
     }
     const failedCount = phoneNumbers.length - sentCount;
     const status = deliveryUncertain ? "uncertain" : failedCount === 0 ? "completed" : sentCount === 0 ? "failed" : "partial";
     await query("UPDATE telegram_direct_broadcasts SET matched_count = $1, successful_count = $2, failed_count = $3, status = $4, completed_at = NOW() WHERE id = $5", [matchedCount, sentCount, failedCount, status, auditId]);
-    return res.status(202).json({ broadcastId: auditId, totalRecipients: phoneNumbers.length, matchedCount, sentCount, failedCount, status, failedPhoneNumbers: failures });
+    return res.status(202).json({ broadcastId: auditId, totalRecipients: phoneNumbers.length, matchedCount, sentCount, failedCount, status, failedPhoneNumbers: failures, failureReasons: [...failureReasons.values()] });
   } catch (error) {
     if (auditId) await query("UPDATE telegram_direct_broadcasts SET status = $1, successful_count = $2, failed_count = GREATEST(total_recipients - $2, 0), completed_at = NOW() WHERE id = $3", [sendsStarted ? "uncertain" : "failed", sentCount, auditId]).catch(() => undefined);
-    return res.status(502).json({ error: `Telegram direct messages could not be sent: ${errorText(error)}` });
-  } finally { await client?.disconnect().catch(() => undefined); }
+    return res.status(502).json({
+      error: `Telegram direct messages could not be sent: ${errorText(error)}`,
+      ...(!sendsStarted ? { retrySafe: true } : {}),
+    });
+  } finally { await client?.destroy().catch(() => undefined); }
+};
+
+router.post("/broadcasts", internalAuth, async (req, res) => sendDirectBroadcast(req, res));
+
+router.post("/broadcasts/media", internalAuth, express.raw({ type: "application/octet-stream", limit: "10mb" }), async (req, res) => {
+  if (!Buffer.isBuffer(req.body)) return res.status(400).json({ error: "Upload an image or video attachment." });
+  const mediaBuffer = req.body;
+  const metadataHeader = req.header("x-telegram-broadcast-metadata") || "";
+  let metadata: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(decodeURIComponent(metadataHeader));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return res.status(400).json({ error: "The broadcast details are invalid." });
+    metadata = parsed as Record<string, unknown>;
+  } catch {
+    return res.status(400).json({ error: "The broadcast details are invalid." });
+  }
+  req.body = metadata;
+  if (metadata.mediaType !== "image" && metadata.mediaType !== "video") return res.status(400).json({ error: "Attach an image or video." });
+  const mimeType = String(metadata.mediaMimeType || "").trim().toLowerCase();
+  const fileName = String(metadata.mediaFileName || "").trim();
+  if (!mimeType.startsWith(`${metadata.mediaType}/`) || !fileName) return res.status(400).json({ error: "The attachment details are invalid." });
+  return sendDirectBroadcast(req, res, { buffer: mediaBuffer, type: metadata.mediaType, mimeType, fileName });
 });
 
 export default router;
