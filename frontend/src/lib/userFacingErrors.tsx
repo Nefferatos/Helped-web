@@ -45,6 +45,16 @@ export const getUserFacingError = (error: unknown): UserFacingErrorMessage => {
   const rawMessage = textFromUnknown(error).trim();
   const normalized = rawMessage.toLowerCase();
 
+  if (normalized.includes("this import allows up to 10 pdfs")) {
+    return {
+      kind: "validation",
+      title: "10-PDF import limit",
+      description: rawMessage,
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
   if (normalized.includes("telegram sign-in code expired")) {
     return {
       kind: "validation",

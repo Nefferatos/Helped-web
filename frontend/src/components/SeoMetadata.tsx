@@ -15,6 +15,10 @@ const pageMetadata: Record<string, { title: string; description: string; image?:
     title: "Indian Maid Agency in Singapore | AT The Agency",
     description: "Browse verified North East Indian, Indian Nepali, Filipino, Indonesian and Myanmar domestic helpers available through AT The Agency in Singapore.",
   },
+  "/search-maids/results": {
+    title: "Search Domestic Helper Profiles | AT The Agency Singapore",
+    description: "Search and filter verified domestic helper profiles available through AT The Agency in Singapore.",
+  },
   "/darjeeling-maids-singapore": {
     title: "Darjeeling Maid Agency Singapore | AT The Agency",
     description: "Looking for a Darjeeling or North East Indian domestic helper in Singapore? Ask AT The Agency about profiles from Darjeeling, Sikkim, Manipur, Mizoram, Arunachal Pradesh and Assam.",

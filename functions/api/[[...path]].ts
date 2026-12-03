@@ -40,7 +40,13 @@ import {
   listAgencyReportSections,
   type AgencyReportData,
 } from "./services/agencyReports";
-import { toPublicMaidProfile } from "./publicMaid";
+import {
+  dedupeMaidProfiles,
+  getMaidPreviewSource,
+  hasMaidPhoto,
+  toPublicMaidProfile,
+} from "./publicMaid";
+import { isMaidReferenceCodeConflict } from "./maidErrors";
 
 type AssetsBinding = {
   fetch: (request: Request) => Promise<Response>;
@@ -974,7 +980,11 @@ const normalizeMaid = (maid: MaidRecord): MaidRecord => {
     // Slim list projections deliberately omit media until the batched photo
     // request completes. Preserve the database flag so the UI still requests
     // those photos instead of treating every projected row as photo-less.
-    hasPhoto: typeof maid.hasPhoto === "boolean" ? maid.hasPhoto : photos.some(Boolean),
+    hasPhoto: hasMaidPhoto({
+      hasPhoto: maid.hasPhoto,
+      photoDataUrls: photos,
+      photoDataUrl: photos.find(Boolean) ?? maid.photoDataUrl,
+    }),
   };
 };
 
@@ -1991,6 +2001,7 @@ const fetchSupabaseAppDataRow = async (
     const response = await fetch(url, {
       method: "GET",
       headers: supabaseHeaders(config, { accept: "application/json" }),
+      signal: AbortSignal.timeout(12_000),
     });
 
     if (!response.ok) {
@@ -2031,6 +2042,7 @@ const loadDataFromSupabaseNormalized = async (
     config,
     "load_helped_app_data",
     { p_app_id: config.rowId },
+    AbortSignal.timeout(12_000),
   );
   return mergeAppData((payload ?? {}) as Partial<AppData>);
 };
@@ -2078,11 +2090,13 @@ const fetchSupabaseTableRows = async <T>(
     filters,
     orderBy,
     limit,
+    signal,
   }: {
     select?: string;
     filters?: Record<string, string | number | boolean>;
     orderBy?: string;
     limit?: number;
+    signal?: AbortSignal;
   } = {},
 ): Promise<T[]> => {
   const table = encodeURIComponent(tableName);
@@ -2103,6 +2117,7 @@ const fetchSupabaseTableRows = async <T>(
   const response = await fetch(url, {
     method: "GET",
     headers: supabaseHeaders(config, { accept: "application/json", prefer: "statement_timeout=5000" }),
+    ...(signal ? { signal } : {}),
   });
 
   if (!response.ok) {
@@ -2161,6 +2176,7 @@ const callSupabaseRpc = async <T>(
   config: SupabaseAppDataConfig,
   fnName: string,
   payload: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<T> => {
   const url = `${config.baseUrl}/rest/v1/rpc/${encodeURIComponent(fnName)}`;
   const retryDelaysMs = [250, 600];
@@ -2176,6 +2192,7 @@ const callSupabaseRpc = async <T>(
         prefer: "statement_timeout=5000",
       }),
       body: JSON.stringify(payload),
+      ...(signal ? { signal } : {}),
     });
 
     if (!response.ok) {
@@ -2537,6 +2554,32 @@ const getMaidFromSupabaseAppView = async (
   return rows[0]?.raw_record ? normalizeMaid(rows[0].raw_record) : null;
 };
 
+const getPublicMaidWithPhotoFromSupabaseAppView = async (
+  config: SupabaseAppDataConfig,
+  referenceCode: string,
+  agencyId?: number,
+) => {
+  const rows = await fetchSupabaseTableRows<SupabaseAppMaidViewRow>(
+    config,
+    "app_maids",
+    {
+      select: "raw_record",
+      filters: {
+        reference_code: normalizeReferenceCode(referenceCode),
+        is_public: true,
+        ...(agencyId != null ? { agency_id: agencyId } : {}),
+      },
+      orderBy: "updated_at.desc.nullslast,view_row_id.desc",
+    },
+  );
+  const candidates = rows
+    .map((row) => row.raw_record)
+    .filter((maid): maid is MaidRecord => Boolean(maid))
+    .map(normalizeMaid)
+    .filter((maid) => maid.isPublic);
+  return candidates.find((maid) => getMaidPreviewSource(maid)) ?? candidates[0] ?? null;
+};
+
 const updateMaidVisibilityInSupabaseNormalized = async (
   config: SupabaseAppDataConfig,
   referenceCode: string,
@@ -2665,7 +2708,7 @@ const createMaidInSupabaseAppData = async (
   config: SupabaseAppDataConfig,
   payload: Omit<MaidRecord, "id" | "createdAt" | "updatedAt">,
 ) => {
-  const maid = await callSupabaseRpc<MaidRecord>(
+  const maid = await tryCallSupabaseRpc<MaidRecord>(
     config,
     "create_app_maid",
     {
@@ -2673,6 +2716,8 @@ const createMaidInSupabaseAppData = async (
       p_payload: payload,
     },
   );
+  if (!maid) return null;
+  bustAppDataCache();
   return normalizeMaid(maid);
 };
 
@@ -5835,6 +5880,8 @@ const validateMaidPayload = (maid: Record<string, unknown>) => {
 };
 
 const normalizeReferenceCode = (value: unknown) => String(value ?? "").trim();
+const maidReferenceCodeKey = (value: unknown) =>
+  normalizeReferenceCode(value).toUpperCase();
 
 const sanitizeInt = (value: unknown): number => {
   if (value === null || value === undefined) return 0;
@@ -5920,10 +5967,11 @@ const toMaidRecordPayload = (
     videoDataUrl:
       typeof maid.videoDataUrl === "string" ? maid.videoDataUrl : "",
     isPublic: Boolean(maid.isPublic),
-    hasPhoto:
-      typeof maid.hasPhoto === "boolean"
-        ? maid.hasPhoto
-        : photoDataUrls.some(Boolean) || Boolean(photoDataUrl),
+    hasPhoto: hasMaidPhoto({
+      hasPhoto: maid.hasPhoto,
+      photoDataUrls,
+      photoDataUrl,
+    }),
   };
 };
 
@@ -8718,7 +8766,7 @@ app.delete(
 );
 
 const publicMaidPhotoPreviewUrl = (maid: Pick<MaidRecord, "referenceCode" | "agencyId">) =>
-  `/api/maids/${encodeURIComponent(maid.referenceCode)}/photo-preview?agencyId=${maid.agencyId}`;
+  `/api/maids/${encodeURIComponent(maid.referenceCode)}/photo-preview?agencyId=${maid.agencyId}&v=2`;
 
 const withPublicMaidPhotoPreviews = <T extends MaidRecord>(maids: T[]): T[] =>
   maids.map((maid) => {
@@ -8740,7 +8788,7 @@ const withPublicMaidPhotoPreviews = <T extends MaidRecord>(maids: T[]): T[] =>
 const publicPreviewPlaceholder = (status = 404) =>
   new Response(
     `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="400" viewBox="0 0 320 400"><rect width="320" height="400" fill="#dce8ea"/><circle cx="160" cy="138" r="62" fill="#a9c0c4"/><path d="M46 374c13-95 68-143 114-143s101 48 114 143" fill="#a9c0c4"/></svg>`,
-    { status, headers: { "content-type": "image/svg+xml", "cache-control": status === 200 ? "no-store" : "public, max-age=300" } },
+    { status, headers: { "content-type": "image/svg+xml", "cache-control": "no-store" } },
   );
 
 // Public, irreversible photo preview. This route is deliberately placed before
@@ -8757,18 +8805,28 @@ app.get(
     if (config) {
       maid = isNormalizedSupabaseEnabled(c.env)
         ? await getMaidFromSupabaseNormalized(config, referenceCode)
-        : await getMaidFromSupabaseAppView(config, referenceCode);
+        : await getPublicMaidWithPhotoFromSupabaseAppView(
+            config,
+            referenceCode,
+            Number.isInteger(agencyId) ? agencyId : undefined,
+          );
     }
     if (!maid) {
       const data = await loadData(c.env, { readOnly: true });
-      maid = data.maids.find((item) => item.referenceCode === referenceCode && (!Number.isInteger(agencyId) || item.agencyId === agencyId)) ?? null;
+      const candidates = data.maids.filter(
+        (item) =>
+          item.referenceCode === referenceCode &&
+          item.isPublic &&
+          (!Number.isInteger(agencyId) || item.agencyId === agencyId),
+      );
+      maid = candidates.find((item) => getMaidPreviewSource(item)) ?? candidates[0] ?? null;
     }
     if (!maid?.isPublic) return publicPreviewPlaceholder();
     // Wrangler's local image mock ignores blur; never return source pixels in
     // local previews where the server-side blur cannot be applied.
     if (c.env.MAID_PREVIEW_SAFE_MODE === "true") return publicPreviewPlaceholder(200);
-    const source = (maid.photoDataUrls || []).find(Boolean) || maid.photoDataUrl;
-    if (!source || source.startsWith("data:")) return publicPreviewPlaceholder();
+    const source = getMaidPreviewSource(maid);
+    if (!source) return publicPreviewPlaceholder();
 
     const preview = await fetch(source, {
       cf: { image: { width: 320, quality: 55, blur: 12, format: "webp", fit: "scale-down" } },
@@ -8847,31 +8905,43 @@ app.get(
     if (supabase) {
       const effectiveOffset = page != null && pageSize != null ? (page - 1) * pageSize : offset
       try {
+        // Deduplicate before slicing so repeated profiles cannot skew any caller's pages.
         const result = isNormalizedSupabaseEnabled(c.env)
           ? await listMaidsFromSupabaseNormalized(supabase, {
               search,
               visibility,
               agencyId,
-              offset: effectiveOffset,
-              limit,
+              offset: 0,
+              limit: undefined,
               noPhotos,
             })
           : await listMaidsFromSupabaseAppView(supabase, {
               search,
               visibility,
               agencyId,
-              offset: effectiveOffset,
-              limit,
+              offset: 0,
+              limit: undefined,
               noPhotos,
               publicProjection: noPhotos || (!isAdminRequest && !isAuthenticatedRequest),
             })
+        const listedMaids = dedupeMaidProfiles(result.maids);
+        const pageMaids = limit != null
+          ? listedMaids.slice(effectiveOffset, effectiveOffset + limit)
+          : listedMaids;
+        const maids = isAuthenticatedRequest
+          ? stripPhotos(pageMaids)
+          : dedupeMaidProfiles(
+              stripPhotos(
+                withPublicMaidPhotoPreviews(pageMaids).map((maid) =>
+                  toPublicMaidProfile(maid as unknown as Record<string, unknown>),
+                ),
+              ),
+            );
         return c.json({
-          maids: isAuthenticatedRequest
-            ? stripPhotos(result.maids)
-            : stripPhotos(withPublicMaidPhotoPreviews(result.maids).map((maid) => toPublicMaidProfile(maid as unknown as Record<string, unknown>))),
-          total: result.total,
+          maids,
+          total: listedMaids.length,
           page: page ?? 1,
-          pageSize: limit ?? result.total,
+          pageSize: limit ?? maids.length,
         })
       } catch (error) {
         console.warn("Fast maid list path failed; falling back to app data", error)
@@ -8897,6 +8967,8 @@ app.get(
     if (agencyId != null) {
       maids = maids.filter((maid) => maid.agencyId === agencyId)
     }
+
+    maids = dedupeMaidProfiles(maids);
 
     maids.sort(
       (left, right) =>
@@ -9239,7 +9311,12 @@ app.get(
       try {
         const maid = isNormalizedSupabaseEnabled(c.env)
           ? await getMaidFromSupabaseNormalized(config, c.req.param("referenceCode"))
-          : await getMaidFromSupabaseAppView(config, c.req.param("referenceCode"));
+          : actor?.type === "admin"
+            ? await getMaidFromSupabaseAppView(config, c.req.param("referenceCode"))
+            : await getPublicMaidWithPhotoFromSupabaseAppView(
+                config,
+                c.req.param("referenceCode"),
+              );
         if (!maid) {
           return c.json({ error: "Maid not found" }, 404);
         }
@@ -9296,17 +9373,22 @@ app.post(
         const maid = isNormalizedSupabaseEnabled(c.env)
           ? await upsertMaidInSupabaseNormalized(config, recordPayload, { create: true })
           : await createMaidInSupabaseAppData(config, recordPayload);
-        return c.json({ maid }, 201);
+        if (maid) return c.json({ maid }, 201);
       } catch (error) {
-        if (error instanceof Error && error.message === "REFERENCE_CODE_EXISTS") {
+        if (isMaidReferenceCodeConflict(error)) {
           return c.json({ error: "Reference code already exists" }, 409);
         }
-        console.warn("Fast maid create path failed; falling back to app data", error);
+        throw error;
       }
     }
 
+    bustAppDataCache();
     const data = await loadData(c.env);
-    if (data.maids.some((maid) => maid.referenceCode === recordPayload.referenceCode)) {
+    if (data.maids.some(
+      (maid) =>
+        maidReferenceCodeKey(maid.referenceCode) ===
+        maidReferenceCodeKey(recordPayload.referenceCode),
+    )) {
       return c.json({ error: "Reference code already exists" }, 409);
     }
 
@@ -25707,6 +25789,7 @@ app.get("/api/ats/applications", requireAgencyAdminAuth, canReviewAgencyRecords,
       filters: { agency_id: admin.agencyId },
       orderBy: "scheduled_at.desc",
       limit: 500,
+      signal: AbortSignal.timeout(8_000),
     };
     let interviews: Record<string, unknown>[] = [];
     try {
@@ -25718,6 +25801,9 @@ app.get("/api/ats/applications", requireAgencyAdminAuth, canReviewAgencyRecords,
           ...interviewQuery,
           select: "id,application_id,scheduled_at,mode,status,meeting_url",
         });
+      } else if (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name)) {
+        interviewScheduleUnavailable = true;
+        console.warn("ATS interview summaries unavailable because the interviews request timed out.");
       } else if (isMissingSupabaseSchemaObject(details)) {
         interviewScheduleUnavailable = true;
         console.error("ATS interview summaries unavailable because the interviews schema is incomplete:", details);

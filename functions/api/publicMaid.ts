@@ -1,5 +1,54 @@
 type PublicMaidInput = Record<string, unknown>;
 
+type MaidPhotoState = {
+  hasPhoto?: unknown;
+  photoDataUrl?: unknown;
+  photoDataUrls?: unknown;
+};
+
+type MaidIdentity = {
+  agencyId?: unknown;
+  referenceCode?: unknown;
+};
+
+export const hasMaidPhoto = (maid: MaidPhotoState) =>
+  maid.hasPhoto === true ||
+  (typeof maid.photoDataUrl === "string" && Boolean(maid.photoDataUrl.trim())) ||
+  (Array.isArray(maid.photoDataUrls) &&
+    maid.photoDataUrls.some((photo) => typeof photo === "string" && Boolean(photo.trim())));
+
+export const getMaidPreviewSource = (maid: MaidPhotoState) => {
+  const sources = [
+    ...(Array.isArray(maid.photoDataUrls) ? maid.photoDataUrls : []),
+    maid.photoDataUrl,
+  ];
+  return sources.find(
+    (source): source is string =>
+      typeof source === "string" &&
+      Boolean(source.trim()) &&
+      !/^data:/i.test(source.trim()),
+  )?.trim() ?? "";
+};
+
+export const dedupeMaidProfiles = <T extends MaidIdentity>(maids: T[]) => {
+  const unique = new Map<string, T>();
+  for (const maid of maids) {
+    const referenceCode =
+      typeof maid.referenceCode === "string" ? maid.referenceCode.trim().toUpperCase() : "";
+    if (!referenceCode) {
+      unique.set(`missing:${unique.size}`, maid);
+      continue;
+    }
+
+    const key = `${String(maid.agencyId ?? "")}:${referenceCode}`;
+    const existing = unique.get(key);
+    if (!existing || (hasMaidPhoto(maid) && !hasMaidPhoto(existing))) {
+      unique.set(key, maid);
+    }
+  }
+  return [...unique.values()];
+};
+
 const asRecord = (value: unknown): PublicMaidInput =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? value as PublicMaidInput
@@ -69,7 +118,7 @@ export const toPublicMaidProfile = (maid: PublicMaidInput) => {
     },
     photoDataUrl: safePreviewUrl(maid.photoDataUrl),
     photoDataUrls,
-    hasPhoto: Boolean(maid.hasPhoto),
+    hasPhoto: hasMaidPhoto(maid),
     hasVideo: Boolean(maid.hasVideo ?? maid.videoDataUrl),
     isPublic: true,
   };

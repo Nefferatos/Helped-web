@@ -25,6 +25,10 @@ import {
 import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
 import { adminPath } from "@/lib/routes";
 import { readSafeJson } from "@/lib/safeJson";
+import {
+  MAX_CONTRACT_PDF_IMPORTS,
+  validateContractPdfSelection,
+} from "@/lib/contractPdfImport";
 import { extractLabeledContractPdf, extractLabeledContractText, type LocalContractDraft } from "@/pages/PdfAutofill";
 
 type EmployerRow = {
@@ -41,7 +45,7 @@ type EmployerRow = {
 };
 
 const PAGE_SIZE = 20;
-const CONTRACT_IMPORT_BATCH_SIZE = 25;
+const CONTRACT_IMPORT_BATCH_SIZE = MAX_CONTRACT_PDF_IMPORTS;
 
 type EmployerCounts = { total: number; employers: number | null; spouses: number | null; maids: number | null };
 
@@ -147,6 +151,7 @@ function ConfirmModal({
 type ContractPdfImportItem = {
   id: string;
   name: string;
+  source: "pdf" | "pasted";
   status: "reading" | "checking" | "ready" | "saving" | "created" | "error";
   draft?: LocalContractDraft;
   error?: string;
@@ -166,6 +171,8 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
   const [isSaving, setIsSaving] = useState(false);
   const [saveProgress, setSaveProgress] = useState<{ current: number; total: number } | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
+  const pdfImportCount = items.filter((item) => item.source === "pdf").length;
+  const remainingPdfImports = Math.max(0, MAX_CONTRACT_PDF_IMPORTS - pdfImportCount);
 
   useEffect(() => {
     if (!open) {
@@ -184,10 +191,9 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
     });
     const result = await readSafeJson<{
       employers?: Array<{ agency?: { caseReferenceNumber?: string } }>;
-      error?: string;
     }>(response);
     if (!response.ok || !Array.isArray(result.employers)) {
-      throw new Error(result.error || "We couldn't check whether this contract reference already exists.");
+      throw new Error("We couldn't verify this contract reference. Please try again.");
     }
     return result.employers.some(
       (employer) => String(employer.agency?.caseReferenceNumber ?? "").trim().toLowerCase() === reference.toLowerCase(),
@@ -195,10 +201,11 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
   };
 
   const addFiles = async (fileList: FileList | File[]) => {
-    const files = Array.from(fileList).filter((file) => file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"));
+    const files = Array.from(fileList);
     if (inputRef.current) inputRef.current.value = "";
-    if (!files.length) {
-      toast.error("Choose one or more contract-details PDFs.");
+    const validationError = validateContractPdfSelection(files, remainingPdfImports);
+    if (validationError) {
+      toast.error(validationError);
       return;
     }
     setIsReading(true);
@@ -214,24 +221,36 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
         const item: ContractPdfImportItem = {
           id: `${file.name}-${Date.now()}-${Math.random()}`,
           name: file.name,
+          source: "pdf",
           status: "reading",
           selected: true,
         };
         currentItems.push(item);
         setItems([...currentItems]);
         try {
-          const draft = await extractLabeledContractPdf(file);
-          if (!draft) throw new Error("We couldn't read the contract details in this PDF. Try a clearer PDF or paste the details instead.");
+          let draft: LocalContractDraft | null;
+          try {
+            draft = await extractLabeledContractPdf(file);
+          } catch {
+            throw new Error("We couldn't open this PDF. Choose another file or paste the contract details instead.");
+          }
+          if (!draft) throw new Error("We couldn't read this contract. Try a clearer PDF or paste the contract details instead.");
           const reference = String(draft.agency.caseReferenceNumber ?? "").trim();
           const employerName = String(draft.employer.name ?? "").trim();
-          if (!reference) throw new Error("We couldn't find a contract reference in this PDF. Check the file and try again.");
-          if (!employerName) throw new Error("We couldn't find the employer's name in this PDF. Check the file and try again.");
-          if (seenRefs.has(reference.toLowerCase())) throw new Error("This contract reference is already on the list or in this batch.");
+          if (!reference) throw new Error("This contract is missing a reference number. Check the file and try again.");
+          if (!employerName) throw new Error("Please check that this contract includes the employer's name.");
+          if (seenRefs.has(reference.toLowerCase())) throw new Error("This contract reference is already in your contracts list or this import.");
           seenRefs.add(reference.toLowerCase());
           Object.assign(item, { status: "checking" });
           setItems([...currentItems]);
-          if (await contractReferenceAlreadyExists(reference)) {
-            throw new Error("This contract reference already exists in the contracts list.");
+          let referenceExists: boolean;
+          try {
+            referenceExists = await contractReferenceAlreadyExists(reference);
+          } catch {
+            throw new Error("We couldn't check this contract right now. Please try again.");
+          }
+          if (referenceExists) {
+            throw new Error("This contract reference is already in your contracts list.");
           }
           Object.assign(item, { status: "ready", draft });
         } catch (error) {
@@ -277,18 +296,18 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
         const employerName = String(draft?.employer.name ?? "").trim();
         const name = `Pasted contract ${index + 1}`;
         let error = "";
-        if (!draft) error = "We couldn't find contract details in this text. Check the labels and try again.";
-        else if (!reference) error = "We couldn't find a contract reference in this text.";
-        else if (!employerName) error = "We couldn't find the employer's name in this text.";
-        else if (seenRefs.has(reference.toLowerCase())) error = "This contract reference is already on the list or in this batch.";
+        if (!draft) error = "We couldn't find the contract details. Check the information and try again.";
+        else if (!reference) error = "Add a Case Reference Number to this contract before adding it.";
+        else if (!employerName) error = "Add the employer's name to this contract before adding it.";
+        else if (seenRefs.has(reference.toLowerCase())) error = "This contract reference is already in your contracts list or this import.";
         if (!error && reference) {
           seenRefs.add(reference.toLowerCase());
           try {
             if (await contractReferenceAlreadyExists(reference)) {
-              error = "This contract reference already exists in the contracts list.";
+              error = "This contract reference is already in your contracts list.";
             }
-          } catch (checkError) {
-            error = checkError instanceof Error ? checkError.message : "We couldn't check whether this contract reference already exists.";
+          } catch {
+            error = "We couldn't verify this contract reference. Please try again.";
           }
         } else if (reference) {
           seenRefs.add(reference.toLowerCase());
@@ -296,6 +315,7 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
         added.push({
           id: `${name}-${Date.now()}-${Math.random()}`,
           name,
+          source: "pasted",
           status: error ? "error" : "ready",
           draft: error ? undefined : draft ?? undefined,
           error: error || undefined,
@@ -346,17 +366,17 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
           });
           receivedServerResponse = true;
           responseStatus = response.status;
-          const result = await readSafeJson<{ employers?: Array<{ refCode?: string }>; error?: string }>(response);
+          const result = await readSafeJson<{ employers?: Array<{ refCode?: string }> }>(response);
           if (!response.ok) {
             const message = response.status === 409
-              ? "One or more contract references are already on the list. Remove the duplicate or check the reference numbers, then try again."
+              ? "A contract with one of these reference numbers is already listed. Check the numbers and try again."
               : response.status >= 500
                 ? "We couldn't save the contracts right now. Please try again in a moment."
-                : result.error || "We couldn't save these contracts. Check the details and try again.";
+                : "We couldn't add these contracts. Please review the details and try again.";
             throw new Error(message);
           }
           if (result.employers?.length !== batch.length) {
-            throw new Error("We couldn't confirm that every contract was added. Refresh the contracts list before trying again.");
+            throw new Error("We couldn't confirm that all contracts were added. Refresh your Employment Contracts list before trying again.");
           }
           createdCount += batch.length;
           setItems((current) => current.map((entry) => batchIds.has(entry.id) ? { ...entry, status: "created" } : entry));
@@ -364,7 +384,7 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
           const message = error instanceof DOMException && error.name === "TimeoutError"
             ? "This is taking longer than expected. Refresh the contracts list before trying again; the contracts may already be saved."
             : !receivedServerResponse
-              ? "We couldn't confirm this batch. Refresh the contracts list before trying again; some or all contracts may already be saved."
+              ? "We couldn't confirm these contracts were added. Refresh the contracts list before trying again; some may already be saved."
               : responseStatus !== null && responseStatus >= 500
                 ? "We couldn't save the contracts right now. Refresh the contracts list before trying again; they may already be saved."
                 : error instanceof Error ? error.message : "We couldn't create these contracts. Please try again.";
@@ -406,27 +426,31 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
         <div className="flex items-start justify-between gap-4 border-b border-sky-100 bg-sky-50 px-5 py-4">
           <div>
             <h2 className="text-lg font-bold text-gray-900">Bulk Import Contract PDFs</h2>
-            <p className="mt-1 text-sm text-gray-600">Select multiple labeled PDFs. They’re read locally, then saved together as contracts—not attached to Documents.</p>
+            <p className="mt-1 text-sm text-gray-600">Choose up to 10 contract PDFs, review the details, and add them to your Employment Contracts list.</p>
           </div>
           <button type="button" disabled={isReading || isSaving} onClick={onClose} className="rounded-lg p-1 text-gray-500 hover:bg-white disabled:opacity-40" aria-label="Close bulk import"><X className="h-5 w-5" /></button>
         </div>
         <div className="space-y-3 overflow-y-auto p-4">
-          <button type="button" disabled={isReading || isSaving} onClick={() => inputRef.current?.click()}
+          <button type="button" disabled={isReading || isSaving || remainingPdfImports === 0} onClick={() => inputRef.current?.click()}
             onDragOver={(event) => { event.preventDefault(); if (!isReading && !isSaving) setIsDragOver(true); }}
             onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setIsDragOver(false); }}
             onDrop={(event) => { event.preventDefault(); setIsDragOver(false); if (!isReading && !isSaving) void addFiles(event.dataTransfer.files); }}
             className={`flex w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-7 text-center disabled:opacity-50 ${isDragOver ? "border-sky-500 bg-sky-100" : "border-sky-200 bg-sky-50/60 hover:border-sky-400 hover:bg-sky-50"}`}>
             <FileUp className="h-7 w-7 text-sky-600" />
-            <span className="font-semibold text-gray-800">{isDragOver ? "Drop contract PDFs here" : "Choose multiple contract PDFs or drag them here"}</span>
-            <span className="text-xs text-gray-500">No per-run file limit · saved in batches of 25 · no AI · no Documents attachment</span>
+            <span className="font-semibold text-gray-800">{isDragOver ? "Drop contract PDFs here" : "Choose contract PDFs or drag them here"}</span>
+            <span className="text-xs text-gray-500">
+              {remainingPdfImports > 0
+                ? `Up to 10 PDFs per import · ${remainingPdfImports} remaining`
+                : "You've reached the 10-PDF limit. Remove a file to add another, or start a new import."}
+            </span>
           </button>
-          <input ref={inputRef} type="file" accept="application/pdf,.pdf" multiple className="hidden" disabled={isReading || isSaving} onChange={(event) => void addFiles(event.currentTarget.files ?? [])} />
+          <input ref={inputRef} type="file" accept="application/pdf,.pdf" multiple className="hidden" disabled={isReading || isSaving || remainingPdfImports === 0} onChange={(event) => void addFiles(event.currentTarget.files ?? [])} />
           <div className="rounded-xl border border-gray-200 p-3">
             <label htmlFor="contract-details-paste" className="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-800"><ClipboardPaste className="h-4 w-4 text-sky-600" /> Or paste contract details</label>
             <textarea id="contract-details-paste" value={pastedDetails} onChange={(event) => setPastedDetails(event.target.value)} disabled={isReading || isSaving} rows={5} placeholder={'Paste labeled fields, for example:\nREF. NO: 06676\nEmployer Name: Jane Doe\nMaid Name: Mary Smith'} className="w-full resize-y rounded-lg border border-gray-200 p-3 text-sm text-gray-800 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100 disabled:bg-gray-50" />
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs text-gray-500">Paste one contract, or separate multiple contracts with --- or repeat the Case Reference Number label. Parsed locally; saved in batches of 25; no AI.</p>
-              <button type="button" onClick={addPastedDetails} disabled={!pastedDetails.trim() || isReading || isSaving} className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-sky-700 px-3 py-2 text-sm font-semibold text-white hover:bg-sky-800 disabled:opacity-40"><ClipboardPaste className="h-4 w-4" /> Parse pasted details</button>
+              <p className="text-xs text-gray-500">For multiple contracts, put --- on a line between each one. Include a Case Reference Number for every contract, then review the details before adding them.</p>
+              <button type="button" onClick={addPastedDetails} disabled={!pastedDetails.trim() || isReading || isSaving} className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-sky-700 px-3 py-2 text-sm font-semibold text-white hover:bg-sky-800 disabled:opacity-40"><ClipboardPaste className="h-4 w-4" /> Review pasted contracts</button>
             </div>
           </div>
           {items.map((item) => {
@@ -438,10 +462,10 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
                 <div className="pt-0.5">{item.status === "ready" ? <input type="checkbox" checked={item.selected} onChange={(event) => setItems((current) => current.map((entry) => entry.id === item.id ? { ...entry, selected: event.target.checked } : entry))} aria-label={`Select ${item.name}`} /> : statusIcon(item.status)}</div>
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-semibold text-gray-800">{item.name}</p>
-                  {item.status === "reading" && <p className="mt-1 text-xs text-sky-700">Reading PDF locally…</p>}
-                  {item.status === "checking" && <p className="mt-1 text-xs text-sky-700">Checking whether this reference already exists…</p>}
+                  {item.status === "reading" && <p className="mt-1 text-xs text-sky-700">Reading contract details…</p>}
+                  {item.status === "checking" && <p className="mt-1 text-xs text-sky-700">Checking the contract reference…</p>}
                   {item.status === "ready" && <p className="mt-1 text-xs text-gray-600">Case Ref: <b>{reference}</b> · Employer: {employer || "—"} · Maid: {maid || "—"}</p>}
-                  {item.status === "saving" && <p className="mt-1 text-xs text-sky-700">Saving with this batch…</p>}
+                  {item.status === "saving" && <p className="mt-1 text-xs text-sky-700">Adding contract to the list…</p>}
                   {item.status === "created" && <p className="mt-1 text-xs font-semibold text-emerald-700">Added to the contracts list</p>}
                   {item.error && <p className="mt-1 text-xs text-red-700">{item.error}</p>}
                 </div>
@@ -456,8 +480,8 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
             className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40">
             {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
             {isSaving
-              ? `Saving batch ${saveProgress?.current ?? 1} of ${saveProgress?.total ?? 1}…`
-              : `Create ${readyCount} Contract${readyCount === 1 ? "" : "s"}`}
+              ? `Adding contracts ${saveProgress?.current ?? 1} of ${saveProgress?.total ?? 1}…`
+              : `Add ${readyCount} Contract${readyCount === 1 ? "" : "s"}`}
           </button>
         </div>
       </div>

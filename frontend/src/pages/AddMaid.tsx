@@ -1226,10 +1226,9 @@ const AddMaid = () => {
     if (response.status === 404) return false;
     if (response.ok) return true;
 
-    console.warn("[AddMaid] Reference code verification failed; continuing to save", {
-      status: response.status,
-    });
-    return false;
+    throw new Error(
+      `Could not verify the reference code (HTTP ${response.status}). Please try again.`,
+    );
   }, []);
 
   const buildUniqueReferenceCode = useCallback(async (baseReferenceCode: string) => {

@@ -1774,7 +1774,25 @@ const AtsRecruitmentPage = () => {
                 Interview schedule details are unavailable. Check the interview database schema and try refreshing.
               </p>
             )}
-            {applicationsQuery.isLoading ? (
+            {applicationsQuery.isError && !applicationsQuery.data ? (
+              <div role="alert" className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-6 text-center">
+                <AlertTriangle className="h-6 w-6 text-rose-600" />
+                <p className="text-sm font-semibold text-rose-900">
+                  {applicationsQuery.error instanceof Error
+                    ? applicationsQuery.error.message
+                    : "Could not load applicants."}
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => void applicationsQuery.refetch()}
+                  disabled={applicationsQuery.isFetching}
+                >
+                  <RefreshCw className={`mr-2 h-4 w-4 ${applicationsQuery.isFetching ? "animate-spin" : ""}`} />
+                  {applicationsQuery.isFetching ? "Retrying…" : "Try again"}
+                </Button>
+              </div>
+            ) : applicationsQuery.isLoading ? (
               /* Loading skeleton */
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 {Array.from({ length: 5 }).map((_, i) => (

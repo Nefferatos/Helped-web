@@ -1,18 +1,49 @@
 import { describe, expect, it } from "vitest";
-import { toPublicMaidProfile } from "../../../functions/api/publicMaid";
+import {
+  dedupeMaidProfiles,
+  getMaidPreviewSource,
+  toPublicMaidProfile,
+} from "../../../functions/api/publicMaid";
 import { getExperienceBucket, getMaidAge, type MaidProfile } from "@/lib/maids";
 
 describe("public maid profile projection", () => {
   it("preserves only the generated blurred-photo preview URL", () => {
-    const previewUrl = "/api/maids/M-123/photo-preview?agencyId=7";
+    const previewUrl = "/api/maids/M-123/photo-preview?agencyId=7&v=2";
     const profile = toPublicMaidProfile({
       referenceCode: "M-123",
+      hasPhoto: false,
       photoDataUrl: previewUrl,
       photoDataUrls: [previewUrl, "https://storage.example.invalid/original.jpg"],
     });
 
     expect(profile.photoDataUrl).toBe(previewUrl);
     expect(profile.photoDataUrls).toEqual([previewUrl]);
+    expect(profile.hasPhoto).toBe(true);
+  });
+
+  it("keeps one profile per agency and reference, preferring the record with a photo", () => {
+    const profiles = dedupeMaidProfiles([
+      { agencyId: 1, referenceCode: "M-123", fullName: "Empty duplicate", hasPhoto: false },
+      { agencyId: 1, referenceCode: "m-123", fullName: "Profile with photo", hasPhoto: true },
+      { agencyId: 2, referenceCode: "M-123", fullName: "Different agency", hasPhoto: true },
+    ]);
+
+    expect(profiles).toEqual([
+      { agencyId: 1, referenceCode: "m-123", fullName: "Profile with photo", hasPhoto: true },
+      { agencyId: 2, referenceCode: "M-123", fullName: "Different agency", hasPhoto: true },
+    ]);
+  });
+
+  it("uses a remotely transformable source instead of an inline original", () => {
+    expect(
+      getMaidPreviewSource({
+        photoDataUrl: "",
+        photoDataUrls: ["data:image/jpeg;base64,private-source", "https://storage.example/photo.jpg"],
+      }),
+    ).toBe("https://storage.example/photo.jpg");
+    expect(
+      getMaidPreviewSource({ photoDataUrl: "data:image/jpeg;base64,private-source" }),
+    ).toBe("");
   });
 
   it("returns public profile fields and removes sensitive maid details", () => {
