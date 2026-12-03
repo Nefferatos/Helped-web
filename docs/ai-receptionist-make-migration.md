@@ -29,12 +29,15 @@ Frontend (PublicAiReceptionist.tsx) [UNCHANGED]
 Fallback chain: Make.com → Direct AI (Cline/OpenAI) → CF Workers AI
 ```
 
-The public receptionist uses the shared `MAKE_AI_ENGINE_WEBHOOK_URL` gateway
-with `scenario: "receptionist"` first. If it is not configured, the Worker can
-use `MAKE_AI_RECEPTIONIST_WEBHOOK_URL` as a dedicated fallback. The Make
-scenario must reply synchronously with an answer; Make's default `Accepted`
-acknowledgement is not a chat response. Local Vite development proxies this
-route to the Worker so it uses the same Make integration as production.
+The public receptionist uses the `MAKE_AI_COMMAND_CENTER_WEBHOOK_URL` gateway
+with `scenario: "receptionist"` first. If it is not configured, the Worker
+falls back to `MAKE_AI_RECEPTIONIST_WEBHOOK_URL`, then the shared
+`MAKE_AI_ENGINE_WEBHOOK_URL`. The receptionist keeps its public-only prompt and
+approved employer-receptionist knowledge context; it does not receive staff
+credentials or agency operational records. The Make scenario must reply
+synchronously with an answer; Make's default `Accepted` acknowledgement is not
+a chat response. Local Vite development proxies this route to the Worker so it
+uses the same Make integration as production.
 
 For helper recommendations, the Worker runs the existing public receptionist
 matching tool before calling Make. It sends only the requested, ranked public

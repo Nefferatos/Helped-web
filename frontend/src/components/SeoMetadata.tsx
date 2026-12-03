@@ -115,10 +115,19 @@ const SeoMetadata = () => {
           description: "View this publicly listed domestic helper profile from AT The Agency in Singapore.",
         }
       : null);
-    const resolvedMetadata = metadata ?? {
-      title: `Page not found | ${SITE_NAME}`,
-      description: "This page could not be found on the AT The Agency website.",
-    };
+    const isAgencyAdminPath =
+      normalizedPath === "/agencyadmin" || normalizedPath.startsWith("/agencyadmin/");
+    const resolvedMetadata = metadata ?? (isAgencyAdminPath
+      ? {
+          title: normalizedPath === "/agencyadmin/login"
+            ? `Agency Portal Login | AT The Agency`
+            : `Agency Portal | AT The Agency`,
+          description: "Secure agency administration portal for AT The Agency.",
+        }
+      : {
+          title: `Page not found | ${SITE_NAME}`,
+          description: "This page could not be found on the AT The Agency website.",
+        });
     const canonicalUrl = `${SITE_URL}${normalizedPath === "/" ? "/" : `${normalizedPath}/`}`;
     const shouldNoIndex = !metadata || noIndexPrefixes.some((prefix) => normalizedPath.startsWith(prefix));
 

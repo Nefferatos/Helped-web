@@ -2221,6 +2221,16 @@ const EditMaid = ({ popup = false }: { popup?: boolean }) => {
     if (!isSaving) void performSave(true);
   };
 
+  const handleEditorKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Enter" || event.defaultPrevented || event.nativeEvent.isComposing ||
+      event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement) || target.disabled || target.readOnly ||
+      ["button", "checkbox", "color", "file", "hidden", "image", "radio", "reset", "submit"].includes(target.type)) return;
+    event.preventDefault();
+    handleSaveAndClose();
+  };
+
   const performSave = async (closeAfterSave = false) => {
     if (!refCode || !maid || !form) return;
 
@@ -2325,7 +2335,7 @@ const EditMaid = ({ popup = false }: { popup?: boolean }) => {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-amber-50/30">
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-amber-50/30" onKeyDown={handleEditorKeyDown}>
       <div className={`max-w-6xl mx-auto px-4 ${popup ? "py-4" : "py-8"}`}>
         {!popup && <div className="mb-8">
           <div className="flex items-center gap-2 text-sm text-slate-500 mb-2">

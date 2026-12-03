@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { getAgencyAdminAuthHeaders, getStoredAgencyAdmin } from '@/lib/agencyAdminAuth'
 import { adminPath } from '@/lib/routes'
 import ContractorTasksPage from '@/pages/ContractorTasksPage'
+import type { KnowledgeAudience } from '../../../shared/knowledgeAudience'
 
 type Placement = { id: string; maid_reference_code: string | null; status: string; flight_booked: boolean; medical_completed: boolean; sip_completed: boolean; handover_completed: boolean }
 type KnowledgeSnippet = { id: string; title: string; category: string; content: string; similarity: number }
@@ -175,7 +176,7 @@ export default function AgencyOperationsCenterPage({ embedded = false }: { embed
   const [isMatching, setIsMatching] = useState(false)
   const [placementCandidate, setPlacementCandidate] = useState<MatchCandidate | null>(null)
   const [startingPlacementId, setStartingPlacementId] = useState<number | null>(null)
-  const [knowledge, setKnowledge] = useState({ sourceKey: '', title: '', category: 'SOP', content: '' })
+  const [knowledge, setKnowledge] = useState<{ sourceKey: string; title: string; category: string; content: string; audiences: KnowledgeAudience[] }>({ sourceKey: '', title: '', category: 'SOP', content: '', audiences: [] })
   const [knowledgeDocuments, setKnowledgeDocuments] = useState<KnowledgeDocument[]>([])
   const [showInactiveKnowledge, setShowInactiveKnowledge] = useState(false)
   const [knowledgeFile, setKnowledgeFile] = useState<File | null>(null)
@@ -513,8 +514,9 @@ export default function AgencyOperationsCenterPage({ embedded = false }: { embed
     if (knowledgeSaving) return
     setKnowledgeSaving(true)
     try {
-      const result = await api<{ duplicate?: boolean; legacyFallback?: boolean; notice?: string }>('/api/knowledge/documents', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(knowledge) })
-      setKnowledge({ sourceKey: '', title: '', category: 'SOP', content: '' }); setNotice(result.duplicate ? 'Identical content is already indexed for your agency; no duplicate was added.' : result.legacyFallback ? (result.notice ?? 'Knowledge was saved with the existing index.') : 'Knowledge document indexed for AI search.'); await loadKnowledgeDocuments()
+      const { audiences, ...document } = knowledge
+      const result = await api<{ duplicate?: boolean; legacyFallback?: boolean; notice?: string }>('/api/knowledge/documents', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...document, metadata: { audiences } }) })
+      setKnowledge({ sourceKey: '', title: '', category: 'SOP', content: '', audiences: [] }); setNotice(result.duplicate ? 'Identical content is already indexed for your agency; no duplicate was added.' : result.legacyFallback ? (result.notice ?? 'Knowledge was saved with the existing index.') : 'Knowledge document indexed for AI search.'); await loadKnowledgeDocuments()
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Unable to index knowledge') }
     finally { setKnowledgeSaving(false) }
   }
@@ -527,10 +529,11 @@ export default function AgencyOperationsCenterPage({ embedded = false }: { embed
       const body = new FormData()
       body.append('file', knowledgeFile)
       body.append('category', knowledge.category)
+      body.append('metadata', JSON.stringify({ audiences: knowledge.audiences }))
       if (knowledge.title.trim()) body.append('title', knowledge.title.trim())
       if (knowledge.sourceKey.trim()) body.append('sourceKey', knowledge.sourceKey.trim())
       const result = await api<{ duplicate?: boolean; legacyFallback?: boolean; notice?: string }>('/api/knowledge/documents/upload', { method: 'POST', body })
-      setKnowledgeFile(null); if (knowledgeFileInputRef.current) knowledgeFileInputRef.current.value = ''; setKnowledge({ sourceKey: '', title: '', category: 'SOP', content: '' })
+      setKnowledgeFile(null); if (knowledgeFileInputRef.current) knowledgeFileInputRef.current.value = ''; setKnowledge({ sourceKey: '', title: '', category: 'SOP', content: '', audiences: [] })
       setNotice(result.duplicate ? 'This file’s content is already indexed for your agency; no duplicate was added.' : result.legacyFallback ? (result.notice ?? 'File uploaded and indexed using the existing knowledge index.') : 'Private knowledge source uploaded and indexed.'); await loadKnowledgeDocuments()
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Unable to upload knowledge source') }
     finally { setKnowledgeUploading(false) }
@@ -930,7 +933,7 @@ export default function AgencyOperationsCenterPage({ embedded = false }: { embed
           <Card icon={BookOpen} title="Knowledge library" description="Approved guidance used by AI Command Center, reception, and WhatsApp replies">
             <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-black">
               <p className="font-semibold">How this guide works</p>
-              <p className="mt-1">Add an approved procedure or FAQ, then select <strong>Index knowledge</strong> to make it searchable. Search below to check what was indexed. Loading an example only fills the form; it does not save or index anything.</p>
+              <p className="mt-1">Add an approved procedure or FAQ, then select <strong>Index knowledge</strong> to make it searchable. Search below to check what was indexed. Employer and applicant chatbots only receive documents explicitly approved for their audience. Loading an example only fills the form; it does not save or index anything.</p>
             </div>
             <form onSubmit={indexKnowledge} className="space-y-4">
               <button
@@ -940,6 +943,7 @@ export default function AgencyOperationsCenterPage({ embedded = false }: { embed
                   title: 'New helper airport arrival checklist',
                   category: 'SOP',
                   content: 'Before arrival: confirm the flight details, arrival date and time, employer contact, and agreed pickup arrangements.\n\nOn arrival: confirm the helper has been met by the agreed contact. If the flight is delayed or the pickup plan changes, contact the agency supervisor and employer using the approved contact process.\n\nAfter arrival: record the arrival outcome and any follow-up needed in the agency system. Follow current agency procedures for identity checks, transport, and escalation.',
+                  audiences: [],
                 })}
                 className={secondaryButton}
               >
@@ -960,6 +964,30 @@ export default function AgencyOperationsCenterPage({ embedded = false }: { embed
                   <option value="MOM">MOM procedure</option>
                 </select>
               </Field>
+              <fieldset className="space-y-2">
+                <legend className={labelClass}>AI audiences (optional)</legend>
+                <p className="text-xs text-black">Only select an audience when this content has been approved for that group. Untagged knowledge stays staff-only.</p>
+                <div className="flex flex-wrap gap-4 text-sm text-black">
+                  {([
+                    ['employer', 'Employer receptionist'],
+                    ['applicant', 'FDW application form chatbot'],
+                  ] as const).map(([audience, label]) => (
+                    <label key={audience} className="inline-flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={knowledge.audiences.includes(audience)}
+                        onChange={(event) => setKnowledge((current) => ({
+                          ...current,
+                          audiences: event.target.checked
+                            ? [...current.audiences, audience]
+                            : current.audiences.filter((item) => item !== audience),
+                        }))}
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
               <Field label="Content">
                 <textarea required maxLength={80000} className={fieldClass} rows={4} placeholder="Paste approved knowledge content…" value={knowledge.content} onChange={(e) => setKnowledge({ ...knowledge, content: e.target.value })} />
               </Field>

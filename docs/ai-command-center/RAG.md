@@ -14,6 +14,9 @@ The migration `supabase/20261120_ai_command_center_rag.sql` adds document source
 4. Content is chunked with overlap, embedded in bounded batches, and committed transactionally through `ingest_ai_knowledge_document`. The existing document remains current until all new version rows and vectors are inserted.
 5. Retrieval generates a query embedding and calls `search_ai_knowledge`, which enforces agency ID, active state, successful ingestion, and current version in SQL. Results include source key, document, version, chunk and metadata references.
 6. Pre-version legacy knowledge may still use the old isolated JSONB chunk retrieval path until reprocessed. When the Phase 4 migration or Workers AI embeddings are unavailable, text submissions fall back to the existing JSONB index and return an explicit legacy-mode notice. File uploads require the Phase 4 migration and Workers AI binding.
+7. `POST /api/ai/receptionist` and `POST /api/fdw/chatbot` retrieve only documents whose metadata explicitly lists their audience in `audiences` (`["employer"]` or `["applicant"]`, respectively). Documents without an audience approval remain available to staff-only knowledge search and are not sent to either chatbot. The Operations Center Knowledge Library exposes these audience approvals for both text and file ingestion.
+
+Audience tags are part of the indexed version metadata and its duplicate-detection hash. Re-indexing the same content with different audience tags creates a new version, so the current retrieval policy changes without exposing untagged legacy documents.
 
 ## Endpoints
 

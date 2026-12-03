@@ -1184,7 +1184,42 @@ export default function AiCommandCenterPage() {
         {!helpOpen && <form onSubmit={submitMessage} className="cc-composer shrink-0 border-t px-3 py-3 sm:px-6 sm:py-4">
           <label htmlFor="command-instruction" className="sr-only">Message the agency assistant</label>
           <input ref={attachmentInputRef} type="file" accept=".csv,.xlsx,.xls,image/*,video/*" className="hidden" onChange={(event) => void handleAttachmentSelected(event)} />
-          {stagedMedia && <div className="mb-2 flex items-center gap-3 rounded-2xl border border-violet-300/20 bg-violet-500/10 p-2.5">{stagedMedia.mediaType === "image" ? <img src={stagedMedia.previewUrl} alt="Selected campaign attachment" className="h-16 w-16 rounded-xl object-cover" /> : <div className="flex h-16 w-16 items-center justify-center rounded-xl bg-violet-100 text-violet-700"><ImageIcon className="h-6 w-6" /></div>}<div className="min-w-0 flex-1"><p className="truncate text-xs font-semibold text-slate-100">{stagedMedia.file.name}</p><p className="text-[11px] text-slate-500">{mediaUploading ? "Uploading…" : `For ${stagedMedia.platform === "telegram" ? "Telegram" : "WhatsApp"}. It will be included after you approve a broadcast. Describe the media if you want tailored copy.`}</p><label className="mt-1 flex items-center gap-2 text-[11px] font-medium text-violet-800">Broadcast platform<select disabled={planning} value={stagedMedia.platform} onChange={(event) => { const platform = event.target.value as "whatsapp" | "telegram"; setAttachmentPlatform(platform); setStagedMedia((current) => current ? { ...current, platform, mediaUrl: undefined, mediaFileId: undefined, mediaMimeType: undefined, mediaFileName: undefined } : current); }} className="rounded-md border border-violet-200/20 bg-slate-900 px-1.5 py-1"><option value="whatsapp">WhatsApp</option><option value="telegram">Telegram</option></select></label></div><Button type="button" size="icon" variant="ghost" aria-label="Remove attachment" onClick={() => { URL.revokeObjectURL(stagedMedia.previewUrl); setStagedMedia(null); }}><X className="h-4 w-4" /></Button></div>}
+          {stagedMedia && (
+            <div className="mb-2 flex items-center gap-3 rounded-2xl border border-violet-200 bg-violet-50 p-2.5">
+              {stagedMedia.mediaType === "image" ? (
+                <img src={stagedMedia.previewUrl} alt="Selected campaign attachment" className="h-16 w-16 rounded-xl object-cover" />
+              ) : (
+                <div className="flex h-16 w-16 items-center justify-center rounded-xl bg-violet-100 text-violet-700">
+                  <ImageIcon className="h-6 w-6" />
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-semibold text-slate-900">{stagedMedia.file.name}</p>
+                <p className="text-[11px] text-slate-600">
+                  {mediaUploading ? "Uploading…" : `For ${stagedMedia.platform === "telegram" ? "Telegram" : "WhatsApp"}. It will be included after you approve a broadcast. Describe the media if you want tailored copy.`}
+                </p>
+                <label className="mt-1 flex items-center gap-2 text-[11px] font-medium text-slate-700">
+                  Broadcast platform
+                  <select
+                    disabled={planning}
+                    value={stagedMedia.platform}
+                    onChange={(event) => {
+                      const platform = event.target.value as "whatsapp" | "telegram";
+                      setAttachmentPlatform(platform);
+                      setStagedMedia((current) => current ? { ...current, platform, mediaUrl: undefined, mediaFileId: undefined, mediaMimeType: undefined, mediaFileName: undefined } : current);
+                    }}
+                    className="rounded-md border border-violet-300 bg-white px-1.5 py-1 text-slate-900 focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-200 disabled:bg-slate-100"
+                  >
+                    <option value="whatsapp">WhatsApp</option>
+                    <option value="telegram">Telegram</option>
+                  </select>
+                </label>
+              </div>
+              <Button type="button" size="icon" variant="ghost" aria-label="Remove attachment" onClick={() => { URL.revokeObjectURL(stagedMedia.previewUrl); setStagedMedia(null); }}>
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+          )}
           <div className="cc-input-wrap flex items-end gap-2 rounded-full border p-2 transition focus-within:ring-4">
             <Keyboard className="ml-3 mb-2.5 h-5 w-5 shrink-0 text-[#1d2a78]" aria-hidden="true"/><textarea id="command-instruction" value={instruction} onChange={(event) => setInstruction(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} maxLength={4000} rows={1} placeholder={isRecording ? "Listening… tap the microphone when you’re done" : "Message your agency assistant…"} className="max-h-36 min-h-11 flex-1 resize-y border-0 bg-transparent px-3 py-2.5 text-sm text-slate-900 outline-none placeholder:text-slate-400 focus:ring-0" disabled={planning || isRecording} />
             <Button type="button" size="icon" variant="ghost" disabled={planning || contactImporting} onClick={() => attachmentInputRef.current?.click()} aria-label="Attach a contact spreadsheet or broadcast media" title="Attach Excel/CSV or campaign media" className="cc-icon-button mb-0.5 shrink-0 rounded-2xl"><Paperclip className="h-5 w-5" /></Button>

@@ -2078,9 +2078,16 @@ const EditMaids = () => {
     <div className="edit-maids-page page-container mx-auto w-full max-w-[1100px] px-4">
       <style>{globalStyles}</style>
 
-      {/* List header bar */}
-      <div className="hidden">
-        {/* ── Improved back button ── */}
+      <div className="mb-2">
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() => setView("menu")}
+          className="h-auto px-0 text-sm font-medium text-slate-500 hover:bg-transparent hover:text-violet-700"
+        >
+          <ChevronLeft className="mr-1 h-4 w-4" />
+          Back
+        </Button>
       </div>
 
       {/* Main card */}

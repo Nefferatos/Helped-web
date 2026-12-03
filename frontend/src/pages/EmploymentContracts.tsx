@@ -41,6 +41,7 @@ type EmployerRow = {
 };
 
 const PAGE_SIZE = 20;
+const CONTRACT_IMPORT_BATCH_SIZE = 25;
 
 type EmployerCounts = { total: number; employers: number | null; spouses: number | null; maids: number | null };
 
@@ -146,7 +147,7 @@ function ConfirmModal({
 type ContractPdfImportItem = {
   id: string;
   name: string;
-  status: "reading" | "ready" | "saving" | "created" | "error";
+  status: "reading" | "checking" | "ready" | "saving" | "created" | "error";
   draft?: LocalContractDraft;
   error?: string;
   selected: boolean;
@@ -163,6 +164,7 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
   const [pastedDetails, setPastedDetails] = useState("");
   const [isReading, setIsReading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [saveProgress, setSaveProgress] = useState<{ current: number; total: number } | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
 
   useEffect(() => {
@@ -171,18 +173,32 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
       setPastedDetails("");
       setIsReading(false);
       setIsSaving(false);
+      setSaveProgress(null);
     }
   }, [open]);
+
+  const contractReferenceAlreadyExists = async (reference: string) => {
+    const query = new URLSearchParams({ page: "1", pageSize: "50", search: reference });
+    const response = await fetch(`/api/employers/list?${query.toString()}`, {
+      headers: { ...getAgencyAdminAuthHeaders() },
+    });
+    const result = await readSafeJson<{
+      employers?: Array<{ agency?: { caseReferenceNumber?: string } }>;
+      error?: string;
+    }>(response);
+    if (!response.ok || !Array.isArray(result.employers)) {
+      throw new Error(result.error || "We couldn't check whether this contract reference already exists.");
+    }
+    return result.employers.some(
+      (employer) => String(employer.agency?.caseReferenceNumber ?? "").trim().toLowerCase() === reference.toLowerCase(),
+    );
+  };
 
   const addFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList).filter((file) => file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"));
     if (inputRef.current) inputRef.current.value = "";
     if (!files.length) {
       toast.error("Choose one or more contract-details PDFs.");
-      return;
-    }
-    if (items.length + files.length > 25) {
-      toast.error("You can add up to 25 PDFs at a time. Please choose fewer files.");
       return;
     }
     setIsReading(true);
@@ -212,6 +228,11 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
           if (!employerName) throw new Error("We couldn't find the employer's name in this PDF. Check the file and try again.");
           if (seenRefs.has(reference.toLowerCase())) throw new Error("This contract reference is already on the list or in this batch.");
           seenRefs.add(reference.toLowerCase());
+          Object.assign(item, { status: "checking" });
+          setItems([...currentItems]);
+          if (await contractReferenceAlreadyExists(reference)) {
+            throw new Error("This contract reference already exists in the contracts list.");
+          }
           Object.assign(item, { status: "ready", draft });
         } catch (error) {
           Object.assign(item, { status: "error", error: error instanceof Error ? error.message : "Could not read this PDF." });
@@ -229,7 +250,7 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
     }
   };
 
-  const addPastedDetails = () => {
+  const addPastedDetails = async () => {
     let blocks = pastedDetails
       .split(/^\s*(?:-{3,}|={3,}(?:\s*contract\b[^\n]*)?)\s*$/gim)
       .map((block) => block.trim())
@@ -243,37 +264,49 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
       }
     }
     if (!blocks.length) return;
-    if (blocks.length + items.length > 25) {
-      toast.error("You can add up to 25 contracts at a time. Please remove some and try again.");
-      return;
-    }
     const seenRefs = new Set([
       ...existingReferences.map((ref) => ref.trim().toLowerCase()),
       ...items.flatMap((item) => item.draft ? [String(item.draft.agency.caseReferenceNumber ?? "").trim().toLowerCase()] : []),
     ].filter(Boolean));
     const added: ContractPdfImportItem[] = [];
-    for (const [index, block] of blocks.entries()) {
-      const draft = extractLabeledContractText(block);
-      const reference = String(draft?.agency.caseReferenceNumber ?? "").trim();
-      const employerName = String(draft?.employer.name ?? "").trim();
-      const name = `Pasted contract ${index + 1}`;
-      let error = "";
-      if (!draft) error = "We couldn't find contract details in this text. Check the labels and try again.";
-      else if (!reference) error = "We couldn't find a contract reference in this text.";
-      else if (!employerName) error = "We couldn't find the employer's name in this text.";
-      else if (seenRefs.has(reference.toLowerCase())) error = "This contract reference is already on the list or in this batch.";
-      if (reference) seenRefs.add(reference.toLowerCase());
-      added.push({
-        id: `${name}-${Date.now()}-${Math.random()}`,
-        name,
-        status: error ? "error" : "ready",
-        draft: error ? undefined : draft ?? undefined,
-        error: error || undefined,
-        selected: true,
-      });
+    setIsReading(true);
+    try {
+      for (const [index, block] of blocks.entries()) {
+        const draft = extractLabeledContractText(block);
+        const reference = String(draft?.agency.caseReferenceNumber ?? "").trim();
+        const employerName = String(draft?.employer.name ?? "").trim();
+        const name = `Pasted contract ${index + 1}`;
+        let error = "";
+        if (!draft) error = "We couldn't find contract details in this text. Check the labels and try again.";
+        else if (!reference) error = "We couldn't find a contract reference in this text.";
+        else if (!employerName) error = "We couldn't find the employer's name in this text.";
+        else if (seenRefs.has(reference.toLowerCase())) error = "This contract reference is already on the list or in this batch.";
+        if (!error && reference) {
+          seenRefs.add(reference.toLowerCase());
+          try {
+            if (await contractReferenceAlreadyExists(reference)) {
+              error = "This contract reference already exists in the contracts list.";
+            }
+          } catch (checkError) {
+            error = checkError instanceof Error ? checkError.message : "We couldn't check whether this contract reference already exists.";
+          }
+        } else if (reference) {
+          seenRefs.add(reference.toLowerCase());
+        }
+        added.push({
+          id: `${name}-${Date.now()}-${Math.random()}`,
+          name,
+          status: error ? "error" : "ready",
+          draft: error ? undefined : draft ?? undefined,
+          error: error || undefined,
+          selected: true,
+        });
+      }
+      setItems((current) => [...current, ...added]);
+      setPastedDetails("");
+    } finally {
+      setIsReading(false);
     }
-    setItems((current) => [...current, ...added]);
-    setPastedDetails("");
   };
 
   const createSelected = async () => {
@@ -282,62 +315,86 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
     setIsSaving(true);
     const selectedIds = new Set(selectedItems.map((item) => item.id));
     setItems((current) => current.map((entry) => selectedIds.has(entry.id) ? { ...entry, status: "saving" } : entry));
-    let receivedServerResponse = false;
-    let responseStatus: number | null = null;
+    let createdCount = 0;
+    let failedCount = 0;
+    let shouldRefreshContracts = false;
     try {
-      const response = await fetch("/api/employers/bulk", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
-        signal: AbortSignal.timeout(60_000),
-        body: JSON.stringify({
-          contracts: selectedItems.map((item) => ({
-            maid: item.draft!.maid,
-            agency: item.draft!.agency,
-            employer: item.draft!.employer,
-            spouse: item.draft!.spouse,
-            familyMembers: item.draft!.familyMembers,
-            notificationDate: {},
-          })),
-        }),
-      });
-      receivedServerResponse = true;
-      responseStatus = response.status;
-      const result = await readSafeJson<{ employers?: Array<{ refCode?: string }>; error?: string }>(response);
-      if (!response.ok) {
-        const message = response.status === 409
-          ? "One or more contract references are already on the list. Remove the duplicate or check the reference numbers, then try again."
-          : response.status >= 500
-            ? "We couldn't save the contracts right now. Please try again in a moment."
-            : result.error || "We couldn't save these contracts. Check the details and try again.";
-        throw new Error(message);
+      for (let start = 0; start < selectedItems.length; start += CONTRACT_IMPORT_BATCH_SIZE) {
+        setSaveProgress({
+          current: Math.floor(start / CONTRACT_IMPORT_BATCH_SIZE) + 1,
+          total: Math.ceil(selectedItems.length / CONTRACT_IMPORT_BATCH_SIZE),
+        });
+        const batch = selectedItems.slice(start, start + CONTRACT_IMPORT_BATCH_SIZE);
+        const batchIds = new Set(batch.map((item) => item.id));
+        let receivedServerResponse = false;
+        let responseStatus: number | null = null;
+        try {
+          const response = await fetch("/api/employers/bulk", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+            signal: AbortSignal.timeout(60_000),
+            body: JSON.stringify({
+              contracts: batch.map((item) => ({
+                maid: item.draft!.maid,
+                agency: item.draft!.agency,
+                employer: item.draft!.employer,
+                spouse: item.draft!.spouse,
+                familyMembers: item.draft!.familyMembers,
+                notificationDate: {},
+              })),
+            }),
+          });
+          receivedServerResponse = true;
+          responseStatus = response.status;
+          const result = await readSafeJson<{ employers?: Array<{ refCode?: string }>; error?: string }>(response);
+          if (!response.ok) {
+            const message = response.status === 409
+              ? "One or more contract references are already on the list. Remove the duplicate or check the reference numbers, then try again."
+              : response.status >= 500
+                ? "We couldn't save the contracts right now. Please try again in a moment."
+                : result.error || "We couldn't save these contracts. Check the details and try again.";
+            throw new Error(message);
+          }
+          if (result.employers?.length !== batch.length) {
+            throw new Error("We couldn't confirm that every contract was added. Refresh the contracts list before trying again.");
+          }
+          createdCount += batch.length;
+          setItems((current) => current.map((entry) => batchIds.has(entry.id) ? { ...entry, status: "created" } : entry));
+        } catch (error) {
+          const message = error instanceof DOMException && error.name === "TimeoutError"
+            ? "This is taking longer than expected. Refresh the contracts list before trying again; the contracts may already be saved."
+            : !receivedServerResponse
+              ? "We couldn't confirm this batch. Refresh the contracts list before trying again; some or all contracts may already be saved."
+              : responseStatus !== null && responseStatus >= 500
+                ? "We couldn't save the contracts right now. Refresh the contracts list before trying again; they may already be saved."
+                : error instanceof Error ? error.message : "We couldn't create these contracts. Please try again.";
+          failedCount += batch.length;
+          shouldRefreshContracts ||= (error instanceof DOMException && error.name === "TimeoutError") ||
+            !receivedServerResponse || (responseStatus !== null && responseStatus >= 500) ||
+            message.includes("Refresh the contracts list");
+          setItems((current) => current.map((entry) => batchIds.has(entry.id) ? { ...entry, status: "error", error: message } : entry));
+        }
       }
-      if (result.employers?.length !== selectedItems.length) {
-        throw new Error("We couldn't confirm that every contract was added. Refresh the contracts list before trying again.");
+
+      if (createdCount > 0 || shouldRefreshContracts) {
+        void onCreated().catch((error: unknown) => {
+          toast.error(error instanceof Error ? `The contracts list couldn't refresh: ${error.message}` : "The contracts list couldn't refresh.");
+        });
       }
-      setItems((current) => current.map((entry) => selectedIds.has(entry.id) ? { ...entry, status: "created" } : entry));
-      await onCreated();
-      toast.success(`${selectedItems.length} contract${selectedItems.length === 1 ? "" : "s"} added to the Employment Contracts list.`);
-    } catch (error) {
-      const message = error instanceof DOMException && error.name === "TimeoutError"
-        ? "This is taking longer than expected. Refresh the contracts list before trying again; the contracts may already be saved."
-        : !receivedServerResponse
-          ? "We couldn't confirm the batch. Refresh the contracts list before trying again; some or all contracts may already be saved."
-        : responseStatus !== null && responseStatus >= 500
-          ? `We couldn't save the contracts right now. Refresh the contracts list before trying again; they may already be saved.`
-        : error instanceof Error ? error.message : "We couldn't create the contracts. Please try again.";
-      setItems((current) => current.map((entry) => selectedIds.has(entry.id) ? { ...entry, status: "error", error: message } : entry));
-      const shouldRefreshContracts = (error instanceof DOMException && error.name === "TimeoutError") ||
-        !receivedServerResponse || (responseStatus !== null && responseStatus >= 500);
-      if (shouldRefreshContracts) await onCreated();
-      toast.error(message);
+      if (failedCount > 0) {
+        toast.error(`${createdCount} contract${createdCount === 1 ? "" : "s"} added; ${failedCount} could not be confirmed. Review the failed items before retrying.`);
+      } else {
+        toast.success(`${createdCount} contract${createdCount === 1 ? "" : "s"} added to the Employment Contracts list.`);
+      }
     } finally {
       setIsSaving(false);
+      setSaveProgress(null);
     }
   };
 
   if (!open) return null;
   const readyCount = items.filter((item) => item.status === "ready" && item.selected).length;
-  const statusIcon = (status: ContractPdfImportItem["status"]) => status === "reading" || status === "saving"
+  const statusIcon = (status: ContractPdfImportItem["status"]) => status === "reading" || status === "checking" || status === "saving"
     ? <Loader2 className="h-4 w-4 animate-spin text-sky-600" />
     : status === "created" ? <CheckSquare className="h-4 w-4 text-emerald-600" />
       : status === "error" ? <AlertTriangle className="h-4 w-4 text-red-500" />
@@ -361,14 +418,14 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
             className={`flex w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-7 text-center disabled:opacity-50 ${isDragOver ? "border-sky-500 bg-sky-100" : "border-sky-200 bg-sky-50/60 hover:border-sky-400 hover:bg-sky-50"}`}>
             <FileUp className="h-7 w-7 text-sky-600" />
             <span className="font-semibold text-gray-800">{isDragOver ? "Drop contract PDFs here" : "Choose multiple contract PDFs or drag them here"}</span>
-            <span className="text-xs text-gray-500">Up to 25 PDFs per batch · no AI · no Documents attachment</span>
+            <span className="text-xs text-gray-500">No per-run file limit · saved in batches of 25 · no AI · no Documents attachment</span>
           </button>
           <input ref={inputRef} type="file" accept="application/pdf,.pdf" multiple className="hidden" disabled={isReading || isSaving} onChange={(event) => void addFiles(event.currentTarget.files ?? [])} />
           <div className="rounded-xl border border-gray-200 p-3">
             <label htmlFor="contract-details-paste" className="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-800"><ClipboardPaste className="h-4 w-4 text-sky-600" /> Or paste contract details</label>
             <textarea id="contract-details-paste" value={pastedDetails} onChange={(event) => setPastedDetails(event.target.value)} disabled={isReading || isSaving} rows={5} placeholder={'Paste labeled fields, for example:\nREF. NO: 06676\nEmployer Name: Jane Doe\nMaid Name: Mary Smith'} className="w-full resize-y rounded-lg border border-gray-200 p-3 text-sm text-gray-800 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100 disabled:bg-gray-50" />
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs text-gray-500">Paste one contract, or separate multiple contracts with --- or repeat the Case Reference Number label. Parsed locally; no AI.</p>
+              <p className="text-xs text-gray-500">Paste one contract, or separate multiple contracts with --- or repeat the Case Reference Number label. Parsed locally; saved in batches of 25; no AI.</p>
               <button type="button" onClick={addPastedDetails} disabled={!pastedDetails.trim() || isReading || isSaving} className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-sky-700 px-3 py-2 text-sm font-semibold text-white hover:bg-sky-800 disabled:opacity-40"><ClipboardPaste className="h-4 w-4" /> Parse pasted details</button>
             </div>
           </div>
@@ -382,6 +439,7 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-semibold text-gray-800">{item.name}</p>
                   {item.status === "reading" && <p className="mt-1 text-xs text-sky-700">Reading PDF locally…</p>}
+                  {item.status === "checking" && <p className="mt-1 text-xs text-sky-700">Checking whether this reference already exists…</p>}
                   {item.status === "ready" && <p className="mt-1 text-xs text-gray-600">Case Ref: <b>{reference}</b> · Employer: {employer || "—"} · Maid: {maid || "—"}</p>}
                   {item.status === "saving" && <p className="mt-1 text-xs text-sky-700">Saving with this batch…</p>}
                   {item.status === "created" && <p className="mt-1 text-xs font-semibold text-emerald-700">Added to the contracts list</p>}
@@ -397,7 +455,9 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
           <button type="button" disabled={readyCount === 0 || isReading || isSaving} onClick={() => void createSelected()}
             className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40">
             {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-            {isSaving ? "Creating contracts…" : `Create ${readyCount} Contract${readyCount === 1 ? "" : "s"}`}
+            {isSaving
+              ? `Saving batch ${saveProgress?.current ?? 1} of ${saveProgress?.total ?? 1}…`
+              : `Create ${readyCount} Contract${readyCount === 1 ? "" : "s"}`}
           </button>
         </div>
       </div>
@@ -691,6 +751,62 @@ const EmploymentContracts = () => {
     return pages;
   }, [totalPages, currentPage]);
 
+  const paginationControls = (position: "top" | "bottom") => totalPages > 1 ? (
+    <div className={`flex flex-wrap items-center justify-between gap-3 bg-gray-50/50 px-5 py-3.5 ${position === "top" ? "border-b" : "border-t"} border-gray-100`}>
+      <button
+        disabled={currentPage <= 1}
+        onClick={() => setPage((p) => Math.max(1, p - 1))}
+        className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-4 py-2 text-[14px] font-semibold text-gray-700 hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-40 disabled:cursor-default transition-all"
+      >
+        <ChevronLeft className="h-4 w-4" /> Previous
+      </button>
+
+      <div className="flex items-center justify-center gap-1.5 flex-wrap">
+        {pageNumbers.map((p, idx) =>
+          p === "..." ? (
+            <span
+              key={`e-${idx}`}
+              className="px-1 text-[14px] text-gray-400 font-medium"
+            >
+              …
+            </span>
+          ) : (
+            <button
+              key={p}
+              onClick={() => setPage(p)}
+              aria-current={p === currentPage ? "page" : undefined}
+              className={`flex h-9 w-9 items-center justify-center rounded-xl text-[14px] font-bold transition-all ${
+                p === currentPage
+                  ? "bg-emerald-600 text-white shadow-sm"
+                  : "bg-white border border-gray-200 text-gray-600 hover:border-emerald-300 hover:text-emerald-700"
+              }`}
+            >
+              {p}
+            </button>
+          ),
+        )}
+      </div>
+
+      <div className="flex items-center gap-2">
+        <button
+          disabled={currentPage >= totalPages}
+          onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-4 py-2 text-[14px] font-semibold text-gray-700 hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-40 disabled:cursor-default transition-all"
+        >
+          Next <ChevronRight className="h-4 w-4" />
+        </button>
+        <button
+          disabled={currentPage >= totalPages}
+          onClick={() => setPage(totalPages)}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-2 text-[14px] font-semibold text-gray-700 hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-40 disabled:cursor-default transition-all"
+          title="Last page"
+        >
+          Last <ChevronsRight className="h-4 w-4" />
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   const refreshAfterCreate = async () => {
     setSelected(new Set());
     if (page !== 1) {
@@ -919,6 +1035,8 @@ const EmploymentContracts = () => {
             </div>
           </div>
 
+          {paginationControls("top")}
+
           {/* ── Table header — uses the SAME GRID_COLS as data rows ── */}
           {!isLoading && !loadError && paginatedEmployers.length > 0 && (
             <div
@@ -1112,60 +1230,7 @@ const EmploymentContracts = () => {
           </div>
 
           {/* ── Pagination ── */}
-          {totalPages > 1 && (
-            <div className="flex flex-wrap items-center justify-between border-t border-gray-100 bg-gray-50/50 px-5 py-3.5 gap-3">
-              <button
-                disabled={currentPage <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-4 py-2 text-[14px] font-semibold text-gray-700 hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-40 disabled:cursor-default transition-all"
-              >
-                <ChevronLeft className="h-4 w-4" /> Previous
-              </button>
-
-              <div className="flex items-center gap-1.5 flex-wrap justify-center">
-                {pageNumbers.map((p, idx) =>
-                  p === "..." ? (
-                    <span
-                      key={`e-${idx}`}
-                      className="px-1 text-[14px] text-gray-400 font-medium"
-                    >
-                      …
-                    </span>
-                  ) : (
-                    <button
-                      key={p}
-                      onClick={() => setPage(p as number)}
-                      className={`flex h-9 w-9 items-center justify-center rounded-xl text-[14px] font-bold transition-all ${
-                        p === currentPage
-                          ? "bg-emerald-600 text-white shadow-sm"
-                          : "bg-white border border-gray-200 text-gray-600 hover:border-emerald-300 hover:text-emerald-700"
-                      }`}
-                    >
-                      {p}
-                    </button>
-                  ),
-                )}
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  disabled={currentPage >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-4 py-2 text-[14px] font-semibold text-gray-700 hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-40 disabled:cursor-default transition-all"
-                >
-                  Next <ChevronRight className="h-4 w-4" />
-                </button>
-                <button
-                  disabled={currentPage >= totalPages}
-                  onClick={() => setPage(totalPages)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-2 text-[14px] font-semibold text-gray-700 hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-40 disabled:cursor-default transition-all"
-                  title="Last page"
-                >
-                  Last <ChevronsRight className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-          )}
+          {paginationControls("bottom")}
         </div>
 
         {/* Results count footer */}
