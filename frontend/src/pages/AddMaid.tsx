@@ -81,6 +81,8 @@ const normalizeLanguageKey = (value: string) => {
   if (normalized === "bahasa indonesia / malaysia" || normalized === "bahasa indonesia/malaysia") {
     return "Bahasa Indonesia/Malaysia";
   }
+  if (normalized === "telegu" || normalized === "telugu") return "Telugu";
+  if (normalized === "malayalam") return "Malayalam";
   if (normalized === "tagalog") return "Tagalog";
   return value.trim();
 };
@@ -868,6 +870,8 @@ const AddMaid = () => {
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [uploadingPhotoSlot, setUploadingPhotoSlot] = useState<number | null>(null);
+  const [photoUploadStage, setPhotoUploadStage] = useState("");
   const [isImportingExcel, setIsImportingExcel] = useState(false);
   const [isManagePhotosOpen, setIsManagePhotosOpen] = useState(false);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
@@ -1096,6 +1100,8 @@ const AddMaid = () => {
         return;
       }
 
+      setIsUploadingPhoto(true);
+      setPhotoUploadStage("Optimizing photos…");
       try {
         const variants = await createMaidPhotoVariants(cleaned);
         const optimistic: MaidProfile = {
@@ -1110,8 +1116,8 @@ const AddMaid = () => {
           setFormData(optimistic);
           return;
         }
-        setIsUploadingPhoto(true);
         setFormData(optimistic);
+        setPhotoUploadStage("Uploading photo…");
         const response = await fetch(`/api/maids/${encodeURIComponent(referenceCode)}/photo-gallery`, {
           method: "PUT",
           headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
@@ -1126,6 +1132,8 @@ const AddMaid = () => {
         toast.error(error instanceof Error ? error.message : "Failed to upload photos");
       } finally {
         setIsUploadingPhoto(false);
+        setUploadingPhotoSlot(null);
+        setPhotoUploadStage("");
       }
     },
     [formData, isCreated],
@@ -1133,7 +1141,10 @@ const AddMaid = () => {
 
   const replacePhotoAt = useCallback(
     async (index: number, file?: File) => {
-      if (!file) return;
+      if (!file || isUploadingPhoto) return;
+      setIsUploadingPhoto(true);
+      setUploadingPhotoSlot(index);
+      setPhotoUploadStage("Preparing image…");
       try {
         const dataUrl = await fileToDataUrl(file);
         const next = [...photos];
@@ -1141,9 +1152,13 @@ const AddMaid = () => {
         await savePhotos(next);
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "Failed to read photo");
+      } finally {
+        setIsUploadingPhoto(false);
+        setUploadingPhotoSlot(null);
+        setPhotoUploadStage("");
       }
     },
-    [fileToDataUrl, photos, savePhotos],
+    [fileToDataUrl, isUploadingPhoto, photos, savePhotos],
   );
 
   const removePhotoAt = useCallback(
@@ -1453,15 +1468,25 @@ const AddMaid = () => {
           const primaryLabel = activeTab >= tabs.length - 1 ? "Complete & Save" : "Continue to Next";
           const ActiveTab = TabComponents[activeTab];
           return (
-            <ActiveTab
-              formData={formData}
-              setFormData={setFormData}
-              onSave={handleSubmit}
-              isSaving={isSaving}
-              onUploadPhoto={handleUploadPhoto}
-              isUploadingPhoto={isUploadingPhoto}
-              primaryLabel={primaryLabel}
-            />
+            <>
+              <SaveButtons
+                onSave={handleSubmit}
+                isSaving={isSaving}
+                onUploadPhoto={handleUploadPhoto}
+                isUploadingPhoto={isUploadingPhoto}
+                primaryLabel={primaryLabel}
+                placement="top"
+              />
+              <ActiveTab
+                formData={formData}
+                setFormData={setFormData}
+                onSave={handleSubmit}
+                isSaving={isSaving}
+                onUploadPhoto={handleUploadPhoto}
+                isUploadingPhoto={isUploadingPhoto}
+                primaryLabel={primaryLabel}
+              />
+            </>
           );
         })()}
 
@@ -1565,8 +1590,14 @@ const AddMaid = () => {
 
               {/* photo count pill */}
               <div className="flex shrink-0 flex-col items-end gap-1.5">
-                <span className="text-[11px] font-bold text-white/90 tabular-nums">
-                  {photos.slice(0, 2).filter(Boolean).length}/2 photos
+                <span aria-live="polite" className="text-[11px] font-bold text-white/90 tabular-nums inline-flex items-center gap-1.5">
+                  {isUploadingPhoto ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-300" />
+                      {photoUploadStage || "Saving photo…"}
+                      {uploadingPhotoSlot !== null ? ` · Slot ${uploadingPhotoSlot + 1}` : ""}
+                    </>
+                  ) : `${photos.slice(0, 2).filter(Boolean).length}/2 photos`}
                 </span>
                 <div className="flex gap-1 items-center">
                   {Array.from({ length: 2 }).map((_, i) => (
@@ -1618,6 +1649,12 @@ const AddMaid = () => {
                           <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-slate-400">
                             <Camera className="h-7 w-7" />
                             <span className="text-[10px] font-bold">No photo</span>
+                          </div>
+                        )}
+                        {isUploadingPhoto && uploadingPhotoSlot === 0 && (
+                          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 bg-slate-950/65 text-white" aria-live="polite">
+                            <Loader2 className="h-6 w-6 animate-spin text-amber-300" />
+                            <span className="text-[10px] font-bold">{photoUploadStage || "Uploading…"}</span>
                           </div>
                         )}
                       </div>
@@ -1686,6 +1723,12 @@ const AddMaid = () => {
                           <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-slate-400">
                             <Camera className="h-7 w-7" />
                             <span className="text-[10px] font-bold">No photo</span>
+                          </div>
+                        )}
+                        {isUploadingPhoto && uploadingPhotoSlot === 1 && (
+                          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 bg-slate-950/65 text-white" aria-live="polite">
+                            <Loader2 className="h-6 w-6 animate-spin text-amber-300" />
+                            <span className="text-[10px] font-bold">{photoUploadStage || "Uploading…"}</span>
                           </div>
                         )}
                       </div>
@@ -1903,6 +1946,7 @@ type TabSaveProps = {
   onUploadPhoto?: () => void;
   isUploadingPhoto?: boolean;
   primaryLabel?: string;
+  placement?: "top" | "bottom";
 };
 
 type FormTabProps = TabSaveProps & {
@@ -2130,8 +2174,8 @@ const StarRating = ({
   </div>
 );
 
-const SaveButtons = ({ onSave, isSaving, onUploadPhoto, isUploadingPhoto, primaryLabel }: TabSaveProps) => (
-  <div className="flex justify-end gap-3 pt-6 border-t border-slate-100">
+const SaveButtons = ({ onSave, isSaving, onUploadPhoto, isUploadingPhoto, primaryLabel, placement = "bottom" }: TabSaveProps) => (
+  <div className={`flex justify-end gap-3 ${placement === "top" ? "pb-4 mb-4 border-b" : "pt-6 border-t"} border-slate-100`}>
     <Button
       type="button"
       variant="outline"
@@ -2200,6 +2244,9 @@ const ProfileTab = memo(({ formData, setFormData, onSave, isSaving, onUploadPhot
     { label: "Mandarin / Chinese Dialect", key: "Mandarin/Chinese-Dialect" },
     { label: "Hindi", key: "Hindi" },
     { label: "Tamil", key: "Tamil" },
+    { label: "Malayalam", key: "Malayalam" },
+    { label: "Telugu", key: "Telugu" },
+    { label: "Karnataka", key: "Karnataka" },
     { label: "Bahasa Indonesia / Malaysia", key: "Bahasa Indonesia/Malaysia" },
   ] as const;
 
@@ -2388,7 +2435,10 @@ const ProfileTab = memo(({ formData, setFormData, onSave, isSaving, onUploadPhot
             }
             right={
               <Field label="Place of Birth">
-                <StyledInput value={formData.placeOfBirth} onChange={(e) => setFormData((p) => ({ ...p, placeOfBirth: e.target.value }))} placeholder="City / Province" />
+                <StyledInput list="maid-place-of-birth-options" value={formData.placeOfBirth} onChange={(e) => setFormData((p) => ({ ...p, placeOfBirth: e.target.value }))} placeholder="City / Province / State" />
+                <datalist id="maid-place-of-birth-options">
+                  <option value="Karnataka" />
+                </datalist>
               </Field>
             }
           />

@@ -286,11 +286,10 @@ async function extractPdfText(file: File): Promise<string> {
   const arrayBuffer = await file.arrayBuffer();
   const worker = createPdfWorker();
   const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer, worker });
-  let destroyed = false;
+  let destroyPromise: Promise<void> | undefined;
   const destroyTask = () => {
-    if (destroyed) return;
-    destroyed = true;
-    void loadingTask.destroy().catch(() => undefined);
+    destroyPromise ??= loadingTask.destroy().catch(() => undefined);
+    return destroyPromise;
   };
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
@@ -336,7 +335,9 @@ async function extractPdfText(file: File): Promise<string> {
     return await Promise.race([readText(), timeout]);
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
-    destroyTask();
+    // PDF.js keeps a worker port pending destruction until this promise settles.
+    // Await cleanup so the next selected PDF cannot race the previous worker.
+    await destroyTask();
   }
 }
 

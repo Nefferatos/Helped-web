@@ -20,12 +20,13 @@ const PublicSiteFooter = () => (
   <footer className="psf-footer">
     <style>{`
       .psf-footer{position:relative;z-index:2;isolation:isolate;background:#0B1F25!important;color:#fff;padding:58px 0 0;font-family:'Inter',sans-serif;border-top:4px solid #FCD34D}
-      .psf-inner{max-width:1280px;margin:0 auto;padding:0 24px}
-      .psf-grid{display:grid;grid-template-columns:1.4fr 1fr 1.2fr 1.2fr .8fr;gap:36px;margin-bottom:44px}
+      .psf-inner{max-width:1600px;margin:0 auto;padding:0 32px}
+      .psf-grid{display:grid;grid-template-columns:minmax(220px,1.2fr) minmax(340px,1.55fr) minmax(270px,1.25fr) minmax(230px,1.15fr) minmax(145px,.7fr);gap:clamp(22px,2vw,36px);margin-bottom:44px}
       .psf-brand{font-family:'Playfair Display',Georgia,serif;font-size:16px;margin:0 0 12px}
       .psf-copy{font-size:16px;color:rgba(255,255,255,.68);line-height:1.7;margin:0}
       .psf-heading{font-size:16px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;margin:0 0 16px;color:#FCD34D}
       .psf-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px;font-size:16px;line-height:1.6}
+      .psf-quick-links{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:20px;row-gap:10px}
       .psf-link{color:#fff;text-decoration:none;transition:color .15s}
       .psf-link:hover{color:#FCD34D}
       .psf-contact{display:flex;align-items:flex-start;gap:8px}
@@ -39,9 +40,10 @@ const PublicSiteFooter = () => (
       .psf-social--youtube:hover{color:#fff;background:#FF0000;border-color:#FF0000;transform:translateY(-2px)}
       .psf-bottom{border-top:1px solid rgba(255,255,255,.1);padding:20px 0;text-align:center}
       .psf-bottom p{font-size:16px;color:rgba(255,255,255,.72);margin:0;width:100%}
-      @media(max-width:900px){.psf-grid{grid-template-columns:1fr 1fr 1fr;gap:30px}}
+      @media(max-width:1350px){.psf-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:30px}.psf-quick-links-group{grid-column:span 2}}
+      @media(max-width:900px){.psf-grid{grid-template-columns:1fr 1fr 1fr;gap:30px}.psf-quick-links{grid-template-columns:1fr}}
       @media(max-width:600px){.psf-footer{padding-top:44px}.psf-grid{grid-template-columns:1fr 1fr;gap:28px 20px}.psf-grid>div:first-child{grid-column:1/-1}.psf-bottom{align-items:flex-start;flex-direction:column}}
-      @media(max-width:420px){.psf-grid{grid-template-columns:1fr}}
+      @media(max-width:420px){.psf-grid{grid-template-columns:1fr}.psf-quick-links-group{grid-column:auto}}
     `}</style>
     <div className="psf-inner">
       <div className="psf-grid">
@@ -50,16 +52,16 @@ const PublicSiteFooter = () => (
           <p className="psf-copy" style={{ marginBottom: 8 }}>Business name: AT THE AGENCY</p>
           <p className="psf-copy">Matching trusted domestic professionals with Singapore families since 2009.</p>
         </div>
-        <div>
+        <div className="psf-quick-links-group">
           <h5 className="psf-heading">Quick Links</h5>
-          <ul className="psf-list">
+          <ul className="psf-list psf-quick-links">
             {footerLinks.map((item) => <li key={item.to}><Link className="psf-link" to={item.to}>{item.label}</Link></li>)}
           </ul>
         </div>
         <div>
           <h5 className="psf-heading">Contact Us</h5>
           <ul className="psf-list">
-            <li className="psf-contact"><MapPin className="psf-icon" size={16}/><span>3 Jalan Kukoh, #01-115<br/>Singapore 161003</span></li>
+            <li className="psf-contact"><MapPin className="psf-icon" size={16}/><span>118 Aljunied Avenue 2, #03-104<br/>Singapore 380118</span></li>
             <li className="psf-contact"><Mail className="psf-icon" size={16}/><a className="psf-link" href="mailto:enquiries.j1@gmail.com">enquiries.j1@gmail.com</a></li>
             <li className="psf-contact"><Phone className="psf-icon" size={16}/><a className="psf-link" href="tel:+6580730757">+65 8073 0757</a></li>
           </ul>

@@ -17,7 +17,11 @@ import {
   updateMaidPhotoStore,
   updateMaidVideoStore,
   updateMaidStore,
-  updateMaidSortTimestampsStore,
+  bringMaidRecordsToTopStore,
+  getMaidRecordsByReferencesStore,
+  updateMaidsVisibilityStore,
+  deleteMaidRecordsStore,
+  reorderMaidRecordsStore,
   updateMaidVisibilityStore,
 } from '../store'
 import {
@@ -463,7 +467,7 @@ const buildMaidProfilesFromCsv = (
       continue
     }
 
-    const existing = existingByReferenceCode.get(referenceCode)
+    const existing = existingByReferenceCode.get(referenceCode.toUpperCase())
     const base: MaidRecord | (typeof defaultMaidProfile & { fullName: string; referenceCode: string }) =
       existing ??
       ({
@@ -516,7 +520,7 @@ const buildMaidProfilesFromCsv = (
       } else {
         created += 1
       }
-      existingByReferenceCode.set(referenceCode, {
+      existingByReferenceCode.set(referenceCode.toUpperCase(), {
         ...(existing ?? {
           id: 0,
           agencyId: 0,
@@ -919,11 +923,24 @@ export const importMaidsBatch = async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'At least one import operation is required' })
     }
 
-    const existingMaids = await getAllMaidsStore()
+    const referencedCodes = new Set<string>()
+    operations.forEach((operation) => {
+      if (operation.type === 'profile' && operation.payload?.referenceCode) {
+        referencedCodes.add(String(operation.payload.referenceCode).trim().toUpperCase())
+      } else if (operation.type === 'csv' && operation.csv) {
+        const lines = operation.csv.replace(/\r/g, '').split('\n').filter(Boolean)
+        if (lines.length < 2) return
+        const referenceIndex = parseCsvRow(lines[0]).findIndex((header) => header.trim().toLowerCase() === 'referencecode')
+        if (referenceIndex < 0) return
+        lines.slice(1).forEach((line) => {
+          const referenceCode = parseCsvRow(line)[referenceIndex]?.trim()
+          if (referenceCode) referencedCodes.add(referenceCode.toUpperCase())
+        })
+      }
+    })
+    const existingMaids = await getMaidRecordsByReferencesStore([...referencedCodes], agencyId)
     const existingByReferenceCode = new Map(
-      existingMaids
-        .filter((maid) => maid.agencyId === agencyId)
-        .map((maid) => [maid.referenceCode, maid] as const)
+      existingMaids.map((maid) => [maid.referenceCode.toUpperCase(), maid] as const)
     )
 
     const records: Array<Omit<MaidRecord, 'id' | 'agencyId' | 'createdAt' | 'updatedAt'>> = []
@@ -994,10 +1011,10 @@ export const importMaidsBatch = async (req: Request, res: Response) => {
         }
 
         const record = toMaidRecord(operation.payload as MaidProfile)
-        const existed = existingByReferenceCode.has(record.referenceCode)
+        const existed = existingByReferenceCode.has(record.referenceCode.toUpperCase())
         records.push(record)
-        existingByReferenceCode.set(record.referenceCode, {
-          ...(existingByReferenceCode.get(record.referenceCode) ?? {
+        existingByReferenceCode.set(record.referenceCode.toUpperCase(), {
+          ...(existingByReferenceCode.get(record.referenceCode.toUpperCase()) ?? {
             id: 0,
             agencyId: agencyId,
             createdAt: '',
@@ -1190,23 +1207,10 @@ export const bringMaidsToTop = async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Select between 1 and 200 maids' })
     }
 
-    const agencyMaids = await getMaidsStore(undefined, undefined, agencyId)
-    const maidsByReference = new Map(agencyMaids.map((maid) => [maid.referenceCode.trim().toUpperCase(), maid]))
-    const selected = referenceCodes.map((referenceCode) => maidsByReference.get(referenceCode))
-    if (selected.some((maid) => !maid)) {
-      return res.status(404).json({ error: 'One or more selected maids could not be found' })
-    }
-
-    const newestTimestamp = agencyMaids.reduce((latest, maid) => {
-      const timestamp = Date.parse(maid.updatedAt)
-      return Number.isFinite(timestamp) ? Math.max(latest, timestamp) : latest
-    }, Date.now())
-    const entries = referenceCodes.map((referenceCode, index) => ({
-      referenceCode: selected[index]!.referenceCode,
-      updatedAt: new Date(newestTimestamp + referenceCodes.length - index).toISOString(),
-    }))
-    const updated = await updateMaidSortTimestampsStore(entries, agencyId)
-    if (updated.length !== entries.length) {
+    const updated = await bringMaidRecordsToTopStore(referenceCodes, agencyId)
+    if (updated.length !== referenceCodes.length) {
+      const available = await getMaidRecordsByReferencesStore(referenceCodes, agencyId)
+      if (available.length !== referenceCodes.length) return res.status(404).json({ error: 'One or more selected maids could not be found' })
       return res.status(409).json({ error: 'The selected maid list changed. Refresh and try again.' })
     }
 
@@ -1218,6 +1222,27 @@ export const bringMaidsToTop = async (req: Request, res: Response) => {
   } catch (error) {
     console.error('Error bringing selected maids to top:', error)
     return res.status(500).json({ error: 'Failed to bring selected maids to top' })
+  }
+}
+
+export const reorderMaids = async (req: Request, res: Response) => {
+  try {
+    const agencyId = await getRequestAgencyId(req)
+    const rawReferences = (req.body as { referenceCodes?: unknown } | undefined)?.referenceCodes
+    if (!Array.isArray(rawReferences) || rawReferences.length < 2 || rawReferences.length > 200 || rawReferences.some((ref) => typeof ref !== 'string')) {
+      return res.status(400).json({ error: 'referenceCodes must contain 2 to 200 maid references' })
+    }
+    const referenceCodes = [...new Set((rawReferences as string[]).map((ref) => ref.trim()).filter(Boolean))]
+    if (referenceCodes.length !== rawReferences.length) {
+      return res.status(400).json({ error: 'referenceCodes must be unique and non-empty' })
+    }
+    const reordered = await reorderMaidRecordsStore(referenceCodes, agencyId)
+    if (!reordered) return res.status(409).json({ error: 'The maid list changed. Refresh and try again.' })
+    clearMaidListCache()
+    return res.status(200).json({ success: true })
+  } catch (error) {
+    console.error('Error reordering maids:', error)
+    return res.status(500).json({ error: 'Failed to save maid placement' })
   }
 }
 
@@ -1331,6 +1356,25 @@ export const updateMaidVisibility = async (req: Request, res: Response) => {
   } catch (error) {
     console.error('Error updating maid visibility:', error)
     res.status(500).json({ error: 'Failed to update maid visibility' })
+  }
+}
+
+export const updateMaidsVisibility = async (req: Request, res: Response) => {
+  try {
+    const agencyId = await getRequestAgencyId(req)
+    const body = req.body as { referenceCodes?: unknown; isPublic?: unknown } | undefined
+    if (!Array.isArray(body?.referenceCodes) || body.referenceCodes.length === 0 || body.referenceCodes.length > 200 || body.referenceCodes.some((ref) => typeof ref !== 'string') || typeof body.isPublic !== 'boolean') {
+      return res.status(400).json({ error: 'Provide 1 to 200 maid references and a visibility value' })
+    }
+    const referenceCodes = [...new Set((body.referenceCodes as string[]).map((ref) => ref.trim().toUpperCase()).filter(Boolean))]
+    if (referenceCodes.length !== body.referenceCodes.length) return res.status(400).json({ error: 'Maid references must be unique and non-empty' })
+    const maids = await updateMaidsVisibilityStore(referenceCodes, body.isPublic, agencyId)
+    if (maids.length !== referenceCodes.length) return res.status(409).json({ error: 'The selected maid list changed. Refresh and try again.' })
+    clearMaidListCache()
+    return res.status(200).json({ updated: maids.length })
+  } catch (error) {
+    console.error('Error updating maid visibility in bulk:', error)
+    return res.status(500).json({ error: 'Failed to update maid visibility' })
   }
 }
 
@@ -1459,5 +1503,24 @@ export const deleteMaid = async (req: Request, res: Response) => {
   } catch (error) {
     console.error('Error deleting maid:', error)
     res.status(500).json({ error: 'Failed to delete maid' })
+  }
+}
+
+export const deleteMaids = async (req: Request, res: Response) => {
+  try {
+    const agencyId = await getRequestAgencyId(req)
+    const body = req.body as { referenceCodes?: unknown } | undefined
+    if (!Array.isArray(body?.referenceCodes) || body.referenceCodes.length === 0 || body.referenceCodes.length > 200 || body.referenceCodes.some((ref) => typeof ref !== 'string')) {
+      return res.status(400).json({ error: 'Provide 1 to 200 maid references' })
+    }
+    const referenceCodes = [...new Set((body.referenceCodes as string[]).map((ref) => ref.trim().toUpperCase()).filter(Boolean))]
+    if (referenceCodes.length !== body.referenceCodes.length) return res.status(400).json({ error: 'Maid references must be unique and non-empty' })
+    const deleted = await deleteMaidRecordsStore(referenceCodes, agencyId)
+    if (deleted.length !== referenceCodes.length) return res.status(409).json({ error: 'The selected maid list changed. Refresh and try again.' })
+    clearMaidListCache()
+    return res.status(200).json({ deleted: deleted.length })
+  } catch (error) {
+    console.error('Error deleting maids in bulk:', error)
+    return res.status(500).json({ error: 'Failed to delete maids' })
   }
 }

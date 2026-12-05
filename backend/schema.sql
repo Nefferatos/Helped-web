@@ -326,6 +326,7 @@ CREATE TABLE IF NOT EXISTS maids (
   agency_contact JSONB NOT NULL DEFAULT '{}'::jsonb,
   is_public BOOLEAN NOT NULL DEFAULT FALSE,
   has_photo BOOLEAN NOT NULL DEFAULT FALSE,
+  sort_order BIGINT NOT NULL DEFAULT 0,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -375,6 +376,19 @@ ALTER TABLE maids
 ALTER TABLE maids
   ADD COLUMN IF NOT EXISTS video_data_url TEXT NOT NULL DEFAULT '';
 
+ALTER TABLE maids
+  ADD COLUMN IF NOT EXISTS sort_order BIGINT NOT NULL DEFAULT 0;
+
+WITH ranked_maids AS (
+  SELECT id, ROW_NUMBER() OVER (PARTITION BY agency_id ORDER BY updated_at DESC, id DESC) * 1024 AS next_sort_order
+  FROM maids
+  WHERE sort_order = 0
+)
+UPDATE maids AS maid
+SET sort_order = ranked_maids.next_sort_order
+FROM ranked_maids
+WHERE maid.id = ranked_maids.id;
+
 ALTER TABLE agency_admins
   ADD COLUMN IF NOT EXISTS username VARCHAR(255);
 
@@ -386,6 +400,8 @@ ALTER TABLE agency_admins
 
 CREATE INDEX IF NOT EXISTS idx_maids_agency_id ON maids(agency_id);
 CREATE INDEX IF NOT EXISTS idx_maids_agency_updated_at ON maids(agency_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_maids_agency_sort_order ON maids(agency_id, sort_order, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_maids_agency_upper_reference ON maids(agency_id, UPPER(reference_code));
 CREATE INDEX IF NOT EXISTS idx_maids_public_updated_at ON maids(is_public, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_maids_agency_public_updated_at ON maids(agency_id, is_public, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_maids_full_name_trgm ON maids USING gin (full_name gin_trgm_ops);

@@ -89,6 +89,18 @@ create table if not exists public.helped_maids (
   constraint helped_maids_payload_object check (jsonb_typeof(payload) = 'object')
 );
 
+create table if not exists public.helped_maid_card_orders (
+  app_id text not null,
+  agency_id integer not null default 1,
+  reference_code text not null,
+  sort_order bigint not null,
+  updated_at timestamptz not null default now(),
+  primary key (app_id, agency_id, reference_code)
+);
+
+create index if not exists idx_helped_maid_card_orders_order
+  on public.helped_maid_card_orders(app_id, agency_id, sort_order);
+
 create table if not exists public.helped_enquiries (
   app_id text not null,
   record_id integer not null,

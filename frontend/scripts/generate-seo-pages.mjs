@@ -10,7 +10,8 @@ const pages = [
   {
     path: "/",
     title: "North East Indian Maid Agency Singapore | AT The Agency",
-    description: "Find verified North East Indian and Indian Nepali domestic helpers from Darjeeling, Manipur, Sikkim, Mizoram, Arunachal Pradesh and Assam in Singapore.",
+    documentTitle: "At The Agency",
+    description: "AT THE AGENCY is a Singapore employment agency helping households find domestic helpers, including North East Indian and Indian Nepali candidates.",
     heading: "Verified domestic helpers for Singapore families",
     copy: "AT The Agency, formerly Rinzin Agency, matches Singapore households with verified domestic helpers and provides recruitment, placement and after-placement support.",
   },
@@ -158,7 +159,7 @@ for (const page of pages) {
     about: { "@id": "https://rinzinagency.com/#agency" },
   }).replaceAll("<", "\\u003c");
   let html = template
-    .replace(/<title>.*?<\/title>/s, `<title>${escapeHtml(page.title)}</title>`)
+    .replace(/<title>.*?<\/title>/s, `<title>${escapeHtml(page.documentTitle ?? page.title)}</title>`)
     .replace(/(<meta\s+name="description"\s+content=")[^"]*("\s*\/?>)/s, `$1${escapeHtml(page.description)}$2`)
     .replace(/(<meta\s+property="og:title"\s+content=")[^"]*("\s*\/?>)/s, `$1${escapeHtml(page.title)}$2`)
     .replace(/(<meta\s+property="og:description"\s+content=")[^"]*("\s*\/?>)/s, `$1${escapeHtml(page.description)}$2`)

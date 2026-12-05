@@ -18,7 +18,7 @@ import {
   subscribeToMaidSaveTask,
   type MaidSaveTaskSnapshot,
 } from "@/lib/maidSaveProgress";
-import { Search, Eye, EyeOff, Trash2, Download, Upload, AlertTriangle, CheckSquare, Square, Loader2, ChevronLeft, ChevronRight, UserPlus } from "lucide-react";
+import { Search, Eye, EyeOff, Trash2, Download, Upload, AlertTriangle, CheckSquare, Square, Loader2, ChevronLeft, ChevronRight, UserPlus, GripVertical } from "lucide-react";
 import { toast } from "@/components/ui/sonner";
 import { adminPath } from "@/lib/routes";
 import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
@@ -558,11 +558,14 @@ const PaginationBar = ({
   currentPage,
   totalPages,
   onPageChange,
+  onPageDrop,
 }: {
   currentPage: number;
   totalPages: number;
   onPageChange: (page: number) => void;
+  onPageDrop?: (page: number, referenceCode: string) => void;
 }) => {
+  const [dropTargetPage, setDropTargetPage] = useState<number | null>(null);
   const getPageNumbers = () => {
     const startPage = Math.floor((currentPage - 1) / 5) * 5 + 1;
     const endPage = Math.min(totalPages, startPage + 4);
@@ -585,11 +588,26 @@ const PaginationBar = ({
             <button
               key={p}
               onClick={() => onPageChange(p)}
+              onDragOver={(event) => {
+                if (!onPageDrop || !event.dataTransfer.types.includes("text/plain")) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+                setDropTargetPage(p);
+              }}
+              onDragLeave={() => setDropTargetPage((target) => target === p ? null : target)}
+              onDrop={(event) => {
+                if (!onPageDrop) return;
+                event.preventDefault();
+                const referenceCode = event.dataTransfer.getData("text/plain");
+                setDropTargetPage(null);
+                if (referenceCode) onPageDrop(p, referenceCode);
+              }}
+              title={onPageDrop ? `Click to view page ${p}, or drop a maid here to move her to this page` : undefined}
               className={`h-8 min-w-[2rem] rounded-lg border px-2 text-xs font-semibold transition-all ${
                 p === currentPage
                   ? "bg-violet-600 text-white border-violet-600 shadow-[0_2px_8px_rgba(124,58,237,0.35)] scale-[1.05]"
                   : "bg-white text-slate-600 border-slate-200 hover:bg-violet-50 hover:border-violet-300 hover:text-violet-700"
-              }`}
+              } ${dropTargetPage === p ? "bg-emerald-500 text-white border-emerald-600 ring-2 ring-emerald-300 scale-110" : ""}`}
             >
               {p}
             </button>
@@ -704,6 +722,9 @@ const EditMaids = () => {
   });
   const [page, setPage] = useState(1);
   const [isMovingMaidToTop, setIsMovingMaidToTop] = useState(false);
+  const [isSavingMaidOrder, setIsSavingMaidOrder] = useState(false);
+  const [draggedMaidRef, setDraggedMaidRef] = useState<string | null>(null);
+  const draggedMaidRefRef = useRef<string | null>(null);
   const [maidToSendThroughAgency, setMaidToSendThroughAgency] = useState<MaidProfile | null>(null);
   const [maidToDirectHire, setMaidToDirectHire] = useState<MaidProfile | null>(null);
   const [maidToReject, setMaidToReject] = useState<MaidProfile | null>(null);
@@ -1095,6 +1116,95 @@ const EditMaids = () => {
   const currentPage = Math.min(page, totalPages);
   const paginatedMaids = maids;
 
+  const dropMaidOn = async (targetReferenceCode: string, droppedReferenceCode?: string) => {
+    const sourceReferenceCode = droppedReferenceCode || draggedMaidRefRef.current || draggedMaidRef;
+    draggedMaidRefRef.current = null;
+    setDraggedMaidRef(null);
+    if (!sourceReferenceCode || sourceReferenceCode === targetReferenceCode || isSavingMaidOrder) return;
+    const previous = [...maids];
+    const next = [...maids];
+    const from = next.findIndex((maid) => maid.referenceCode === sourceReferenceCode);
+    const to = next.findIndex((maid) => maid.referenceCode === targetReferenceCode);
+    if (from < 0 || to < 0) return;
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    setMaids(next);
+    setIsSavingMaidOrder(true);
+    try {
+      const response = await fetch("/api/maids/reorder", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+        body: JSON.stringify({ referenceCodes: next.map((maid) => maid.referenceCode) }),
+      });
+      const data = await readSafeJson<{ error?: string }>(response);
+      if (!response.ok) throw new Error(data.error || "Could not save maid placement");
+      clearMaidPageCache();
+      toast.success("Maid placement saved");
+    } catch (error) {
+      console.error("Failed to save maid card placement", error);
+      setMaids(previous);
+      toast.error(error instanceof Error ? error.message : "Could not save maid placement");
+    } finally {
+      setIsSavingMaidOrder(false);
+    }
+  };
+
+  const dropMaidOnPage = async (targetPage: number, droppedReferenceCode: string) => {
+    const sourceReferenceCode = droppedReferenceCode || draggedMaidRefRef.current || draggedMaidRef;
+    draggedMaidRefRef.current = null;
+    setDraggedMaidRef(null);
+    if (!sourceReferenceCode || isSavingMaidOrder || !visibility || targetPage < 1 || targetPage > totalPages) return;
+
+    setIsSavingMaidOrder(true);
+    try {
+      const firstPage = Math.min(page, targetPage);
+      const lastPage = Math.max(page, targetPage);
+      const pages = await Promise.all(Array.from({ length: lastPage - firstPage + 1 }, async (_, offset) => {
+        const pageNumber = firstPage + offset;
+        if (pageNumber === page) return { pageNumber, maids };
+
+        const params = new URLSearchParams({ visibility, page: String(pageNumber), pageSize: String(PAGE_SIZE), noPhotos: "1" });
+        if (debouncedSearch) params.set("search", debouncedSearch);
+        const response = await fetch(`/api/maids?${params.toString()}`, {
+          headers: { ...getAgencyAdminAuthHeaders() },
+        });
+        const data = await readSafeJson<{ error?: string; maids?: MaidProfile[] }>(response);
+        if (!response.ok || !data.maids) throw new Error(data.error || `Could not load page ${pageNumber}`);
+        return { pageNumber, maids: data.maids };
+      }));
+
+      const ordered = pages
+        .sort((left, right) => left.pageNumber - right.pageNumber)
+        .flatMap((entry) => entry.maids);
+      const sourceIndex = ordered.findIndex((maid) => maid.referenceCode === sourceReferenceCode);
+      if (sourceIndex < 0) throw new Error("The dragged maid is no longer in this list. Refresh and try again.");
+
+      const [source] = ordered.splice(sourceIndex, 1);
+      const targetIndex = Math.min((targetPage - firstPage) * PAGE_SIZE, ordered.length);
+      ordered.splice(targetIndex, 0, source);
+      const referenceCodes = ordered.map((maid) => maid.referenceCode);
+      if (referenceCodes.length < 2) return;
+
+      const response = await fetch("/api/maids/reorder", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+        body: JSON.stringify({ referenceCodes }),
+      });
+      const data = await readSafeJson<{ error?: string }>(response);
+      if (!response.ok) throw new Error(data.error || "Could not move maid to that page");
+
+      clearMaidPageCache();
+      setPage(targetPage);
+      setListRefreshKey((value) => value + 1);
+      toast.success(`Maid moved to the start of page ${targetPage}`);
+    } catch (error) {
+      console.error("Failed to move maid to another page", error);
+      toast.error(error instanceof Error ? error.message : "Could not move maid to that page");
+    } finally {
+      setIsSavingMaidOrder(false);
+    }
+  };
+
   useEffect(() => { if (page !== currentPage) setPage(currentPage); }, [currentPage, page]);
 
   const toggle = (ref: string) => {
@@ -1123,6 +1233,15 @@ const EditMaids = () => {
 
   const moveSelectedMaidsToTop = async () => {
     if (bringToTopSelected.length === 0 || isMovingMaidToTop) return;
+    const previousMaids = maids;
+    const orderedReferences = [...bringToTopSelected].reverse();
+    const selectedMaids = orderedReferences
+      .map((referenceCode) => maids.find((maid) => maid.referenceCode === referenceCode))
+      .filter((maid): maid is MaidProfile => Boolean(maid));
+    if (selectedMaids.length > 0) {
+      const selectedReferences = new Set(selectedMaids.map((maid) => maid.referenceCode));
+      setMaids([...selectedMaids, ...maids.filter((maid) => !selectedReferences.has(maid.referenceCode))]);
+    }
     setIsMovingMaidToTop(true);
     try {
       const response = await fetch("/api/maids/bring-to-top", {
@@ -1135,10 +1254,14 @@ const EditMaids = () => {
 
       clearMaidPageCache();
       setBringToTopSelected([]);
+      // A selection can include cards from other pages. Refresh page one even
+      // when the action was submitted from page one so every promoted card is
+      // reflected in the visible list immediately.
       setPage(1);
       setListRefreshKey((value) => value + 1);
       toast.success(`${data.maids.length} maid${data.maids.length === 1 ? "" : "s"} moved to the top`);
     } catch (error) {
+      setMaids(previousMaids);
       toast.error(error instanceof Error ? error.message : "Could not move the selected maids");
     } finally {
       setIsMovingMaidToTop(false);
@@ -1163,13 +1286,15 @@ const EditMaids = () => {
     setBringToTopSelected([]);
   };
 
-  const deleteMaid = async (referenceCode: string) => {
-    const response = await fetch(`/api/maids/${encodeURIComponent(referenceCode)}`, {
+  const deleteMaid = async (maid: MaidProfile) => {
+    const response = await fetch("/api/maids/bulk", {
       method: "DELETE",
-      headers: { ...getAgencyAdminAuthHeaders() },
+      headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+      body: JSON.stringify({ maids: [{ id: maid.id, referenceCode: maid.referenceCode, isPublic: maid.isPublic }] }),
     });
-    const data = await readSafeJson<{ error?: string }>(response);
+    const data = await readSafeJson<{ error?: string; deleted?: number }>(response);
     if (!response.ok) throw new Error(data.error || "Failed to delete maid");
+    if (data.deleted !== 1) throw new Error("Maid was not deleted. Refresh and try again.");
   };
 
   const updateMaidVisibility = (maid: MaidProfile, isPublic: boolean): Promise<MaidProfile> => {
@@ -1209,8 +1334,24 @@ const EditMaids = () => {
     removeManyLocal(targetRefs);
 
     try {
-      const results = await Promise.allSettled(targets.map((maid) => deleteMaid(maid.referenceCode)));
-      const failedTargets = targets.filter((_, index) => results[index].status === "rejected");
+      let failedTargets: MaidProfile[];
+      if (deleteTarget === "selected") {
+        try {
+          const response = await fetch("/api/maids/bulk", {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+            body: JSON.stringify({ maids: targets.map((maid) => ({ id: maid.id, referenceCode: maid.referenceCode, isPublic: maid.isPublic })) }),
+          });
+          const data = await readSafeJson<{ error?: string; deleted?: number }>(response);
+          if (!response.ok || data.deleted !== targets.length) throw new Error(data.error || "Failed to delete selected maids");
+          failedTargets = [];
+        } catch {
+          failedTargets = targets;
+        }
+      } else {
+        const results = await Promise.allSettled(targets.map((maid) => deleteMaid(maid)));
+        failedTargets = targets.filter((_, index) => results[index].status === "rejected");
+      }
       const failedRefs = new Set(failedTargets.map((maid) => maid.referenceCode));
       failedRefs.forEach((referenceCode) => optimisticDeletedRefsRef.current.delete(referenceCode));
       writeOptimisticDeletedMaidRefs(optimisticDeletedRefsRef.current);
@@ -1280,9 +1421,19 @@ const EditMaids = () => {
     setSelected(new Set());
     setVisibilitySelected(new Set());
 
-    void Promise.allSettled(
-      affectedMaids.map((maid) => updateMaidVisibility(maid, makePublic))
-    ).then((results) => {
+    const visibilityWrites: Promise<PromiseSettledResult<MaidProfile>[]> = isBulk
+      ? fetch("/api/maids/visibility-batch", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+          body: JSON.stringify({ referenceCodes: affectedMaids.map((maid) => maid.referenceCode), isPublic: makePublic }),
+        }).then(async (response) => {
+          const data = await readSafeJson<{ error?: string; updated?: number }>(response);
+          if (!response.ok || data.updated !== affectedMaids.length) throw new Error(data.error || "Failed to update maid visibility");
+          return affectedMaids.map((maid) => ({ status: "fulfilled", value: maid }) as PromiseFulfilledResult<MaidProfile>);
+        }).catch((error) => affectedMaids.map(() => ({ status: "rejected", reason: error }) as PromiseRejectedResult))
+      : Promise.allSettled(affectedMaids.map((maid) => updateMaidVisibility(maid, makePublic)));
+
+    void visibilityWrites.then((results) => {
       setInFlightRefs((prev) => {
         const next = new Set(prev);
         affectedRefs.forEach((r) => next.delete(r));
@@ -2275,6 +2426,7 @@ const EditMaids = () => {
               currentPage={currentPage}
               totalPages={totalPages}
               onPageChange={setPage}
+              onPageDrop={(targetPage, referenceCode) => void dropMaidOnPage(targetPage, referenceCode)}
             />
           </div>
         )}
@@ -2337,15 +2489,42 @@ const EditMaids = () => {
               return (
                 <div
                   key={maid.referenceCode}
+                  onDragOver={(event) => event.preventDefault()}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    const droppedReferenceCode = event.dataTransfer.getData("text/plain");
+                    void dropMaidOn(maid.referenceCode, droppedReferenceCode);
+                  }}
                     className={`group relative flex min-w-0 flex-col items-center bg-white px-2 py-1.5 text-center transition-all duration-200 ease-in-out
                     ${isSelected
                       ? "bg-violet-50/80 ring-2 ring-violet-300"
                       : isVisibilitySelected
                         ? "bg-amber-50/80 ring-2 ring-amber-300"
                       : "hover:bg-slate-50"}
-                    ${isInFlight ? "opacity-40 pointer-events-none" : ""}`}
+                    ${isInFlight ? "opacity-40 pointer-events-none" : ""}
+                    ${draggedMaidRef === maid.referenceCode ? "opacity-40 ring-2 ring-violet-400" : ""}`}
                   style={{ animation: "fade-in-up 0.4s cubic-bezier(0.16,1,0.3,1) forwards", animationDelay: `${i * 0.04}s`, opacity: 0 }}
                 >
+                  <button
+                    type="button"
+                    draggable={!isSavingMaidOrder}
+                    onDragStart={(event) => {
+                      event.dataTransfer.effectAllowed = "move";
+                      event.dataTransfer.setData("text/plain", maid.referenceCode);
+                      draggedMaidRefRef.current = maid.referenceCode;
+                      setDraggedMaidRef(maid.referenceCode);
+                    }}
+                    onDragEnd={() => {
+                      // Keep the ref until drop has consumed the dataTransfer value.
+                      setDraggedMaidRef(null);
+                    }}
+                    disabled={isSavingMaidOrder}
+                    aria-label={`Drag to move ${maid.fullName}`}
+                    title={isSavingMaidOrder ? "Saving card order" : "Drag to change card placement"}
+                    className="absolute right-1 top-1 z-10 rounded bg-white/90 p-1 text-slate-400 shadow-sm hover:text-violet-700 cursor-grab active:cursor-grabbing disabled:cursor-wait"
+                  >
+                    <GripVertical className="h-4 w-4" />
+                  </button>
                   {/* Photo area */}
                   <div
                     className="mx-auto w-full max-w-[120px] cursor-pointer"
@@ -2497,6 +2676,7 @@ const EditMaids = () => {
               currentPage={currentPage}
               totalPages={totalPages}
               onPageChange={setPage}
+              onPageDrop={(targetPage, referenceCode) => void dropMaidOnPage(targetPage, referenceCode)}
             />
           </div>
         )}

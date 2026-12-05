@@ -5,6 +5,7 @@ import {
   countMaidRecordsSql,
   createMaidSql,
   deleteMaidSql,
+  deleteMaidRecordsSql,
   getMaidByReferenceCodeSql,
   getMaidPhotosBatchSql,
   listMaidRecordsPageSql,
@@ -12,8 +13,11 @@ import {
   type SqlMaidPayload,
   updateMaidMediaSql,
   updateMaidSql,
-  updateMaidSortTimestampsSql,
+  bringMaidRecordsToTopSql,
+  getMaidRecordsByReferencesSql,
+  reorderMaidRecordsSql,
   updateMaidVisibilitySql,
+  updateMaidsVisibilitySql,
   upsertMaidRecordsSql,
 } from './repositories/maidRepository'
 import { makePrivateStoragePath, newPrivateObjectName, uploadPrivateObject } from './services/privateStorageService'
@@ -116,6 +120,7 @@ export interface MaidRecord {
   hasPhoto: boolean
   createdAt: string
   updatedAt: string
+  sortOrder?: number
 }
 
 export type EnquiryStatus = 'new' | 'in_progress' | 'replied' | 'resolved'
@@ -584,22 +589,16 @@ const persistMaidMediaFields = async (
     .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
     .slice(0, 5)
 
-  const persistedPhotos = await Promise.all(
-    normalizedPhotos.map((photo, index) =>
-      persistMaidMediaValue(photo, agencyId, maid.referenceCode, 'photos', index)
-    )
-  )
-
-  const persistedVideo =
+  const [persistedPhotos, persistedVideo] = await Promise.all([
+    Promise.all(
+      normalizedPhotos.map((photo, index) =>
+        persistMaidMediaValue(photo, agencyId, maid.referenceCode, 'photos', index)
+      )
+    ),
     typeof maid.videoDataUrl === 'string' && maid.videoDataUrl.trim().startsWith('data:')
-      ? await persistMaidMediaValue(
-          maid.videoDataUrl,
-          agencyId,
-          maid.referenceCode,
-          'videos',
-          0
-        )
-      : maid.videoDataUrl?.trim() || ''
+      ? persistMaidMediaValue(maid.videoDataUrl, agencyId, maid.referenceCode, 'videos', 0)
+      : Promise.resolve(maid.videoDataUrl?.trim() || ''),
+  ])
 
   return {
     ...maid,
@@ -2170,9 +2169,8 @@ export const getMaidsStore = async (
     maids = maids.filter((maid) => maid.isPublic === isPublic)
   }
 
-  return maids.sort(
-    (a, b) =>
-      new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+  return maids.sort((a, b) =>
+    (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
   )
 }
 
@@ -2203,9 +2201,8 @@ export const getAllMaidsStore = async (
     maids = maids.filter((maid) => maid.isPublic === isPublic)
   }
 
-  return maids.sort(
-    (a, b) =>
-      new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+  return maids.sort((a, b) =>
+    (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
   )
 }
 
@@ -2443,20 +2440,52 @@ export const updateMaidStore = async (
   return data.maids[index]
 }
 
-export const updateMaidSortTimestampsStore = async (
-  entries: Array<{ referenceCode: string; updatedAt: string }>,
-  agencyId: number = DEFAULT_AGENCY_ID
-) => {
-  const updated = await updateMaidSortTimestampsSql(entries, agencyId)
-  if (updated.length === entries.length) return updated
-
+export const bringMaidRecordsToTopStore = async (referenceCodes: string[], agencyId: number = DEFAULT_AGENCY_ID) => {
+  try {
+    return await bringMaidRecordsToTopSql(referenceCodes, agencyId)
+  } catch {
+    // Fall back to the legacy local store when the database is unavailable.
+  }
   const data = await loadData()
-  const updatesByReference = new Map(entries.map((entry) => [entry.referenceCode, entry.updatedAt]))
-  const matched = data.maids.filter((maid) => maid.agencyId === agencyId && updatesByReference.has(maid.referenceCode))
-  if (matched.length !== entries.length) return []
-  for (const maid of matched) maid.updatedAt = updatesByReference.get(maid.referenceCode)!
+  const byReference = new Map(data.maids
+    .filter((maid) => maid.agencyId === agencyId)
+    .map((maid) => [maid.referenceCode.toUpperCase(), maid]))
+  const firstPosition = Math.min(0, ...[...byReference.values()].map((maid) => maid.sortOrder ?? 0))
+  const selected = referenceCodes.map((referenceCode) => byReference.get(referenceCode.toUpperCase()))
+  if (selected.some((maid) => !maid)) return []
+  selected.forEach((maid, index) => { maid!.sortOrder = firstPosition - (selected.length - index) * 1024 })
   await saveData(data)
-  return matched
+  return selected.filter((maid): maid is MaidRecord => Boolean(maid))
+}
+
+export const getMaidRecordsByReferencesStore = async (referenceCodes: string[], agencyId: number = DEFAULT_AGENCY_ID) => {
+  try {
+    return await getMaidRecordsByReferencesSql(referenceCodes, agencyId)
+  } catch {
+    const data = await loadData()
+    const references = new Set(referenceCodes.map((referenceCode) => referenceCode.toUpperCase()))
+    return data.maids.filter((maid) => maid.agencyId === agencyId && references.has(maid.referenceCode.toUpperCase()))
+  }
+}
+
+export const reorderMaidRecordsStore = async (referenceCodes: string[], agencyId: number = DEFAULT_AGENCY_ID) => {
+  try {
+    return await reorderMaidRecordsSql(referenceCodes, agencyId)
+  } catch {
+    const data = await loadData()
+    const agencyMaids = data.maids.filter((maid) => maid.agencyId === agencyId)
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+    const normalized = new Set(referenceCodes.map((ref) => ref.trim().toUpperCase()))
+    const positions = agencyMaids.flatMap((maid, index) => normalized.has(maid.referenceCode.trim().toUpperCase()) ? [index] : [])
+    if (positions.length !== referenceCodes.length) return false
+    positions.forEach((position, index) => {
+      const maid = agencyMaids.find((entry) => entry.referenceCode.trim().toUpperCase() === referenceCodes[index].trim().toUpperCase())
+      if (maid) agencyMaids[position] = maid
+    })
+    agencyMaids.forEach((maid, index) => { maid.sortOrder = (index + 1) * 1024 })
+    await saveData(data)
+    return true
+  }
 }
 
 export const updateMaidVisibilityStore = async (
@@ -2481,6 +2510,22 @@ export const updateMaidVisibilityStore = async (
   }
   await saveData(data)
   return data.maids[index]
+}
+
+export const updateMaidsVisibilityStore = async (referenceCodes: string[], isPublic: boolean, agencyId: number = DEFAULT_AGENCY_ID) => {
+  try {
+    return await updateMaidsVisibilitySql(referenceCodes, isPublic, agencyId)
+  } catch {
+    // Fall back to the legacy local store when the database is unavailable.
+  }
+  const data = await loadData()
+  const references = new Set(referenceCodes.map((referenceCode) => referenceCode.toUpperCase()))
+  const updated = data.maids.filter((maid) => maid.agencyId === agencyId && references.has(maid.referenceCode.toUpperCase()))
+  if (updated.length !== referenceCodes.length) return []
+  const timestamp = now()
+  updated.forEach((maid) => { maid.isPublic = isPublic; maid.updatedAt = timestamp })
+  await saveData(data)
+  return updated
 }
 
 export const updateMaidPhotoStore = async (
@@ -2714,6 +2759,21 @@ export const deleteMaidStore = async (
   )
   await saveData(data)
   return existing
+}
+
+export const deleteMaidRecordsStore = async (referenceCodes: string[], agencyId: number = DEFAULT_AGENCY_ID) => {
+  try {
+    return await deleteMaidRecordsSql(referenceCodes, agencyId)
+  } catch {
+    // Fall back to the legacy local store when the database is unavailable.
+  }
+  const data = await loadData()
+  const references = new Set(referenceCodes.map((referenceCode) => referenceCode.toUpperCase()))
+  const deleted = data.maids.filter((maid) => maid.agencyId === agencyId && references.has(maid.referenceCode.toUpperCase()))
+  if (deleted.length === 0) return []
+  data.maids = data.maids.filter((maid) => maid.agencyId !== agencyId || !references.has(maid.referenceCode.toUpperCase()))
+  await saveData(data)
+  return deleted.map((maid) => maid.referenceCode)
 }
 
 export const getLegacyMaidSnapshotStore = async () => {

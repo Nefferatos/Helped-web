@@ -318,7 +318,7 @@ export const listMaidRecordsSql = async (filters: MaidListFilters) => {
       SELECT *
       FROM maids
       ${whereClause}
-      ORDER BY updated_at DESC
+      ORDER BY sort_order ASC, updated_at DESC
     `,
     values
   )) as { rows: MaidRow[] }
@@ -360,7 +360,7 @@ export const listMaidRecordsPageSql = async (options: MaidListOptions) => {
       SELECT ${maidListColumnsSql}
       FROM maids
       ${whereClause}
-      ORDER BY updated_at DESC
+      ORDER BY sort_order ASC, updated_at DESC
       ${paginationClause}
     `,
     nextValues
@@ -520,22 +520,74 @@ export const updateMaidSql = async (
   }
 }
 
-export const updateMaidSortTimestampsSql = async (
-  entries: Array<{ referenceCode: string; updatedAt: string }>,
-  agencyId: number
-) => {
-  if (entries.length === 0) return []
+export const bringMaidRecordsToTopSql = async (referenceCodes: string[], agencyId: number) => {
+  if (referenceCodes.length === 0) return []
   const result = (await query(
     `
+      WITH requested AS (
+        SELECT reference_code, position
+        FROM unnest($1::text[]) WITH ORDINALITY AS selected(reference_code, position)
+      ), valid AS (
+        SELECT COUNT(*) = cardinality($1::text[]) AS all_found
+        FROM maids
+        WHERE agency_id = $2 AND UPPER(reference_code) = ANY($1::text[])
+      ), current_order AS (
+        SELECT COALESCE(MIN(sort_order), 0) AS first_position
+        FROM maids
+        WHERE agency_id = $2
+      )
       UPDATE maids AS maid
-      SET updated_at = ordered.updated_at
-      FROM unnest($1::text[], $2::timestamptz[]) AS ordered(reference_code, updated_at)
-      WHERE maid.reference_code = ordered.reference_code AND maid.agency_id = $3
+      SET sort_order = current_order.first_position - (cardinality($1::text[]) - requested.position + 1) * 1024
+      FROM requested CROSS JOIN valid CROSS JOIN current_order
+      WHERE valid.all_found AND maid.agency_id = $2 AND UPPER(maid.reference_code) = UPPER(requested.reference_code)
       RETURNING maid.*
     `,
-    [entries.map((entry) => entry.referenceCode), entries.map((entry) => entry.updatedAt), agencyId]
+    [referenceCodes, agencyId]
   )) as { rows: MaidRow[] }
   return result.rows.map(mapMaidRow)
+}
+
+export const getMaidRecordsByReferencesSql = async (referenceCodes: string[], agencyId: number) => {
+  if (referenceCodes.length === 0) return []
+  const result = (await query(
+    'SELECT * FROM maids WHERE agency_id = $1 AND UPPER(reference_code) = ANY($2::text[])',
+    [agencyId, referenceCodes.map((referenceCode) => referenceCode.toUpperCase())]
+  )) as { rows: MaidRow[] }
+  return result.rows.map(mapMaidRow)
+}
+
+export const reorderMaidRecordsSql = async (referenceCodes: string[], agencyId: number) => {
+  if (referenceCodes.length < 2) return true
+  const client = await getClient()
+  try {
+    await client.query('BEGIN')
+    const rows = await client.query(
+      'SELECT reference_code FROM maids WHERE agency_id = $1 ORDER BY sort_order ASC, updated_at DESC FOR UPDATE',
+      [agencyId]
+    )
+    const current = rows.rows.map((row: { reference_code: string }) => row.reference_code)
+    const normalized = new Set(referenceCodes.map((ref) => ref.trim().toUpperCase()))
+    const selectedSlots = current.flatMap((ref, index) => normalized.has(ref.trim().toUpperCase()) ? [index] : [])
+    if (selectedSlots.length !== referenceCodes.length) {
+      await client.query('ROLLBACK')
+      return false
+    }
+    const currentByNormalizedReference = new Map(current.map((ref: string) => [ref.trim().toUpperCase(), ref]))
+    const replacements = referenceCodes.map((ref) => currentByNormalizedReference.get(ref.trim().toUpperCase())!)
+    const reordered = [...current]
+    selectedSlots.forEach((slot, index) => { reordered[slot] = replacements[index] })
+    await client.query(
+      'UPDATE maids AS maid SET sort_order = ordered.position FROM unnest($1::text[], $2::bigint[]) AS ordered(reference_code, position) WHERE maid.reference_code = ordered.reference_code AND maid.agency_id = $3',
+      [reordered, reordered.map((_, index) => (index + 1) * 1024), agencyId]
+    )
+    await client.query('COMMIT')
+    return true
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
 }
 
 export const updateMaidVisibilitySql = async (
@@ -553,6 +605,34 @@ export const updateMaidVisibilitySql = async (
     [referenceCode, agencyId, isPublic]
   )) as { rows: MaidRow[] }
   return result.rows[0] ? mapMaidRow(result.rows[0]) : null
+}
+
+export const updateMaidsVisibilitySql = async (referenceCodes: string[], isPublic: boolean, agencyId: number) => {
+  if (referenceCodes.length === 0) return []
+  const client = await getClient()
+  try {
+    await client.query('BEGIN')
+    const refs = referenceCodes.map((referenceCode) => referenceCode.toUpperCase())
+    const found = await client.query(
+      'SELECT reference_code FROM maids WHERE agency_id = $1 AND UPPER(reference_code) = ANY($2::text[]) FOR UPDATE',
+      [agencyId, refs]
+    )
+    if (found.rows.length !== refs.length) {
+      await client.query('ROLLBACK')
+      return []
+    }
+    const result = await client.query(
+      'UPDATE maids SET is_public = $3, updated_at = CURRENT_TIMESTAMP WHERE agency_id = $1 AND UPPER(reference_code) = ANY($2::text[]) RETURNING *',
+      [agencyId, refs, isPublic]
+    )
+    await client.query('COMMIT')
+    return (result.rows as MaidRow[]).map(mapMaidRow)
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
 }
 
 export const updateMaidMediaSql = async (
@@ -607,6 +687,34 @@ export const deleteMaidSql = async (referenceCode: string, agencyId: number) => 
   )) as { rows: MaidRow[] }
 
   return result.rows[0] ? mapMaidRow(result.rows[0]) : null
+}
+
+export const deleteMaidRecordsSql = async (referenceCodes: string[], agencyId: number) => {
+  if (referenceCodes.length === 0) return []
+  const client = await getClient()
+  try {
+    await client.query('BEGIN')
+    const refs = referenceCodes.map((referenceCode) => referenceCode.toUpperCase())
+    const found = await client.query(
+      'SELECT reference_code FROM maids WHERE agency_id = $1 AND UPPER(reference_code) = ANY($2::text[]) FOR UPDATE',
+      [agencyId, refs]
+    )
+    if (found.rows.length !== refs.length) {
+      await client.query('ROLLBACK')
+      return []
+    }
+    const result = await client.query(
+      'DELETE FROM maids WHERE agency_id = $1 AND UPPER(reference_code) = ANY($2::text[]) RETURNING reference_code',
+      [agencyId, refs]
+    )
+    await client.query('COMMIT')
+    return (result.rows as Array<{ reference_code: string }>).map((row) => row.reference_code)
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
 }
 
 export const upsertMaidRecordsSql = async (

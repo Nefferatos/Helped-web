@@ -3,6 +3,7 @@ import {
   addMaidPhoto,
   bringMaidToTop,
   bringMaidsToTop,
+  reorderMaids,
   createMaid,
   deleteMaid,
   exportMaidsCsv,
@@ -20,6 +21,8 @@ import {
   updateMaidPhoto,
   updateMaidVideo,
   updateMaidVisibility,
+  updateMaidsVisibility,
+  deleteMaids,
 } from '../controllers/maidController'
 import { requireAgencyAuth, requireAgencyRole } from '../middleware/requireAgencyAuth'
 
@@ -34,6 +37,9 @@ router.post('/import.batch', requireAgencyAuth, canManageMaidProfiles, importMai
 router.post('/import.csv', requireAgencyAuth, canManageMaidProfiles, importMaidsCsv)
 router.post('/photos-batch', getMaidPhotosBatch)
 router.patch('/bring-to-top', requireAgencyAuth, canManageMaidProfiles, bringMaidsToTop)
+router.patch('/reorder', requireAgencyAuth, canManageMaidProfiles, reorderMaids)
+router.patch('/visibility-batch', requireAgencyAuth, canManageMaidVisibility, updateMaidsVisibility)
+router.delete('/bulk', requireAgencyAuth, requireAgencyRole('SUPER_ADMIN', 'admin', 'agency'), deleteMaids)
 router.get('/:referenceCode/photo-authenticated', getMaidAuthenticatedPhoto)
 router.get('/:referenceCode/photo-preview', getMaidPhotoPreview)
 router.get('/:referenceCode/photo-original', getMaidOriginalPhoto)

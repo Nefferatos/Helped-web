@@ -490,6 +490,9 @@ const fixedLanguageKeyMap = [
   { label: "MANDARIN/CHINESE dialect",  keys: ["Mandarin/Chinese-Dialect", "Mandarin / Chinese Dialect", "Mandarin/Chinese Dialect", "Mandarin"] },
   { label: "Hindi",                     keys: ["Hindi"] },
   { label: "Tamil",                     keys: ["Tamil"] },
+  { label: "Malayalam",                 keys: ["Malayalam"] },
+  { label: "Telugu",                    keys: ["Telugu", "Telegu"] },
+  { label: "Karnataka",                 keys: ["Karnataka"] },
   { label: "Bahasa Indonesia/Malaysia", keys: ["Bahasa Indonesia/Malaysia", "Bahasa Indonesia / Malaysia", "Bahasa"] },
 ] as const;
 
@@ -515,13 +518,13 @@ const getYouTubeEmbedUrl = (value?: string) => {
 // ── Shared small components ───────────────────────────────────────────────────
 
 const SectionHeader = ({ children }: { children: React.ReactNode }) => (
-  <div className="border-b bg-gray-50 px-4 py-2">
-    <p className="text-[11px] font-bold uppercase tracking-widest text-black">{children}</p>
+  <div className="border-b bg-gray-50 px-3 py-1.5">
+    <p className="text-sm font-bold uppercase tracking-widest text-black">{children}</p>
   </div>
 );
 
 const YesNoBadge = ({ yes }: { yes: boolean }) => (
-  <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+  <span className={`inline-flex rounded-full px-2 py-0.5 text-sm font-semibold ${
     yes ? "bg-emerald-50 text-emerald-700" : "bg-gray-100 text-black"
   }`}>
     {yes ? "Yes" : "No"}
@@ -531,13 +534,13 @@ const YesNoBadge = ({ yes }: { yes: boolean }) => (
 const StarDisplay = ({ evaluation }: { evaluation?: string }) => {
   const raw = String(evaluation || "").trim();
   if (!raw || raw === "—" || raw === "N.A." || raw === "-") {
-    return <span className="text-xs text-black">N.A.</span>;
+    return <span className="text-sm text-black">N.A.</span>;
   }
   const match = raw.match(/^(\d+)\/5/);
   const rating = match ? parseInt(match[1], 10) : null;
   const note = raw.replace(/^\d+\/5\s*[-–]?\s*/, "").trim();
   if (rating === null) {
-    return <span className="text-xs text-black">{raw}</span>;
+    return <span className="text-sm text-black">{raw}</span>;
   }
   return (
     <div className="flex flex-col items-center gap-1">
@@ -546,7 +549,7 @@ const StarDisplay = ({ evaluation }: { evaluation?: string }) => {
           <Star key={i} className={`h-4 w-4 ${i < rating ? "fill-primary text-primary" : "text-gray-200"}`} />
         ))}
       </div>
-      {note && <span className="text-[11px] text-black leading-tight text-center">{note}</span>}
+      {note && <span className="text-sm text-black leading-tight text-center">{note}</span>}
     </div>
   );
 };
@@ -566,7 +569,7 @@ const getLanguageStarRating = (level?: string) => {
 const LanguageRating = ({ level }: { level?: string }) => {
   const rating = getLanguageStarRating(level);
   if (rating === null) {
-    return <span className="text-[11px] text-black">{String(level || "N.A.")}</span>;
+    return <span className="text-sm text-black">{String(level || "N.A.")}</span>;
   }
   return (
     <div className="flex items-center gap-0.5 flex-shrink-0" title={String(level)}>
@@ -580,8 +583,8 @@ const LanguageRating = ({ level }: { level?: string }) => {
 // ── KVRow — responsive label width ───────────────────────────────────────────
 const KVRow = ({ label, value }: { label: string; value: string }) => (
   <div className="contents">
-    <p className="py-1 pr-2 text-[12px] font-semibold text-black border-b border-dashed border-gray-200 leading-snug break-words">{label}</p>
-    <p className="py-1 text-[12px] text-black border-b border-dashed border-gray-200 leading-snug break-words">{value || "—"}</p>
+    <p className="py-0.5 pr-2 text-[14px] font-semibold text-black border-b border-dashed border-gray-200 leading-snug break-words">{label}</p>
+    <p className="py-0.5 text-[14px] text-black border-b border-dashed border-gray-200 leading-snug break-words">{value || "—"}</p>
   </div>
 );
 
@@ -761,6 +764,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
   const fullBodyPhoto           = photos[1] ?? "";
   const extraPhotos             = photos.slice(2);
   const youtubeEmbedUrl         = getYouTubeEmbedUrl(maid.videoDataUrl);
+  const hasVideoIntroduction    = Boolean(youtubeEmbedUrl || maid.videoDataUrl);
 
   const storedClient       = getStoredClient() as (ReturnType<typeof getStoredClient> & { emailVerified?: boolean }) | null;
   const canViewPrivateIntro = Boolean(isLoggedIn && storedClient?.emailVerified === true);
@@ -847,7 +851,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
         />
       )}
 
-      <div className="page-container">
+      <div className={isLoggedIn ? "mx-auto w-full max-w-[1200px] px-3 py-4 sm:px-4 lg:px-6" : "page-container"}>
         {/* Back link */}
         <div className="mb-5">
           <Link
@@ -859,16 +863,16 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
           </Link>
         </div>
 
-        <div className="content-card animate-fade-in-up space-y-4">
+        <div className="content-card animate-fade-in-up rounded-2xl border border-slate-200 bg-white !p-3 shadow-lg sm:!p-4 space-y-2">
 
           {/* ── Action toolbar ── */}
           <div className="flex flex-wrap items-center gap-x-0.5 gap-y-1 rounded-lg border bg-gray-50 px-2 py-1.5">
-            <Link to="/client/maids/search" className="rounded px-2.5 py-1 text-xs font-semibold text-black hover:bg-gray-100 transition-colors">All Maids</Link>
+            <Link to="/client/maids/search" className="rounded px-2.5 py-1 text-sm font-semibold text-black hover:bg-gray-100 transition-colors">All Maids</Link>
             <span className="mx-1 text-gray-300 select-none">|</span>
 
             <button
               onClick={() => handleToggleShortlist()}
-              className={`flex items-center gap-1 rounded px-2.5 py-1 text-xs font-semibold transition-colors hover:bg-gray-100 ${isShortlisted ? "text-rose-500" : "text-black"}`}
+              className={`flex items-center gap-1 rounded px-2.5 py-1 text-sm font-semibold transition-colors hover:bg-gray-100 ${isShortlisted ? "text-rose-500" : "text-black"}`}
             >
               <Heart className={`h-3.5 w-3.5 ${isShortlisted ? "fill-rose-500" : ""}`} />
               {isShortlisted ? "Shortlisted" : "Shortlist"}
@@ -876,14 +880,14 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
 
             <button
               onClick={() => setIsTellFriendOpen(true)}
-              className="flex items-center gap-1 rounded px-2.5 py-1 text-xs font-semibold text-black hover:bg-gray-100 transition-colors"
+              className="flex items-center gap-1 rounded px-2.5 py-1 text-sm font-semibold text-black hover:bg-gray-100 transition-colors"
             >
               <Share2 className="h-3.5 w-3.5" /> Tell Friend
             </button>
 
             <button
               onClick={() => setIsShortlistOpen(true)}
-              className="flex items-center gap-1 rounded px-2.5 py-1 text-xs font-semibold text-black hover:bg-gray-100 transition-colors"
+              className="flex items-center gap-1 rounded px-2.5 py-1 text-sm font-semibold text-black hover:bg-gray-100 transition-colors"
             >
               <Eye className="h-3.5 w-3.5" /> My Shortlist ({shortlistRefs.length})
             </button>
@@ -896,7 +900,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
                   ? `/client/support-chat?type=agency&agencyId=${encodeURIComponent(String(maid.agencyId ?? 1))}&agencyName=${encodeURIComponent(maid.agencyName || agencyName)}&maidRef=${encodeURIComponent(maid.referenceCode)}&maidName=${encodeURIComponent(maid.fullName)}`
                   : "/employer-login"
               }
-              className="flex items-center gap-1 rounded px-2.5 py-1 text-xs font-semibold text-black hover:bg-gray-100 transition-colors"
+              className="flex items-center gap-1 rounded px-2.5 py-1 text-sm font-semibold text-black hover:bg-gray-100 transition-colors"
             >
               <MessageCircle className="h-3.5 w-3.5" /> Contact Agency
             </Link>
@@ -913,34 +917,30 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
           )}
 
           {/* ── Top grid: video / agency / photos ── */}
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-[1fr_200px_auto]">
+          <div className={`grid grid-cols-1 items-center gap-3 ${hasVideoIntroduction ? "md:grid-cols-[minmax(150px,190px)_minmax(240px,1fr)_minmax(300px,1fr)]" : "md:grid-cols-2"}`}>
 
             {/* Video */}
-            <div className={`relative min-h-[180px] overflow-hidden rounded-lg border bg-gray-50 ${!isLoggedIn ? "blur-md" : ""}`}>
+            {hasVideoIntroduction && <div className={`relative aspect-video min-h-[140px] overflow-hidden rounded-xl border border-slate-200 bg-gray-50 shadow-sm ${!isLoggedIn ? "blur-md" : ""}`}>
               {youtubeEmbedUrl ? (
                 <iframe className="absolute inset-0 h-full w-full" src={youtubeEmbedUrl} title="YouTube video"
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                   referrerPolicy="strict-origin-when-cross-origin" allowFullScreen />
               ) : maid.videoDataUrl ? (
                 <video controls className="absolute inset-0 h-full w-full object-cover" src={maid.videoDataUrl} />
-              ) : (
-                <div className="flex min-h-[180px] items-center justify-center p-4 text-center">
-                  <p className="text-xs text-black">No video introduction available.</p>
-                </div>
-              )}
-            </div>
+              ) : null}
+            </div>}
 
             {/* Agency card */}
-            <div className="rounded-lg border bg-gray-50 p-3 space-y-1 text-xs">
-              <p className="text-[11px] font-bold uppercase tracking-widest text-black mb-2">Agency</p>
-              <p className="font-bold text-black text-sm leading-snug">{agencyName}</p>
+            <div className="h-full rounded-xl border border-slate-200 bg-gray-50 p-4 shadow-sm space-y-1 text-sm">
+              <p className="text-sm font-bold uppercase tracking-widest text-black mb-2">Agency</p>
+              <p className="font-bold text-black text-base leading-snug">{agencyName}</p>
               <p className="text-black">Lic. No.: {company?.license_no || String(agencyContact?.licenseNo || "N/A")}</p>
               <p className="text-sm text-black">
                 Please call: <span className="font-bold">{String(agencyContact.contactPerson || "Bala/Ricky")}</span>
               </p>
               <p className="text-black">Phone: <span className="font-semibold text-primary">{agencyPhone || "N/A"}</span></p>
               <div className="pt-2 mt-1 border-t">
-                <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ${(maid.status || "available") === "available" ? "bg-emerald-50 text-emerald-700" : "bg-gray-100 text-black"}`}>
+                <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-sm font-semibold ${(maid.status || "available") === "available" ? "bg-emerald-50 text-emerald-700" : "bg-gray-100 text-black"}`}>
                   <span className="h-1.5 w-1.5 rounded-full bg-current" />
                   {maid.status || "available"}
                 </span>
@@ -948,37 +948,36 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
             </div>
 
             {/* Photos */}
-            <div className={`flex flex-col gap-2 ${!isLoggedIn ? "select-none blur-sm" : ""}`}>
-              <p className="text-[11px] font-bold uppercase tracking-widest text-black">{photos.length}/5 photos</p>
-              <div className="flex gap-2">
+            <div className={`flex min-h-full flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 shadow-sm ${!isLoggedIn ? "select-none blur-sm" : ""}`}>
+              <div className="flex items-start justify-center gap-3">
                 <div className="flex flex-col items-center gap-1">
-                  <span className="text-[11px] font-semibold text-black uppercase tracking-wide">Passport</span>
+                  <span className="text-sm font-semibold text-black uppercase tracking-wide">Passport</span>
                   <button type="button" disabled={!passportOrTwoByTwoPhoto || !isLoggedIn}
                     onClick={() => passportOrTwoByTwoPhoto && setLightboxPhoto(passportOrTwoByTwoPhoto)}
-                    className="group relative flex h-32 w-24 items-center justify-center overflow-hidden rounded-lg border-2 border-dashed border-gray-200 bg-gray-50 transition hover:border-primary/40 disabled:cursor-default">
+                    className="group relative flex h-40 w-32 items-center justify-center overflow-hidden rounded-lg border-2 border-dashed border-gray-200 bg-gray-50 transition hover:border-primary/40 disabled:cursor-default">
                     {passportOrTwoByTwoPhoto ? (
                       <>
                         <img src={passportOrTwoByTwoPhoto} alt="passport" className="h-full w-full object-contain" />
                         <span className="absolute inset-0 flex items-end justify-center bg-black/20 pb-1 opacity-0 transition-opacity group-hover:opacity-100">
-                          <span className="rounded bg-black/60 px-1.5 py-0.5 text-[11px] text-white">View</span>
+                          <span className="rounded bg-black/60 px-1.5 py-0.5 text-[12px] text-white">View</span>
                         </span>
                       </>
-                    ) : <span className="text-xs text-black">No photo</span>}
+                    ) : <span className="text-sm text-black">No photo</span>}
                   </button>
                 </div>
                 <div className="flex flex-col items-center gap-1">
-                  <span className="text-[11px] font-semibold text-black uppercase tracking-wide">Full body</span>
+                  <span className="text-sm font-semibold text-black uppercase tracking-wide">Full body</span>
                   <button type="button" disabled={!fullBodyPhoto || !isLoggedIn}
                     onClick={() => fullBodyPhoto && setLightboxPhoto(fullBodyPhoto)}
-                    className="group relative flex h-48 w-24 items-center justify-center overflow-hidden rounded-lg border-2 border-dashed border-gray-200 bg-gray-50 transition hover:border-primary/40 disabled:cursor-default">
+                    className="group relative flex h-56 w-32 items-center justify-center overflow-hidden rounded-lg border-2 border-dashed border-gray-200 bg-gray-50 transition hover:border-primary/40 disabled:cursor-default">
                     {fullBodyPhoto ? (
                       <>
                         <img src={fullBodyPhoto} alt="full body" className="h-full w-full object-contain" />
                         <span className="absolute inset-0 flex items-end justify-center bg-black/20 pb-1 opacity-0 transition-opacity group-hover:opacity-100">
-                          <span className="rounded bg-black/60 px-1.5 py-0.5 text-[11px] text-white">View</span>
+                          <span className="rounded bg-black/60 px-1.5 py-0.5 text-[12px] text-white">View</span>
                         </span>
                       </>
-                    ) : <span className="text-xs text-black">No photo</span>}
+                    ) : <span className="text-sm text-black">No photo</span>}
                   </button>
                 </div>
               </div>
@@ -987,7 +986,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
                   {extraPhotos.map((photo, index) => (
                     <button key={`${photo}-${index}`} type="button" disabled={!isLoggedIn}
                       onClick={() => setLightboxPhoto(photo)}
-                      className="group relative h-14 w-14 overflow-hidden rounded-md border border-gray-200 bg-gray-50 transition hover:border-primary/40 disabled:cursor-default">
+                      className="group relative h-16 w-16 overflow-hidden rounded-md border border-gray-200 bg-gray-50 transition hover:border-primary/40 disabled:cursor-default">
                       <img src={photo} alt={`extra ${index + 1}`} className="h-full w-full object-contain" />
                       <span className="absolute inset-0 bg-black/20 opacity-0 transition-opacity group-hover:opacity-100" />
                     </button>
@@ -998,7 +997,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
           </div>
 
           {/* ── Personal details + Other info / Availability ── */}
-          <div className={`grid grid-cols-1 gap-4 lg:grid-cols-[1fr_260px] ${!isLoggedIn ? "select-none blur-sm" : ""}`}>
+          <div className={`grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1fr)_270px] ${!isLoggedIn ? "select-none blur-sm" : ""}`}>
 
             {/* Personal details */}
             <div className="rounded-lg border overflow-hidden">
@@ -1012,23 +1011,23 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
                 And the language row inner flex uses flex-wrap + min-w-0 on the label so it never
                 pushes the stars off-screen.
               */}
-              <div className="grid grid-cols-[100px_1fr] sm:grid-cols-[130px_1fr] p-3 sm:p-4 text-sm">
+              <div className="grid grid-cols-[100px_1fr] sm:grid-cols-[130px_1fr] p-2 sm:p-3 text-sm">
                 {detailRows.map(([label, value]) => <KVRow key={label} label={label} value={value} />)}
 
                 {/* ── LANGUAGES — always star ratings ── */}
-                <p className="py-1 pr-2 text-[12px] font-semibold text-black border-b border-dashed border-gray-200 leading-snug">Languages</p>
-                <div className="py-1 text-[13px] border-b border-dashed border-gray-200 space-y-2 min-w-0">
+                <p className="py-1 pr-2 text-base font-semibold text-black border-b border-dashed border-gray-200 leading-snug">Languages</p>
+                <div className="py-0.5 text-base border-b border-dashed border-gray-200 space-y-1 min-w-0">
                   {fixedLanguages.map(([lang, level]) => (
                     <div key={lang} className="flex items-center gap-2 min-w-0">
                       {/* Label shrinks; stars stay right but don't overflow */}
-                      <span className="font-medium text-black text-[12px] leading-tight flex-1 min-w-0 break-words">{lang}</span>
+                      <span className="font-medium text-black text-base leading-tight flex-1 min-w-0 break-words">{lang}</span>
                       <LanguageRating level={level} />
                     </div>
                   ))}
                   {otherLanguages.length > 0 && (
                     <button
                       type="button"
-                      className="text-primary text-[12px] hover:underline"
+                      className="text-base text-primary hover:underline"
                       onClick={() => setShowOtherLanguages((p) => !p)}
                     >
                       {showOtherLanguages ? "Hide others" : `+${otherLanguages.length} more`}
@@ -1036,7 +1035,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
                   )}
                   {showOtherLanguages && otherLanguages.map(([lang, level]) => (
                     <div key={lang} className="flex items-center gap-2 min-w-0">
-                      <span className="text-black text-[12px] leading-tight flex-1 min-w-0 break-words">{lang}</span>
+                      <span className="text-black text-base leading-tight flex-1 min-w-0 break-words">{lang}</span>
                       <LanguageRating level={level} />
                     </div>
                   ))}
@@ -1045,15 +1044,15 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
             </div>
 
             {/* Other info + Availability */}
-            <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-3">
               <div className="rounded-lg border overflow-hidden">
                 <SectionHeader>Other Information</SectionHeader>
-                <div className="p-3 space-y-1.5">
+                <div className="p-2 space-y-1">
                   {availabilityRemarkItems.map((item) => {
                     const yes = item.keys.some((key) => Boolean(otherInformation[key]));
                     return (
                       <div key={item.label} className="flex items-center justify-between gap-2">
-                        <span className="text-[12px] text-black font-medium">{item.label}</span>
+                        <span className="text-base text-black font-medium">{item.label}</span>
                         <YesNoBadge yes={yes} />
                       </div>
                     );
@@ -1063,7 +1062,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
 
               <div className="rounded-lg border overflow-hidden">
                 <SectionHeader>Availability</SectionHeader>
-                <div className="grid grid-cols-[auto_1fr] p-3">
+                <div className="grid grid-cols-[auto_1fr] p-2">
                   {availabilityRows.map(([label, value]) => <KVRow key={label} label={label} value={value} />)}
                 </div>
               </div>
@@ -1076,17 +1075,17 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
             <div className="overflow-x-auto">
               <table className="w-full min-w-[480px]">
                 <thead>
-                  <tr className="border-b bg-gray-50 text-[11px] font-bold uppercase tracking-wide text-black">
+                  <tr className="border-b bg-gray-50 text-sm font-bold uppercase tracking-wide text-black">
                     <th className="px-4 py-2.5 text-left">Area of Work</th>
                     <th className="px-4 py-2.5 text-center w-20">Willing</th>
                     <th className="px-4 py-2.5 text-center w-32">Experience</th>
                     <th className="px-4 py-2.5 text-center w-36">
                       Evaluation<br />
-                      <span className="font-normal normal-case text-[11px]">Stars out of 5</span>
+                      <span className="font-normal normal-case text-sm">Stars out of 5</span>
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y text-xs">
+                <tbody className="divide-y text-sm">
                   {filteredWorkAreas.map(([area, config]) => {
                     const rawAge       = String(workAreaNotes["Care of infants/children"] || "").trim();
                     const formattedAge = rawAge ? rawAge.replace(/\s*-\s*/g, "–") : "";
@@ -1097,13 +1096,13 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
                     const yrs = String(config.yearsOfExperience || "").trim();
                     return (
                       <tr key={area} className="hover:bg-gray-50">
-                        <td className="px-4 py-2 text-[13px] text-black">{areaLabel}</td>
+                        <td className="px-4 py-2 text-base text-black">{areaLabel}</td>
                         <td className="px-4 py-2 text-center"><YesNoBadge yes={Boolean(config.willing)} /></td>
                         <td className="px-4 py-2 text-center">
                           <div className="flex flex-col items-center gap-1">
                             <YesNoBadge yes={Boolean(config.experience)} />
                             {config.experience && yrs && (
-                              <span className="text-[11px] text-black">{yrs} {Number(yrs) === 1 ? "year" : "years"}</span>
+                              <span className="text-base text-black">{yrs} {Number(yrs) === 1 ? "year" : "years"}</span>
                             )}
                           </div>
                         </td>
@@ -1122,13 +1121,13 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
               {workAreaNotes["Cooking"] && (
                 <div className="rounded-lg border overflow-hidden">
                   <SectionHeader>Cooking Notes</SectionHeader>
-                  <p className="p-3 text-[13px] whitespace-pre-wrap text-black">{workAreaNotes["Cooking"]}</p>
+                  <p className="p-3 text-base whitespace-pre-wrap text-black">{workAreaNotes["Cooking"]}</p>
                 </div>
               )}
               {workAreaNotes["Other Skill"] && (
                 <div className="rounded-lg border overflow-hidden">
                   <SectionHeader>Other Skill Notes</SectionHeader>
-                  <p className="p-3 text-[13px] whitespace-pre-wrap text-black">{workAreaNotes["Other Skill"]}</p>
+                  <p className="p-3 text-base whitespace-pre-wrap text-black">{workAreaNotes["Other Skill"]}</p>
                 </div>
               )}
             </div>
@@ -1143,7 +1142,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
               <div className="hidden md:block overflow-x-auto">
                 <table className="w-full">
                   <thead>
-                    <tr className="border-b bg-gray-50 text-[11px] font-bold uppercase tracking-wide text-black">
+                  <tr className="border-b bg-gray-50 text-sm font-bold uppercase tracking-wide text-black">
                       {["From", "To", "Country", "Employer", "Duties", "Remarks"].map((h) => (
                         <th key={h} className="px-4 py-2.5 text-left">{h}</th>
                       ))}
@@ -1154,12 +1153,12 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
                       const row = item as Record<string, string>;
                       return (
                         <tr key={`${maid.referenceCode}-${index}`} className="hover:bg-gray-50">
-                          <td className="px-4 py-2 text-[13px] text-black whitespace-nowrap">{formatDate(row.from) === "N/A" ? "—" : formatDate(row.from)}</td>
-                          <td className="px-4 py-2 text-[13px] text-black whitespace-nowrap">{formatDate(row.to)   === "N/A" ? "—" : formatDate(row.to)}</td>
-                          <td className="px-4 py-2 text-[13px] text-black">{row.country  || "—"}</td>
-                          <td className="px-4 py-2 text-[13px] text-black">{row.employer || "—"}</td>
-                          <td className="px-4 py-2 text-[13px] text-black">{row.duties   || "—"}</td>
-                          <td className="px-4 py-2 text-[13px] text-black">{row.remarks  || "—"}</td>
+                        <td className="px-4 py-2 text-[14px] text-black whitespace-nowrap">{formatDate(row.from) === "N/A" ? "—" : formatDate(row.from)}</td>
+                        <td className="px-4 py-2 text-[14px] text-black whitespace-nowrap">{formatDate(row.to)   === "N/A" ? "—" : formatDate(row.to)}</td>
+                        <td className="px-4 py-2 text-[14px] text-black">{row.country  || "—"}</td>
+                        <td className="px-4 py-2 text-[14px] text-black">{row.employer || "—"}</td>
+                        <td className="px-4 py-2 text-[14px] text-black">{row.duties   || "—"}</td>
+                        <td className="px-4 py-2 text-[14px] text-black">{row.remarks  || "—"}</td>
                         </tr>
                       );
                     })}
@@ -1180,33 +1179,33 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
                   return (
                     <div key={`${maid.referenceCode}-mob-${index}`} className="px-4 py-3 space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center justify-center h-5 w-5 rounded-full bg-gray-100 text-[11px] font-bold text-black flex-shrink-0">
+                        <span className="inline-flex items-center justify-center h-5 w-5 rounded-full bg-gray-100 text-[13px] font-bold text-black flex-shrink-0">
                           {index + 1}
                         </span>
-                        <span className="text-[12px] font-semibold text-black flex-1 text-right">
+                        <span className="text-[14px] font-semibold text-black flex-1 text-right">
                           {from} — {to}
                         </span>
                       </div>
                       <div className="grid grid-cols-2 gap-x-3 gap-y-1">
                         <div>
-                          <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400">Country</p>
-                          <p className="text-[13px] text-black leading-snug">{country}</p>
+                          <p className="text-[12px] font-bold uppercase tracking-wide text-gray-400">Country</p>
+                          <p className="text-[14px] text-black leading-snug">{country}</p>
                         </div>
                         <div>
-                          <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400">Employer</p>
-                          <p className="text-[13px] text-black leading-snug">{employer}</p>
+                          <p className="text-[12px] font-bold uppercase tracking-wide text-gray-400">Employer</p>
+                          <p className="text-[14px] text-black leading-snug">{employer}</p>
                         </div>
                       </div>
                       {duties !== "—" && (
                         <div>
-                          <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400">Duties</p>
-                          <p className="text-[13px] text-black leading-snug">{duties}</p>
+                          <p className="text-[12px] font-bold uppercase tracking-wide text-gray-400">Duties</p>
+                          <p className="text-[14px] text-black leading-snug">{duties}</p>
                         </div>
                       )}
                       {remarks !== "—" && (
                         <div>
-                          <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400">Remarks</p>
-                          <p className="text-[13px] text-black leading-snug">{remarks}</p>
+                          <p className="text-[12px] font-bold uppercase tracking-wide text-gray-400">Remarks</p>
+                          <p className="text-[14px] text-black leading-snug">{remarks}</p>
                         </div>
                       )}
                     </div>
@@ -1222,16 +1221,16 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
             {/* Medical */}
             <div className="rounded-lg border overflow-hidden">
               <SectionHeader>Medical / Dietary</SectionHeader>
-              <div className="grid grid-cols-[100px_1fr] sm:grid-cols-[130px_1fr] p-3 sm:p-4 text-sm">
+              <div className="grid grid-cols-[100px_1fr] sm:grid-cols-[130px_1fr] p-2 sm:p-3 text-sm">
                 {medicalRows.map(([label, value]) => <KVRow key={label} label={label} value={value} />)}
               </div>
               {Object.keys(pastIllnesses).length > 0 && (
                 <div className="border-t p-3">
-                  <p className="text-[11px] font-bold uppercase tracking-widest text-black mb-2">Past Illnesses</p>
+                  <p className="text-sm font-bold uppercase tracking-widest text-black mb-2">Past Illnesses</p>
                   <div className="grid gap-2 sm:grid-cols-2">
                     {Object.entries(pastIllnesses).map(([illness, value]) => (
                       <div key={illness} className="flex items-center justify-between gap-3">
-                        <span className="text-[13px] text-black">{illness}</span>
+                        <span className="text-base text-black">{illness}</span>
                         {value
                           ? <Check className="h-3.5 w-3.5 text-primary" />
                           : <YesNoBadge yes={false} />
@@ -1251,7 +1250,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
                   {privateRows.map(([label, value]) => <KVRow key={label} label={label} value={value} />)}
                 </div>
               ) : (
-                <div className="p-4 text-sm text-black">
+                <div className="p-4 text-base text-black">
                   Private fields are hidden until employer login and email verification.
                 </div>
               )}
@@ -1262,14 +1261,14 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div className="rounded-lg border overflow-hidden">
               <SectionHeader>Public Introduction</SectionHeader>
-              <p className="p-4 text-[13px] whitespace-pre-wrap text-black leading-relaxed">
+              <p className="p-4 text-base whitespace-pre-wrap text-black leading-relaxed">
                 {publicIntro || "No public introduction added yet."}
               </p>
             </div>
             {canViewPrivateIntro && (
               <div className="rounded-lg border border-amber-200 bg-amber-50/30 overflow-hidden">
                 <SectionHeader>Private Introduction</SectionHeader>
-                <p className="p-4 text-[13px] whitespace-pre-wrap text-black leading-relaxed">
+                <p className="p-4 text-base whitespace-pre-wrap text-black leading-relaxed">
                   {String(introduction?.intro || "—")}
                 </p>
               </div>
@@ -1277,7 +1276,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
           </div>
 
           {/* Footer */}
-          <div className="flex items-center justify-between border-t pt-3 text-[12px] font-medium text-black">
+          <div className="flex items-center justify-between border-t pt-3 text-[14px] font-medium text-black">
             <span>Last updated: {formatDate(maid.updatedAt)}</span>
             <span className={!isLoggedIn ? "blur-sm select-none" : ""}>Ref: {maid.referenceCode}</span>
           </div>

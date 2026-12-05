@@ -152,7 +152,7 @@ type ContractPdfImportItem = {
   id: string;
   name: string;
   source: "pdf" | "pasted";
-  status: "reading" | "checking" | "ready" | "saving" | "created" | "error";
+  status: "reading" | "ready" | "saving" | "created" | "error";
   draft?: LocalContractDraft;
   error?: string;
   selected: boolean;
@@ -183,22 +183,6 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
       setSaveProgress(null);
     }
   }, [open]);
-
-  const contractReferenceAlreadyExists = async (reference: string) => {
-    const query = new URLSearchParams({ page: "1", pageSize: "50", search: reference });
-    const response = await fetch(`/api/employers/list?${query.toString()}`, {
-      headers: { ...getAgencyAdminAuthHeaders() },
-    });
-    const result = await readSafeJson<{
-      employers?: Array<{ agency?: { caseReferenceNumber?: string } }>;
-    }>(response);
-    if (!response.ok || !Array.isArray(result.employers)) {
-      throw new Error("We couldn't verify this contract reference. Please try again.");
-    }
-    return result.employers.some(
-      (employer) => String(employer.agency?.caseReferenceNumber ?? "").trim().toLowerCase() === reference.toLowerCase(),
-    );
-  };
 
   const addFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
@@ -231,8 +215,10 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
           let draft: LocalContractDraft | null;
           try {
             draft = await extractLabeledContractPdf(file);
-          } catch {
-            throw new Error("We couldn't open this PDF. Choose another file or paste the contract details instead.");
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "";
+            const actionablePdfError = /^(?:PDF is too large|PDF has too many pages|PDF text is too long|Reading this PDF took too long)/i.test(message);
+            throw new Error(actionablePdfError ? message : "We couldn't open this PDF. Choose another file or paste the contract details instead.");
           }
           if (!draft) throw new Error("We couldn't read this contract. Try a clearer PDF or paste the contract details instead.");
           const reference = String(draft.agency.caseReferenceNumber ?? "").trim();
@@ -241,17 +227,6 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
           if (!employerName) throw new Error("Please check that this contract includes the employer's name.");
           if (seenRefs.has(reference.toLowerCase())) throw new Error("This contract reference is already in your contracts list or this import.");
           seenRefs.add(reference.toLowerCase());
-          Object.assign(item, { status: "checking" });
-          setItems([...currentItems]);
-          let referenceExists: boolean;
-          try {
-            referenceExists = await contractReferenceAlreadyExists(reference);
-          } catch {
-            throw new Error("We couldn't check this contract right now. Please try again.");
-          }
-          if (referenceExists) {
-            throw new Error("This contract reference is already in your contracts list.");
-          }
           Object.assign(item, { status: "ready", draft });
         } catch (error) {
           Object.assign(item, { status: "error", error: error instanceof Error ? error.message : "Could not read this PDF." });
@@ -300,18 +275,7 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
         else if (!reference) error = "Add a Case Reference Number to this contract before adding it.";
         else if (!employerName) error = "Add the employer's name to this contract before adding it.";
         else if (seenRefs.has(reference.toLowerCase())) error = "This contract reference is already in your contracts list or this import.";
-        if (!error && reference) {
-          seenRefs.add(reference.toLowerCase());
-          try {
-            if (await contractReferenceAlreadyExists(reference)) {
-              error = "This contract reference is already in your contracts list.";
-            }
-          } catch {
-            error = "We couldn't verify this contract reference. Please try again.";
-          }
-        } else if (reference) {
-          seenRefs.add(reference.toLowerCase());
-        }
+        if (reference) seenRefs.add(reference.toLowerCase());
         added.push({
           id: `${name}-${Date.now()}-${Math.random()}`,
           name,
@@ -414,7 +378,7 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
 
   if (!open) return null;
   const readyCount = items.filter((item) => item.status === "ready" && item.selected).length;
-  const statusIcon = (status: ContractPdfImportItem["status"]) => status === "reading" || status === "checking" || status === "saving"
+  const statusIcon = (status: ContractPdfImportItem["status"]) => status === "reading" || status === "saving"
     ? <Loader2 className="h-4 w-4 animate-spin text-sky-600" />
     : status === "created" ? <CheckSquare className="h-4 w-4 text-emerald-600" />
       : status === "error" ? <AlertTriangle className="h-4 w-4 text-red-500" />
@@ -463,7 +427,6 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-semibold text-gray-800">{item.name}</p>
                   {item.status === "reading" && <p className="mt-1 text-xs text-sky-700">Reading contract details…</p>}
-                  {item.status === "checking" && <p className="mt-1 text-xs text-sky-700">Checking the contract reference…</p>}
                   {item.status === "ready" && <p className="mt-1 text-xs text-gray-600">Case Ref: <b>{reference}</b> · Employer: {employer || "—"} · Maid: {maid || "—"}</p>}
                   {item.status === "saving" && <p className="mt-1 text-xs text-sky-700">Adding contract to the list…</p>}
                   {item.status === "created" && <p className="mt-1 text-xs font-semibold text-emerald-700">Added to the contracts list</p>}

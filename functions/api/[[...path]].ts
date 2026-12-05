@@ -86,6 +86,7 @@ interface MaidRecord {
   hasPhoto: boolean;
   createdAt: string;
   updatedAt: string;
+  sortOrder?: number;
 }
 
 interface CompanyProfileRecord {
@@ -2088,12 +2089,14 @@ const fetchSupabaseTableRows = async <T>(
   {
     select = "*",
     filters,
+    filterExpressions,
     orderBy,
     limit,
     signal,
   }: {
     select?: string;
     filters?: Record<string, string | number | boolean>;
+    filterExpressions?: Record<string, string>;
     orderBy?: string;
     limit?: number;
     signal?: AbortSignal;
@@ -2106,6 +2109,9 @@ const fetchSupabaseTableRows = async <T>(
     for (const [key, value] of Object.entries(filters)) {
       params.set(key, `eq.${String(value)}`);
     }
+  }
+  if (filterExpressions) {
+    for (const [key, value] of Object.entries(filterExpressions)) params.set(key, value);
   }
   if (orderBy) {
     params.set("order", orderBy);
@@ -2126,6 +2132,43 @@ const fetchSupabaseTableRows = async <T>(
   }
 
   return (await response.json()) as T[];
+};
+
+type MaidCardOrderRow = {
+  app_id: string;
+  agency_id: number;
+  reference_code: string;
+  sort_order: number;
+};
+
+const maidCardOrderKey = (agencyId: number, referenceCode: string) =>
+  `${agencyId}:${normalizeReferenceCode(referenceCode)}`;
+
+const getMaidCardOrderMap = async (config: SupabaseAppDataConfig) => {
+  try {
+    const rows = await fetchSupabaseTableRows<MaidCardOrderRow>(
+      config,
+      "helped_maid_card_orders",
+      { select: "agency_id,reference_code,sort_order", filters: { app_id: config.rowId }, limit: 10_000 },
+    );
+    const orders = new Map(rows.map((row) => [maidCardOrderKey(row.agency_id, row.reference_code), Number(row.sort_order)]));
+    return orders;
+  } catch {
+    // Keep the list usable while an existing deployment applies the order migration.
+    return new Map<string, number>();
+  }
+};
+
+const orderMaidsBySavedPlacement = async (config: SupabaseAppDataConfig, maids: MaidRecord[]) => {
+  const orders = await getMaidCardOrderMap(config);
+  return [...maids].sort((left, right) => {
+    const leftOrder = orders.get(maidCardOrderKey(left.agencyId || 1, left.referenceCode));
+    const rightOrder = orders.get(maidCardOrderKey(right.agencyId || 1, right.referenceCode));
+    if (leftOrder !== undefined && rightOrder !== undefined) return leftOrder - rightOrder;
+    if (leftOrder !== undefined) return -1;
+    if (rightOrder !== undefined) return 1;
+    return new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime();
+  });
 };
 
 const upsertSupabaseTableRows = async (
@@ -2149,6 +2192,17 @@ const upsertSupabaseTableRows = async (
     const details = await readSupabaseError(response);
     throw new Error(`Supabase table write failed for ${tableName} (${response.status}): ${details}`);
   }
+};
+
+const saveNewMaidCardOrderAtTop = async (config: SupabaseAppDataConfig, maid: MaidRecord) => {
+  const agencyId = Number(maid.agencyId) || 1;
+  await upsertSupabaseTableRows(config, "helped_maid_card_orders", [{
+    app_id: config.rowId,
+    agency_id: agencyId,
+    reference_code: maid.referenceCode,
+    // New uploads should lead the list, including above prior top selections.
+    sort_order: -(Date.now() * 256) - 1024,
+  }], "app_id,agency_id,reference_code");
 };
 
 const deleteSupabaseTableRows = async (
@@ -2520,6 +2574,7 @@ const listMaidsFromSupabaseAppView = async (
 const getMaidFromSupabaseNormalized = async (
   config: SupabaseAppDataConfig,
   referenceCode: string,
+  identity?: { id?: number; agencyId?: number; isPublic?: boolean },
 ) => {
   const rows = await fetchSupabaseTableRows<SupabaseMaidRow>(
     config,
@@ -2529,6 +2584,9 @@ const getMaidFromSupabaseNormalized = async (
       filters: {
         app_id: config.rowId,
         reference_code: normalizeReferenceCode(referenceCode),
+        ...(identity?.id != null ? { record_id: identity.id } : {}),
+        ...(identity?.agencyId != null ? { agency_id: identity.agencyId } : {}),
+        ...(identity?.isPublic != null ? { is_public: identity.isPublic } : {}),
       },
       limit: 1,
     },
@@ -2539,6 +2597,7 @@ const getMaidFromSupabaseNormalized = async (
 const getMaidFromSupabaseAppView = async (
   config: SupabaseAppDataConfig,
   referenceCode: string,
+  identity?: { id?: number; agencyId?: number; isPublic?: boolean },
 ) => {
   const rows = await fetchSupabaseTableRows<SupabaseAppMaidViewRow>(
     config,
@@ -2547,11 +2606,16 @@ const getMaidFromSupabaseAppView = async (
       select: "raw_record",
       filters: {
         reference_code: normalizeReferenceCode(referenceCode),
+        ...(identity?.agencyId != null ? { agency_id: identity.agencyId } : {}),
+        ...(identity?.isPublic != null ? { is_public: identity.isPublic } : {}),
       },
-      limit: 1,
+      limit: identity?.id != null ? 100 : 1,
     },
   );
-  return rows[0]?.raw_record ? normalizeMaid(rows[0].raw_record) : null;
+  const row = identity?.id != null
+    ? rows.find((candidate) => Number(candidate.raw_record?.id) === identity.id)
+    : rows[0];
+  return row?.raw_record ? normalizeMaid(row.raw_record) : null;
 };
 
 const getPublicMaidWithPhotoFromSupabaseAppView = async (
@@ -2689,19 +2753,20 @@ const updateMaidVisibilityInSupabaseAppData = async (
 
 const deleteMaidFromSupabaseAppData = async (
   config: SupabaseAppDataConfig,
-  referenceCode: string,
+  maid: MaidRecord,
 ): Promise<boolean | null> => {
-  const result = await tryCallSupabaseRpc<{ deleted?: boolean }>(
+  const result = await tryCallSupabaseRpc<{ deleted?: number }>(
     config,
-    "delete_app_maid_fast",
+    "delete_app_maids_by_id",
     {
       p_app_id: config.rowId,
-      p_reference_code: normalizeReferenceCode(referenceCode),
+      p_agency_id: Number(maid.agencyId) || 1,
+      p_targets: [{ id: maid.id, referenceCode: normalizeReferenceCode(maid.referenceCode).toUpperCase(), isPublic: Boolean(maid.isPublic) }],
     },
   );
   if (result === null) return null;
   bustAppDataCache();
-  return result.deleted === true;
+  return Number(result.deleted) === 1;
 };
 
 const createMaidInSupabaseAppData = async (
@@ -8924,7 +8989,7 @@ app.get(
               noPhotos,
               publicProjection: noPhotos || (!isAdminRequest && !isAuthenticatedRequest),
             })
-        const listedMaids = dedupeMaidProfiles(result.maids);
+        const listedMaids = dedupeMaidProfiles(await orderMaidsBySavedPlacement(supabase, result.maids));
         const pageMaids = limit != null
           ? listedMaids.slice(effectiveOffset, effectiveOffset + limit)
           : listedMaids;
@@ -8972,8 +9037,8 @@ app.get(
 
     maids.sort(
       (left, right) =>
-        new Date(right.updatedAt).getTime() -
-        new Date(left.updatedAt).getTime(),
+        (left.sortOrder ?? 0) - (right.sortOrder ?? 0) ||
+        new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime(),
     )
 
     const total = maids.length
@@ -9305,19 +9370,30 @@ app.get(
   safeApi(async (c) => {
     const resolved = await resolveMaidReadActor(c.env, c.req.raw);
     const { actor, authData } = resolved;
+    const requestedId = Number(c.req.query("id"));
+    const identity = actor?.type === "admin" && Number.isSafeInteger(requestedId) && requestedId > 0
+      ? {
+          id: requestedId,
+          agencyId: Number((actor as AgencyAdminRecord).agencyId) || 1,
+          ...(c.req.query("isPublic") === "true" ? { isPublic: true } : c.req.query("isPublic") === "false" ? { isPublic: false } : {}),
+        }
+      : undefined;
+    const hasRequestedIdentity = actor?.type === "admin" && c.req.query("id") != null;
+    if (hasRequestedIdentity && !identity) return c.json({ error: "Invalid maid record ID" }, 400);
 
     const config = getSupabaseAppDataConfig(c.env);
     if (config) {
       try {
         const maid = isNormalizedSupabaseEnabled(c.env)
-          ? await getMaidFromSupabaseNormalized(config, c.req.param("referenceCode"))
+          ? await getMaidFromSupabaseNormalized(config, c.req.param("referenceCode"), identity)
           : actor?.type === "admin"
-            ? await getMaidFromSupabaseAppView(config, c.req.param("referenceCode"))
+            ? await getMaidFromSupabaseAppView(config, c.req.param("referenceCode"), identity)
             : await getPublicMaidWithPhotoFromSupabaseAppView(
                 config,
                 c.req.param("referenceCode"),
               );
         if (!maid) {
+          if (hasRequestedIdentity) return c.json({ error: "Maid record not found" }, 404);
           return c.json({ error: "Maid not found" }, 404);
         }
         if (!maid.isPublic && actor?.type !== "admin") {
@@ -9335,10 +9411,15 @@ app.get(
     const maid = data.maids.find(
       (item) =>
         item.referenceCode ===
-        normalizeReferenceCode(c.req.param("referenceCode")),
+          normalizeReferenceCode(c.req.param("referenceCode"))
+        && (!identity || (
+          item.id === identity.id
+          && (Number(item.agencyId) || 1) === identity.agencyId
+          && (identity.isPublic == null || Boolean(item.isPublic) === identity.isPublic)
+        )),
     );
     if (!maid) {
-      return c.json({ error: "Maid not found" }, 404);
+      return c.json({ error: hasRequestedIdentity ? "Maid record not found" : "Maid not found" }, 404);
     }
     if (!maid.isPublic && actor?.type !== "admin") {
       return c.json({ error: "Maid not found" }, 404);
@@ -9373,7 +9454,10 @@ app.post(
         const maid = isNormalizedSupabaseEnabled(c.env)
           ? await upsertMaidInSupabaseNormalized(config, recordPayload, { create: true })
           : await createMaidInSupabaseAppData(config, recordPayload);
-        if (maid) return c.json({ maid }, 201);
+        if (maid) {
+          await saveNewMaidCardOrderAtTop(config, maid);
+          return c.json({ maid }, 201);
+        }
       } catch (error) {
         if (isMaidReferenceCodeConflict(error)) {
           return c.json({ error: "Reference code already exists" }, 409);
@@ -9506,6 +9590,94 @@ app.put(
 );
 
 app.patch(
+  "/api/maids/reorder",
+  requireAgencyAdminAuth,
+  safeApi(async (c) => {
+    const body = await parseBody<{ referenceCodes?: unknown }>(c.req.raw);
+    if (!Array.isArray(body?.referenceCodes) || body.referenceCodes.length < 2 || body.referenceCodes.length > 2000 || body.referenceCodes.some((reference) => typeof reference !== "string")) {
+      return c.json({ error: "referenceCodes must contain 2 to 2000 maid references" }, 400);
+    }
+    const referenceCodes = body.referenceCodes.map((reference) => normalizeReferenceCode(reference as string));
+    if (referenceCodes.some((reference) => !reference) || new Set(referenceCodes).size !== referenceCodes.length) {
+      return c.json({ error: "Maid references must be unique and non-empty" }, 400);
+    }
+
+    const admin = c.get("agencyAdmin") as AgencyAdminRecord | undefined;
+    const agencyId = Number(admin?.agencyId) || 1;
+    const config = getSupabaseAppDataConfig(c.env);
+    if (config) {
+      const normalizedStorage = isNormalizedSupabaseEnabled(c.env);
+      const rows = await fetchSupabaseTableRows<{
+        record_id?: number;
+        view_row_id?: number;
+        agency_id: number;
+        reference_code: string;
+        updated_at?: string;
+      }>(config, normalizedStorage ? "helped_maids" : "app_maids", {
+        select: normalizedStorage ? "record_id,agency_id,reference_code,updated_at" : "view_row_id,agency_id,reference_code,updated_at",
+        // Legacy records may have a NULL agency_id; the maid list normalizes
+        // those to agency 1. Read the same set here and apply that fallback
+        // locally so visible cards remain draggable.
+        filters: normalizedStorage ? { app_id: config.rowId } : undefined,
+        orderBy: normalizedStorage ? "updated_at.desc.nullslast,record_id.desc" : "updated_at.desc.nullslast,view_row_id.desc",
+        limit: 10_000,
+      });
+      const savedOrders = await getMaidCardOrderMap(config);
+      const sortedRows = rows.filter((maid) => (Number(maid.agency_id) || 1) === agencyId).sort((left, right) => {
+        const leftOrder = savedOrders.get(maidCardOrderKey(Number(left.agency_id) || 1, left.reference_code));
+        const rightOrder = savedOrders.get(maidCardOrderKey(Number(right.agency_id) || 1, right.reference_code));
+        if (leftOrder !== undefined && rightOrder !== undefined) return leftOrder - rightOrder;
+        if (leftOrder !== undefined) return -1;
+        if (rightOrder !== undefined) return 1;
+        return new Date(right.updated_at ?? "").getTime() - new Date(left.updated_at ?? "").getTime();
+      });
+      // The list API deduplicates reference codes before paging. Match that
+      // behavior here because app_maids can expose more than one row for a
+      // profile after legacy imports.
+      const current = [...new Map(sortedRows.map((maid) => [normalizeReferenceCode(maid.reference_code), maid])).values()];
+      const references = new Set(referenceCodes);
+      const positions = current.flatMap((maid, index) => references.has(normalizeReferenceCode(maid.reference_code)) ? [index] : []);
+      if (positions.length !== referenceCodes.length) return c.json({ error: "The selected maid list changed. Refresh and try again." }, 409);
+      const canonicalByReference = new Map(current.map((maid) => [normalizeReferenceCode(maid.reference_code), maid.reference_code]));
+      const orderedReferences = referenceCodes.map((reference) => canonicalByReference.get(reference)!);
+      const reordered = [...current];
+      positions.forEach((position, index) => { reordered[position] = current.find((maid) => maid.reference_code === orderedReferences[index])!; });
+      const orderRows = reordered.map((maid, index) => ({
+        app_id: config.rowId,
+        agency_id: Number(maid.agency_id) || agencyId,
+        reference_code: maid.reference_code,
+        sort_order: (index + 1) * 1024,
+      }));
+      await upsertSupabaseTableRows(config, "helped_maid_card_orders", orderRows, "app_id,agency_id,reference_code");
+      bustAppDataCache();
+      return c.json({ success: true });
+    }
+
+    const data = await loadData(c.env);
+    const agencyMaids = data.maids
+      .filter((maid) => (Number(maid.agencyId) || 1) === agencyId)
+      .sort((left, right) => (left.sortOrder ?? 0) - (right.sortOrder ?? 0) || new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime());
+    const requested = new Set(referenceCodes);
+    const positions = agencyMaids.flatMap((maid, index) => requested.has(normalizeReferenceCode(maid.referenceCode)) ? [index] : []);
+    if (positions.length !== referenceCodes.length) return c.json({ error: "The selected maid list changed. Refresh and try again." }, 409);
+    const maidByReference = new Map(agencyMaids.map((maid) => [normalizeReferenceCode(maid.referenceCode), maid]));
+    const reordered = [...agencyMaids];
+    positions.forEach((position, index) => { reordered[position] = maidByReference.get(referenceCodes[index])!; });
+    reordered.forEach((maid, index) => { maid.sortOrder = (index + 1) * 1024; });
+    const orderRows = reordered.map((maid, index) => ({
+      app_id: config?.rowId ?? "",
+      agency_id: agencyId,
+      reference_code: maid.referenceCode,
+      sort_order: (index + 1) * 1024,
+    }));
+    if (config) await upsertSupabaseTableRows(config, "helped_maid_card_orders", orderRows, "app_id,agency_id,reference_code");
+    data.maids = data.maids.map((maid) => reordered.find((ordered) => ordered.referenceCode === maid.referenceCode) ?? maid);
+    await saveData(c.env, data);
+    return c.json({ success: true });
+  }),
+);
+
+app.patch(
   "/api/maids/bring-to-top",
   requireAgencyAdminAuth,
   safeApi(async (c) => {
@@ -9524,37 +9696,68 @@ app.patch(
       return c.json({ error: "Select between 1 and 200 maids" }, 400);
     }
 
-    const data = await loadData(c.env);
-    const selectedReferences = new Set(referenceCodes);
-    const selected = data.maids.filter((maid) => selectedReferences.has(normalizeReferenceCode(maid.referenceCode)));
-    if (selected.length !== referenceCodes.length) {
-      return c.json({ error: "One or more selected maids could not be found" }, 404);
+    const admin = c.get("agencyAdmin") as AgencyAdminRecord | undefined;
+    const agencyId = Number(admin?.agencyId) || 1;
+    const config = getSupabaseAppDataConfig(c.env);
+    if (config) {
+      const normalizedStorage = isNormalizedSupabaseEnabled(c.env);
+      const references = referenceCodes.map((reference) => `"${reference.replace(/"/g, "\\\"")}"`).join(",");
+      const selectedRows = await fetchSupabaseTableRows<{
+        record_id?: number;
+        view_row_id?: number;
+        agency_id: number;
+        reference_code: string;
+      }>(config, normalizedStorage ? "helped_maids" : "app_maids", {
+        select: normalizedStorage ? "record_id,agency_id,reference_code" : "view_row_id,agency_id,reference_code",
+        // The manage-maids list normalizes NULL agency IDs to agency 1. Match
+        // that behavior here; filtering by agency_id in PostgREST excludes
+        // those legacy records and breaks selections made on later pages.
+        filters: normalizedStorage ? { app_id: config.rowId } : undefined,
+        filterExpressions: { reference_code: `in.(${references})` },
+        limit: 10_000,
+      });
+      const selectedByReference = new Map(
+        selectedRows
+          .filter((maid) => (Number(maid.agency_id) || 1) === agencyId)
+          .map((maid) => [normalizeReferenceCode(maid.reference_code), maid]),
+      );
+      const selectedInOrder = referenceCodes.map((reference) => selectedByReference.get(reference));
+      if (selectedInOrder.some((maid) => !maid)) return c.json({ error: "One or more selected maids could not be found in this agency" }, 404);
+      // A small set of negative ranks moves these cards ahead of all normal
+      // positive ranks. Saving every agency maid here made this action slow.
+      const rankBase = -Date.now() * 256;
+      const orderRows = selectedInOrder.map((maid, index) => ({
+        app_id: config.rowId,
+        agency_id: Number(maid!.agency_id) || agencyId,
+        reference_code: maid!.reference_code,
+        sort_order: rankBase + index,
+      }));
+      await upsertSupabaseTableRows(config, "helped_maid_card_orders", orderRows, "app_id,agency_id,reference_code");
+      return c.json({ maids: selectedInOrder.map((maid) => ({ referenceCode: maid!.reference_code })) });
     }
 
-    // Keep the user's selection order: the first selected profile receives
-    // the newest timestamp and therefore appears first in the public list.
-    const selectedByReference = new Map(
-      selected.map((maid) => [normalizeReferenceCode(maid.referenceCode), maid]),
-    );
-    const selectedInOrder = referenceCodes.map((referenceCode) => selectedByReference.get(referenceCode)!);
-    const newestExistingTimestamp = data.maids
-      .map((maid) => Date.parse(maid.updatedAt))
-      .filter(Number.isFinite)
-      .reduce((latest, timestamp) => Math.max(latest, timestamp), Date.now());
-    const updatedByReference = new Map<string, MaidRecord>();
-    selectedInOrder.forEach((maid, index) => {
-      const updated = {
-        ...maid,
-        updatedAt: new Date(newestExistingTimestamp + selectedInOrder.length - index).toISOString(),
-      };
-      updatedByReference.set(normalizeReferenceCode(maid.referenceCode), updated);
-    });
-    data.maids = data.maids.map((maid) => updatedByReference.get(normalizeReferenceCode(maid.referenceCode)) ?? maid);
+    const data = await loadData(c.env);
+    const agencyMaids = data.maids
+      .filter((maid) => (Number(maid.agencyId) || 1) === agencyId)
+      .sort((left, right) => (left.sortOrder ?? 0) - (right.sortOrder ?? 0) || new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime());
+    const selectedByReference = new Map(agencyMaids.map((maid) => [normalizeReferenceCode(maid.referenceCode), maid]));
+    const selectedInOrder = referenceCodes.map((reference) => selectedByReference.get(reference));
+    if (selectedInOrder.some((maid) => !maid)) return c.json({ error: "One or more selected maids could not be found" }, 404);
+    const selectedSet = new Set(referenceCodes);
+    const reordered = [...selectedInOrder, ...agencyMaids.filter((maid) => !selectedSet.has(normalizeReferenceCode(maid.referenceCode)))] as MaidRecord[];
+    reordered.forEach((maid, index) => { maid.sortOrder = (index + 1) * 1024; });
+    data.maids = data.maids.map((maid) => reordered.find((ordered) => ordered.referenceCode === maid.referenceCode) ?? maid);
+    if (config) {
+      const orderRows = reordered.map((maid, index) => ({
+        app_id: config.rowId,
+        agency_id: agencyId,
+        reference_code: maid.referenceCode,
+        sort_order: (index + 1) * 1024,
+      }));
+      await upsertSupabaseTableRows(config, "helped_maid_card_orders", orderRows, "app_id,agency_id,reference_code");
+    }
     await saveData(c.env, data);
-
-    return c.json({
-      maids: selectedInOrder.map((maid) => updatedByReference.get(normalizeReferenceCode(maid.referenceCode)) ?? maid),
-    });
+    return c.json({ maids: selectedInOrder.filter((maid): maid is MaidRecord => Boolean(maid)) });
   }),
 );
 
@@ -9612,6 +9815,60 @@ app.patch(
     };
     await saveData(c.env, data);
     return c.json({ maid: data.maids[index] });
+  }),
+);
+
+app.patch(
+  "/api/maids/visibility-batch",
+  requireAgencyAdminAuth,
+  safeApi(async (c) => {
+    const body = await parseBody<{ referenceCodes?: unknown; isPublic?: unknown }>(c.req.raw);
+    if (!Array.isArray(body?.referenceCodes) || body.referenceCodes.length < 1 || body.referenceCodes.length > 200 || body.referenceCodes.some((value) => typeof value !== "string") || typeof body.isPublic !== "boolean") {
+      return c.json({ error: "Provide 1 to 200 maid references and a visibility value" }, 400);
+    }
+    const referenceCodes = body.referenceCodes.map((value) => normalizeReferenceCode(value as string).toUpperCase());
+    if (referenceCodes.some((reference) => !reference) || new Set(referenceCodes).size !== referenceCodes.length) {
+      return c.json({ error: "Maid references must be unique and non-empty" }, 400);
+    }
+
+    const admin = c.get("agencyAdmin") as AgencyAdminRecord | undefined;
+    const agencyId = Number(admin?.agencyId) || 1;
+    const config = getSupabaseAppDataConfig(c.env);
+    if (config && isNormalizedSupabaseEnabled(c.env)) {
+      const result = await tryCallSupabaseRpc<{ updated?: number }>(config, "update_helped_maids_visibility_batch", {
+        p_app_id: config.rowId, p_agency_id: agencyId, p_reference_codes: referenceCodes, p_is_public: body.isPublic,
+      });
+      if (!result) return c.json({ error: "Bulk visibility storage is not ready. Apply the maid bulk actions migration and retry." }, 503);
+      const updated = Number(result.updated) || 0;
+      if (updated !== referenceCodes.length) return c.json({ error: "The selected maid list changed. Refresh and try again." }, 409);
+      bustAppDataCache();
+      return c.json({ updated });
+    }
+
+    if (config) {
+      const result = await tryCallSupabaseRpc<{ updated?: number }>(config, "update_app_maids_visibility_batch", {
+        p_app_id: config.rowId,
+        p_reference_codes: referenceCodes,
+        p_is_public: body.isPublic,
+        p_agency_id: agencyId,
+      });
+      if (result) {
+        bustAppDataCache();
+        const updated = Number(result.updated) || 0;
+        if (updated !== referenceCodes.length) return c.json({ error: "The selected maid list changed. Refresh and try again." }, 409);
+        return c.json({ updated });
+      }
+    }
+
+    bustAppDataCache();
+    const data = await loadData(c.env);
+    const selected = new Set(referenceCodes);
+    const matches = data.maids.filter((maid) => (Number(maid.agencyId) || 1) === agencyId && selected.has(normalizeReferenceCode(maid.referenceCode)));
+    if (matches.length !== referenceCodes.length) return c.json({ error: "The selected maid list changed. Refresh and try again." }, 409);
+    const updatedAt = now();
+    matches.forEach((maid) => { maid.isPublic = body.isPublic as boolean; maid.updatedAt = updatedAt; });
+    await saveData(c.env, data);
+    return c.json({ updated: matches.length });
   }),
 );
 
@@ -10002,32 +10259,196 @@ app.patch(
 );
 
 app.delete(
+  "/api/maids/bulk",
+  requireAgencyAdminAuth,
+  safeApi(async (c) => {
+    const body = await parseBody<{ referenceCodes?: unknown; maids?: unknown }>(c.req.raw);
+    const admin = c.get("agencyAdmin") as AgencyAdminRecord | undefined;
+    const agencyId = Number(admin?.agencyId) || 1;
+    const config = getSupabaseAppDataConfig(c.env);
+    if (Array.isArray(body?.maids)) {
+      if (body.maids.length < 1 || body.maids.length > 200) return c.json({ error: "Provide 1 to 200 maid records" }, 400);
+      const targets = body.maids.map((entry) => {
+        if (!entry || typeof entry !== "object") return null;
+        const target = entry as { id?: unknown; referenceCode?: unknown; isPublic?: unknown };
+        const id = Number(target.id);
+        const referenceCode = typeof target.referenceCode === "string" ? normalizeReferenceCode(target.referenceCode).toUpperCase() : "";
+        if (!Number.isSafeInteger(id) || id <= 0 || !referenceCode || typeof target.isPublic !== "boolean") return null;
+        return { id, referenceCode, isPublic: target.isPublic };
+      });
+      if (targets.some((target) => !target) || new Set(targets.map((target) => target!.id)).size !== targets.length) {
+        return c.json({ error: "Each maid must include a unique record ID, reference, and visibility" }, 400);
+      }
+      const exactTargets = targets as Array<{ id: number; referenceCode: string; isPublic: boolean }>;
+
+      if (config && !isNormalizedSupabaseEnabled(c.env)) {
+        const result = await tryCallSupabaseRpc<{ deleted?: number }>(config, "delete_app_maids_by_id", {
+          p_app_id: config.rowId, p_agency_id: agencyId, p_targets: exactTargets,
+        });
+        if (!result) return c.json({ error: "The safe record-level delete is not installed yet. Apply the latest database migration and retry." }, 503);
+        const deleted = Number(result.deleted) || 0;
+        if (deleted !== exactTargets.length) return c.json({ error: "The selected maid list changed. Refresh and try again." }, 409);
+        bustAppDataCache();
+        return c.json({ deleted });
+      }
+
+      if (config && isNormalizedSupabaseEnabled(c.env)) {
+        const ids = exactTargets.map((target) => String(target.id));
+        const idFilter = ids.map((id) => `\"${id}\"`).join(",");
+        const params = new URLSearchParams({ app_id: `eq.${config.rowId}`, agency_id: `eq.${agencyId}`, record_id: `in.(${idFilter})`, select: "record_id" });
+        const table = encodeURIComponent("helped_maids");
+        const response = await fetch(`${config.baseUrl}/rest/v1/${table}?${params.toString()}`, {
+          method: "DELETE", headers: supabaseHeaders(config, { accept: "application/json", prefer: "return=representation" }),
+        });
+        if (!response.ok) throw new Error(`Could not delete selected maids (${response.status})`);
+        const deleted = await response.json() as Array<{ record_id: number }>;
+        if (deleted.length !== exactTargets.length) return c.json({ error: "The selected maid list changed. Refresh and try again." }, 409);
+        bustAppDataCache();
+        return c.json({ deleted: deleted.length });
+      }
+
+      const data = await loadData(c.env);
+      const ids = new Set(exactTargets.map((target) => target.id));
+      const matches = data.maids.filter((maid) => ids.has(maid.id)
+        && normalizeReferenceCode(maid.referenceCode).toUpperCase() === exactTargets.find((target) => target.id === maid.id)?.referenceCode
+        && maid.isPublic === exactTargets.find((target) => target.id === maid.id)?.isPublic
+        && (Number(maid.agencyId) || 1) === agencyId);
+      if (matches.length !== exactTargets.length) return c.json({ error: "The selected maid list changed. Refresh and try again." }, 409);
+      data.maids = data.maids.filter((maid) => !ids.has(maid.id) || (Number(maid.agencyId) || 1) !== agencyId);
+      await saveData(c.env, data);
+      return c.json({ deleted: matches.length });
+    }
+
+    if (!Array.isArray(body?.referenceCodes) || body.referenceCodes.length < 1 || body.referenceCodes.length > 200 || body.referenceCodes.some((value) => typeof value !== "string")) {
+      return c.json({ error: "Provide 1 to 200 maid references" }, 400);
+    }
+    const referenceCodes = body.referenceCodes.map((value) => normalizeReferenceCode(value as string).toUpperCase());
+    if (referenceCodes.some((reference) => !reference) || new Set(referenceCodes).size !== referenceCodes.length) {
+      return c.json({ error: "Maid references must be unique and non-empty" }, 400);
+    }
+
+    if (config && isNormalizedSupabaseEnabled(c.env)) {
+      const references = referenceCodes.map((reference) => `"${reference.replace(/"/g, "\\\"")}"`).join(",");
+      const params = new URLSearchParams({ app_id: `eq.${config.rowId}`, agency_id: `eq.${agencyId}`, reference_code: `in.(${references})`, select: "reference_code" });
+      const table = encodeURIComponent("helped_maids");
+      const result = await tryCallSupabaseRpc<{ deleted?: number }>(config, "delete_helped_maids_batch", {
+        p_app_id: config.rowId, p_agency_id: agencyId, p_reference_codes: referenceCodes,
+      });
+      if (result) {
+        const deleted = Number(result.deleted) || 0;
+        if (deleted !== referenceCodes.length) return c.json({ error: "The selected maid list changed. Refresh and try again." }, 409);
+        bustAppDataCache();
+        return c.json({ deleted });
+      }
+      const headers = supabaseHeaders(config, { accept: "application/json", prefer: "return=representation,statement_timeout=5000" });
+      const existingResponse = await fetch(`${config.baseUrl}/rest/v1/${table}?${params.toString()}`, { headers });
+      if (!existingResponse.ok) throw new Error(`Could not verify selected maids (${existingResponse.status})`);
+      const existing = await existingResponse.json() as Array<{ reference_code: string }>;
+      if (existing.length !== referenceCodes.length) return c.json({ error: "The selected maid list changed. Refresh and try again." }, 409);
+      const response = await fetch(`${config.baseUrl}/rest/v1/${table}?${params.toString()}`, {
+        method: "DELETE",
+        headers: supabaseHeaders(config, { accept: "application/json", prefer: "return=representation" }),
+      });
+      if (!response.ok) throw new Error(`Could not delete selected maids (${response.status})`);
+      const deleted = await response.json() as Array<{ reference_code: string }>;
+      if (deleted.length !== referenceCodes.length) return c.json({ error: "The selected maid list changed. Refresh and try again." }, 409);
+      bustAppDataCache();
+      return c.json({ deleted: deleted.length });
+    }
+
+    if (config) {
+      const result = await tryCallSupabaseRpc<{ deleted?: number }>(config, "delete_app_maids_batch", {
+        p_app_id: config.rowId,
+        p_reference_codes: referenceCodes,
+        p_agency_id: agencyId,
+      });
+      if (result) {
+        bustAppDataCache();
+        const deleted = Number(result.deleted) || 0;
+        if (deleted !== referenceCodes.length) return c.json({ error: "The selected maid list changed. Refresh and try again." }, 409);
+        return c.json({ deleted });
+      }
+
+      // Production projects may not have the newer batch RPC installed yet.
+      // Use the existing targeted delete RPC per reference instead of loading
+      // and rewriting the full app_data document (which can time out/503).
+      let deleted = 0;
+      for (const referenceCode of referenceCodes) {
+        const legacyResult = await tryCallSupabaseRpc<{ deleted?: boolean }>(config, "delete_app_maid_fast", {
+          p_app_id: config.rowId,
+          p_reference_code: referenceCode,
+        });
+        if (legacyResult === null) break;
+        if (legacyResult.deleted !== true) {
+          if (deleted > 0) bustAppDataCache();
+          return c.json({ error: "The selected maid list changed. Refresh and try again." }, 409);
+        }
+        deleted += 1;
+      }
+      if (deleted === referenceCodes.length) {
+        bustAppDataCache();
+        return c.json({ deleted });
+      }
+    }
+
+    bustAppDataCache();
+    const data = await loadData(c.env);
+    const selected = new Set(referenceCodes);
+    const matches = data.maids.filter((maid) => (Number(maid.agencyId) || 1) === agencyId && selected.has(normalizeReferenceCode(maid.referenceCode)));
+    if (matches.length !== referenceCodes.length) return c.json({ error: "The selected maid list changed. Refresh and try again." }, 409);
+    data.maids = data.maids.filter((maid) => (Number(maid.agencyId) || 1) !== agencyId || !selected.has(normalizeReferenceCode(maid.referenceCode)));
+    await saveData(c.env, data);
+    return c.json({ deleted: matches.length });
+  }),
+);
+
+app.delete(
   "/api/maids/:referenceCode",
   requireAgencyAdminAuth,
   safeApi(async (c) => {
     const referenceCode = normalizeReferenceCode(c.req.param("referenceCode"));
     const config = getSupabaseAppDataConfig(c.env);
-    if (config && !isNormalizedSupabaseEnabled(c.env)) {
-      const deleted = await deleteMaidFromSupabaseAppData(config, referenceCode);
-      if (deleted !== null) {
-        if (!deleted) return c.json({ error: "Maid not found" }, 404);
-        return c.json({ message: "Maid deleted successfully" });
-      }
-      // Older Supabase projects without the targeted delete RPC keep working
-      // through the existing app_data save path below.
-    }
-
+    const admin = c.get("agencyAdmin") as AgencyAdminRecord | undefined;
+    const agencyId = Number(admin?.agencyId) || 1;
+    const normalizedReference = normalizeReferenceCode(referenceCode).toUpperCase();
     const data = await loadData(c.env);
-    const existing = data.maids.find(
-      (maid) => maid.referenceCode === referenceCode,
+    const matches = data.maids.filter((maid) =>
+      normalizeReferenceCode(maid.referenceCode).toUpperCase() === normalizedReference
+      && (Number(maid.agencyId) || 1) === agencyId,
     );
-    if (!existing) {
-      return c.json({ error: "Maid not found" }, 404);
+    if (matches.length === 0) return c.json({ error: "Maid not found" }, 404);
+    if (matches.length !== 1) {
+      return c.json({ error: "Multiple maid records share this reference. Use the record-specific delete action." }, 409);
+    }
+    const target = matches[0];
+
+    if (config && !isNormalizedSupabaseEnabled(c.env)) {
+      const deleted = await deleteMaidFromSupabaseAppData(config, target);
+      if (deleted === null) {
+        return c.json({ error: "Safe record-level deletion is not available. Apply the latest database migration and retry." }, 503);
+      }
+      if (!deleted) return c.json({ error: "Maid record changed. Refresh and try again." }, 409);
+      return c.json({ message: "Maid deleted successfully" });
+    }
+    if (config && isNormalizedSupabaseEnabled(c.env)) {
+      const params = new URLSearchParams({
+        app_id: `eq.${config.rowId}`,
+        agency_id: `eq.${agencyId}`,
+        record_id: `eq.${target.id}`,
+        select: "record_id",
+      });
+      const response = await fetch(`${config.baseUrl}/rest/v1/${encodeURIComponent("helped_maids")}?${params.toString()}`, {
+        method: "DELETE",
+        headers: supabaseHeaders(config, { accept: "application/json", prefer: "return=representation" }),
+      });
+      if (!response.ok) throw new Error(`Could not delete maid (${response.status})`);
+      const deleted = await response.json() as Array<{ record_id: number }>;
+      if (deleted.length !== 1) return c.json({ error: "Maid record changed. Refresh and try again." }, 409);
+      bustAppDataCache();
+      return c.json({ message: "Maid deleted successfully" });
     }
 
-    data.maids = data.maids.filter(
-      (maid) => maid.referenceCode !== referenceCode,
-    );
+    data.maids = data.maids.filter((maid) => maid.id !== target.id || (Number(maid.agencyId) || 1) !== agencyId);
     await saveData(c.env, data);
     return c.json({ message: "Maid deleted successfully" });
   }),

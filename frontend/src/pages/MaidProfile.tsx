@@ -241,6 +241,9 @@ const fixedLanguageKeyMap = [
   { label: "MANDARIN/CHINESE dialect", keys: ["Mandarin/Chinese-Dialect", "Mandarin / Chinese Dialect", "Mandarin/Chinese Dialect", "Mandarin"] },
   { label: "Hindi", keys: ["Hindi"] },
   { label: "Tamil", keys: ["Tamil"] },
+  { label: "Malayalam", keys: ["Malayalam"] },
+  { label: "Telugu", keys: ["Telugu", "Telegu"] },
+  { label: "Karnataka", keys: ["Karnataka"] },
   { label: "Bahasa Indonesia/Malaysia", keys: ["Bahasa Indonesia/Malaysia", "Bahasa Indonesia / Malaysia", "Bahasa"] },
 ] as const;
 
@@ -509,7 +512,10 @@ const MaidProfilePage = () => {
     const loadMaid = async () => {
       if (!refCode) return;
       try {
-        const response = await fetch(`/api/maids/${encodeURIComponent(refCode)}`, {
+        const maidQuery = cached?.id
+          ? `?id=${encodeURIComponent(String(cached.id))}&isPublic=${encodeURIComponent(String(Boolean(cached.isPublic)))}`
+          : "";
+        const response = await fetch(`/api/maids/${encodeURIComponent(refCode)}${maidQuery}`, {
           headers: { ...getAgencyAdminAuthHeaders() },
         });
         const data = (await response.json()) as { error?: string; maid?: MaidProfile };
@@ -528,12 +534,16 @@ const MaidProfilePage = () => {
     if (!maid) return;
     try {
       setIsDeleting(true);
-      const response = await fetch(`/api/maids/${encodeURIComponent(maid.referenceCode)}`, {
+      const response = await fetch("/api/maids/bulk", {
         method: "DELETE",
-        headers: { ...getAgencyAdminAuthHeaders() },
+        headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+        body: JSON.stringify({
+          maids: [{ id: maid.id, referenceCode: maid.referenceCode, isPublic: Boolean(maid.isPublic) }],
+        }),
       });
-      const data = (await response.json()) as { error?: string };
+      const data = (await response.json()) as { error?: string; deleted?: number };
       if (!response.ok) throw new Error(data.error || "Failed to delete maid");
+      if (data.deleted !== 1) throw new Error("Maid was not deleted. Refresh and try again.");
       toast.success("Maid profile deleted successfully");
       navigate(adminPath("/edit-maids"));
     } catch (error) {
