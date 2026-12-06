@@ -20,7 +20,10 @@ export function usePublicMaidCatalogVersion() {
       if (!active || checking || document.visibilityState === "hidden") return;
       checking = true;
       try {
-        const response = await fetch("/api/maids/public-version", { cache: "no-store" });
+        const response = await fetch("/api/maids/public-version", {
+          cache: "no-store",
+          signal: AbortSignal.timeout(8_000),
+        });
         if (!response.ok) return;
         const payload = (await response.json()) as VersionResponse;
         const nextVersion = payload.version ?? null;
@@ -38,7 +41,9 @@ export function usePublicMaidCatalogVersion() {
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") void checkVersion();
     };
-    const timer = window.setInterval(() => void checkVersion(), 5_000);
+    // This endpoint is only a freshness hint; checking every few seconds adds
+    // avoidable database traffic during periods of Supabase latency.
+    const timer = window.setInterval(() => void checkVersion(), 30_000);
     document.addEventListener("visibilitychange", onVisibilityChange);
     void checkVersion();
 

@@ -422,14 +422,22 @@ const AdminEnquiry = () => {
   const [viewMode, setViewMode] = useState<"cards" | "list">("list");
   const [enquiries, setEnquiries] = useState<EnquiryRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 20_000);
     const loadEnquiries = async () => {
       setIsLoading(true);
+      setLoadError("");
       try {
         const params = new URLSearchParams();
         if (search.trim()) params.set("search", search.trim());
@@ -442,14 +450,22 @@ const AdminEnquiry = () => {
         if (!response.ok || !data.enquiries) throw new Error(data.error || "Failed to load enquiries");
         setEnquiries(withStatusDefaults([...data.enquiries].sort((a, b) => b.id - a.id)));
       } catch (error) {
-        if (!controller.signal.aborted) toast.error(error instanceof Error ? error.message : "Failed to load enquiries");
+        if (!controller.signal.aborted || timedOut) {
+          const message = timedOut
+            ? "Enquiries are taking too long to load. Check your connection and try again."
+            : error instanceof Error ? error.message : "Failed to load enquiries";
+          setLoadError(message);
+          toast.error(message);
+        }
       } finally {
+        window.clearTimeout(timeoutId);
         if (!controller.signal.aborted) setIsLoading(false);
+        else if (timedOut) setIsLoading(false);
       }
     };
     void loadEnquiries();
-    return () => controller.abort();
-  }, [search]);
+    return () => { window.clearTimeout(timeoutId); controller.abort(); };
+  }, [search, reloadKey]);
 
   const handleDelete = async (id: number) => {
     setBusyId(id);
@@ -653,8 +669,8 @@ const AdminEnquiry = () => {
                 Employer Enquiries
               </h2>
               <p className="text-[14px] font-semibold mt-0.5">
-                <span className="enq-badge-count text-[16px] font-black">{enquiries.length}</span>
-                <span className="text-gray-700 ml-1.5">total enquir{enquiries.length !== 1 ? "ies" : "y"}</span>
+                <span className="enq-badge-count text-[16px] font-black">{isLoading ? "…" : enquiries.length}</span>
+                <span className="text-gray-700 ml-1.5">{isLoading ? "loading enquiries" : `total enquir${enquiries.length !== 1 ? "ies" : "y"}`}</span>
               </p>
             </div>
           </div>
@@ -822,6 +838,15 @@ const AdminEnquiry = () => {
             {isLoading ? (
               <div className="space-y-3">
                 {Array.from({ length: 4 }).map((_, i) => <SkeletonCard key={i} />)}
+              </div>
+            ) : loadError ? (
+              <div role="alert" className="flex flex-col items-center justify-center rounded-2xl border border-red-200 bg-white px-6 py-16 text-center">
+                <AlertCircle className="mb-3 h-10 w-10 text-red-500" />
+                <p className="text-[16px] font-bold text-gray-900">Could not load enquiries</p>
+                <p className="mt-2 max-w-lg text-[14px] text-gray-600">{loadError}</p>
+                <button type="button" onClick={() => setReloadKey((key) => key + 1)} className="mt-5 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-indigo-700">
+                  Try again
+                </button>
               </div>
             ) : filteredEnquiries.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-gray-200 bg-white py-20 text-center">

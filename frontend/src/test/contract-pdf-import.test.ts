@@ -12,30 +12,30 @@ const pdfFiles = (count: number) =>
   }));
 
 describe("contract PDF import limit", () => {
-  it("allows exactly 10 PDFs in one import", () => {
-    expect(MAX_CONTRACT_PDF_IMPORTS).toBe(10);
+  it("allows exactly 25 PDFs in one import", () => {
+    expect(MAX_CONTRACT_PDF_IMPORTS).toBe(25);
     expect(
-      validateContractPdfSelection(pdfFiles(10), MAX_CONTRACT_PDF_IMPORTS),
+      validateContractPdfSelection(pdfFiles(25), MAX_CONTRACT_PDF_IMPORTS),
     ).toBeNull();
   });
 
-  it("rejects an 11-PDF selection", () => {
+  it("rejects a 26-PDF selection", () => {
     const message = validateContractPdfSelection(
-      pdfFiles(11),
+      pdfFiles(26),
       MAX_CONTRACT_PDF_IMPORTS,
     );
 
     expect(
       message,
-    ).toBe("This import allows up to 10 PDFs. You can add 10 more PDFs; choose 10 or fewer.");
-    expect(getUserFacingError(message).title).toBe("10-PDF import limit");
+    ).toBe("This import allows up to 25 PDFs. You can add 25 more PDFs; choose 25 or fewer.");
+    expect(getUserFacingError(message).title).toBe("25-PDF import limit");
     expect(getUserFacingError(message).description).toBe(message);
   });
 
   it("shows clear guidance when a selection exceeds the remaining limit", () => {
     expect(
       validateContractPdfSelection(pdfFiles(2), 1),
-    ).toBe("This import allows up to 10 PDFs. You can add 1 more PDF; choose 1 or fewer.");
+    ).toBe("This import allows up to 25 PDFs. You can add 1 more PDF; choose 1 or fewer.");
   });
 
   it("rejects non-PDF files with a user-friendly message", () => {

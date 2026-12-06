@@ -62,6 +62,22 @@ export interface MaidProfile {
   updatedAt?: string;
 }
 
+export const MAID_NEW_BADGE_DURATION_MS = 3 * 24 * 60 * 60 * 1000;
+
+export const getMaidNewBadgeTimestamp = (maid: Pick<MaidProfile, "createdAt" | "updatedAt">, fallbackTimestamp?: number) => {
+  for (const value of [maid.updatedAt, maid.createdAt]) {
+    if (!value) continue;
+    const timestamp = new Date(value).getTime();
+    if (Number.isFinite(timestamp)) return timestamp;
+  }
+  return Number.isFinite(fallbackTimestamp) ? Number(fallbackTimestamp) : NaN;
+};
+
+export const isMaidNew = (maid: Pick<MaidProfile, "createdAt" | "updatedAt">, now = Date.now(), fallbackTimestamp?: number) => {
+  const timestamp = getMaidNewBadgeTimestamp(maid, fallbackTimestamp);
+  return Number.isFinite(timestamp) && now >= timestamp && now - timestamp < MAID_NEW_BADGE_DURATION_MS;
+};
+
 export const defaultMaidProfile: MaidProfile = {
   fullName: "",
   referenceCode: "",

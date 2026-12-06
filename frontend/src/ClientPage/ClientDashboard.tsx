@@ -21,7 +21,7 @@ import {
   getStoredClient,
   type ClientUser,
 } from "@/lib/clientAuth";
-import { clientFetch, hasActiveClientSession, logoutClientPortal } from "@/lib/supabaseAuth";
+import { clientFetch, logoutClientPortal } from "@/lib/supabaseAuth";
 import { readSafeJson } from "@/lib/safeJson";
 import { useToast } from "@/hooks/use-toast";
 import "./ClientTheme.css";
@@ -164,7 +164,7 @@ const MaidCard = ({
 const ClientDashboard = () => {
   const navigate = useNavigate();
   const { toast } = useToast();
-  const [client, setClient] = useState<ClientUser | null>(getStoredClient());
+  const [client] = useState<ClientUser | null>(getStoredClient());
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [allPublicMaids, setAllPublicMaids] = useState<MaidProfile[]>([]);
   const [company, setCompany] = useState<CompanyProfileApi | null>(null);
@@ -180,14 +180,10 @@ const ClientDashboard = () => {
       try {
         setIsLoading(true);
 
-        if (!(await hasActiveClientSession())) {
-          navigate("/employer-login");
-          return;
-        }
-
-        const [meResponse, maidsResponse, publicMaidsResponse, companyResponse, unreadChats] =
+        // ProtectedClientRoute already verifies the session and loads its
+        // profile before this dashboard mounts. Avoid repeating both checks.
+        const [maidsResponse, publicMaidsResponse, companyResponse, unreadChats] =
           await Promise.all([
-            clientFetch("/api/client-auth/me"),
             clientFetch("/api/client/my-maids"),
             fetch("/api/maids?visibility=public"),
             fetch("/api/company"),
@@ -196,10 +192,6 @@ const ClientDashboard = () => {
               .catch(() => 0),
           ]);
 
-        const meData = await readSafeJson<{
-          error?: string;
-          client?: ClientUser;
-        }>(meResponse);
         const maidData = await readSafeJson<{
           error?: string;
           assignments?: Assignment[];
@@ -210,11 +202,9 @@ const ClientDashboard = () => {
         }>(publicMaidsResponse);
         const companyData = await readSafeJson<CompanyResponse & { error?: string }>(companyResponse);
 
-        if (!meResponse.ok || !meData.client) throw new Error(meData.error || "Failed to load client session");
         if (!maidsResponse.ok || !maidData.assignments) throw new Error(maidData.error || "Failed to load assigned maids");
         if (!publicMaidsResponse.ok || !publicData.maids) throw new Error(publicData.error || "Failed to load public maids");
 
-        setClient(meData.client);
         setAssignments(maidData.assignments);
         setAllPublicMaids(publicData.maids.filter((m) => m.isPublic));
         setCompany(companyData.companyProfile ?? null);
@@ -243,7 +233,7 @@ const ClientDashboard = () => {
           setUnreadChatCount(result.unreadCount);
         })
         .catch(() => {});
-    }, 5000);
+    }, 60_000);
 
     return () => window.clearInterval(interval);
   }, [navigate, toast]);

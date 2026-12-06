@@ -97,6 +97,7 @@ const employmentCountries = [
   { value: "Malaysia", label: "Malaysia" },
   { value: "Myanmar", label: "Myanmar" },
   { value: "Taiwan", label: "Taiwan" },
+  { value: "Hong Kong", label: "Hong Kong" },
   { value: "Brunei", label: "Brunei" },
   { value: "Kuwait", label: "Kuwait" },
   { value: "Qatar", label: "Qatar" },

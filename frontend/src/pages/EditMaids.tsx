@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
-import { calculateAge, defaultMaidProfile, formatDate, MaidProfile } from "@/lib/maids";
+import { calculateAge, defaultMaidProfile, formatDate, getMaidNewBadgeTimestamp, isMaidNew, MAID_NEW_BADGE_DURATION_MS, MaidProfile } from "@/lib/maids";
 import {
   dismissMaidSaveTask,
   readMaidSaveTask,
@@ -36,8 +36,7 @@ type VisibilityTransfer = {
   refs: string[];
 };
 
-const PAGE_SIZE = 12;
-const NEW_MAID_BADGE_DURATION_MS = 24 * 60 * 60 * 1000;
+const PAGE_SIZE = 10;
 const MAID_PAGE_CACHE_TTL_MS = 60 * 1000;
 const OPTIMISTIC_DELETED_MAIDS_KEY = "editmaids_optimistic_deleted_refs";
 const NEWLY_UPLOADED_MAIDS_KEY = "editmaids_newly_uploaded_refs";
@@ -567,9 +566,20 @@ const PaginationBar = ({
 }) => {
   const [dropTargetPage, setDropTargetPage] = useState<number | null>(null);
   const getPageNumbers = () => {
-    const startPage = Math.floor((currentPage - 1) / 5) * 5 + 1;
-    const endPage = Math.min(totalPages, startPage + 4);
-    return Array.from({ length: endPage - startPage + 1 }, (_, i) => startPage + i);
+    const initialPageCount = 7;
+    if (totalPages <= initialPageCount || currentPage <= initialPageCount) {
+      const endPage = Math.min(totalPages, initialPageCount);
+      return Array.from({ length: endPage }, (_, index) => index + 1);
+    }
+
+    const laterWindowSize = 4;
+    const windowIndex = Math.floor((currentPage - initialPageCount - 1) / laterWindowSize);
+    const startPage = initialPageCount + 1 + windowIndex * laterWindowSize;
+    const endPage = Math.min(totalPages, startPage + laterWindowSize - 1);
+    return [
+      1,
+      ...Array.from({ length: endPage - startPage + 1 }, (_, index) => startPage + index),
+    ];
   };
 
   return (
@@ -792,11 +802,10 @@ const EditMaids = () => {
 
   useEffect(() => {
     const nextExpiryMs = maids.reduce<number | null>((soonest, maid) => {
-      const createdTime = maid.createdAt ? new Date(maid.createdAt).getTime() : NaN;
-      const uploadedTime = newlyUploadedRefsRef.current.get(maid.referenceCode) ?? NaN;
-      const badgeTime = Number.isFinite(createdTime) ? createdTime : uploadedTime;
+      const uploadedTime = newlyUploadedRefsRef.current.get(maid.referenceCode);
+      const badgeTime = getMaidNewBadgeTimestamp(maid, uploadedTime);
       if (!Number.isFinite(badgeTime) || nowMs < badgeTime) return soonest;
-      const expiresAt = badgeTime + NEW_MAID_BADGE_DURATION_MS;
+      const expiresAt = badgeTime + MAID_NEW_BADGE_DURATION_MS;
       if (expiresAt <= nowMs) return soonest;
       return soonest === null || expiresAt < soonest ? expiresAt : soonest;
     }, null);
@@ -1433,7 +1442,7 @@ const EditMaids = () => {
         }).catch((error) => affectedMaids.map(() => ({ status: "rejected", reason: error }) as PromiseRejectedResult))
       : Promise.allSettled(affectedMaids.map((maid) => updateMaidVisibility(maid, makePublic)));
 
-    void visibilityWrites.then((results) => {
+    void visibilityWrites.then(async (results) => {
       setInFlightRefs((prev) => {
         const next = new Set(prev);
         affectedRefs.forEach((r) => next.delete(r));
@@ -1457,10 +1466,33 @@ const EditMaids = () => {
         return;
       }
 
+      let movedToTop = true;
+      if (makePublic) {
+        try {
+          const response = await fetch("/api/maids/bring-to-top", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+            body: JSON.stringify({ referenceCodes: affectedMaids.map((maid) => maid.referenceCode) }),
+          });
+          const data = await readSafeJson<{ error?: string; maids?: Array<{ referenceCode: string }> }>(response);
+          if (!response.ok || data.maids?.length !== affectedMaids.length) {
+            throw new Error(data.error || "The maid was published but could not be moved to the top");
+          }
+        } catch (error) {
+          movedToTop = false;
+          toast.error(error instanceof Error ? error.message : "The maid was published but could not be moved to the top");
+        }
+      }
+
+      clearMaidPageCache();
+      startTransition(() => {
+        setListRefreshKey((value) => value + 1);
+      });
+
       if (isBulk) {
-        toast.success(makePublic ? "Selected maids made public" : "Selected maids hidden");
+        if (movedToTop) toast.success(makePublic ? "Selected maids published at the top of the public list" : "Selected maids hidden");
       } else {
-        toast.success(makePublic ? "Maid published" : "Maid hidden");
+        if (movedToTop) toast.success(makePublic ? "Maid published at the top of the public list" : "Maid hidden");
       }
     });
   };
@@ -2226,26 +2258,23 @@ const EditMaids = () => {
   const visibilityActionLabel = isPublicView ? "Hide" : "Display";
 
   return (
-    <div className="edit-maids-page page-container mx-auto w-full max-w-[1100px] px-4">
+    <div className="edit-maids-page page-container mx-auto w-full max-w-[1100px] px-4 !pt-1">
       <style>{globalStyles}</style>
-
-      <div className="mb-2">
-        <Button
-          type="button"
-          variant="ghost"
-          onClick={() => setView("menu")}
-          className="h-auto px-0 text-sm font-medium text-slate-500 hover:bg-transparent hover:text-violet-700"
-        >
-          <ChevronLeft className="mr-1 h-4 w-4" />
-          Back
-        </Button>
-      </div>
 
       {/* Main card */}
       <div className="content-card animate-fade-in-up mx-auto w-full max-w-[1040px] space-y-4 bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
 
         {/* Toolbar */}
         <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setView("menu")}
+            className="h-10 shrink-0 border-slate-200 px-3 text-sm font-medium text-slate-600 hover:border-violet-200 hover:bg-violet-50 hover:text-violet-700"
+          >
+            <ChevronLeft className="mr-1 h-4 w-4" />
+            Back
+          </Button>
           <div className="flex flex-1 min-w-48 items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 shadow-sm focus-within:border-violet-400 focus-within:ring-2 focus-within:ring-violet-100 transition-all">
             <Search className="h-4 w-4 shrink-0 text-slate-400" />
             <Input
@@ -2447,7 +2476,7 @@ const EditMaids = () => {
 
         {/* Grid */}
         {isLoading ? (
-          <div className="mx-auto grid max-w-[980px] grid-cols-2 gap-x-5 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+          <div className="mx-auto grid max-w-[800px] grid-cols-2 gap-x-5 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
             {Array.from({ length: PAGE_SIZE }).map((_, i) => (
               <div key={i} className="animate-pulse bg-white text-center">
                 <div className="mx-auto aspect-[3/4] w-full max-w-[120px] bg-slate-100" />
@@ -2468,7 +2497,7 @@ const EditMaids = () => {
             <p className="mt-1.5 text-xs text-slate-400">Try a different search or adjust filters.</p>
           </div>
         ) : (
-          <div className="mx-auto grid max-w-[980px] grid-cols-2 gap-x-5 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+          <div className="mx-auto grid max-w-[800px] grid-cols-2 gap-x-5 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
             {paginatedMaids.map((maid, i) => {
               const age = getMaidAge(maid);
               const maritalStatus = getMaidMaritalStatus(maid);
@@ -2478,13 +2507,8 @@ const EditMaids = () => {
               const isVisibilitySelected = visibilitySelected.has(maid.referenceCode);
               const flagCode = getNationalityCode(maid.nationality);
               const isInFlight = inFlightRefs.has(maid.referenceCode);
-              const createdTime = maid.createdAt ? new Date(maid.createdAt).getTime() : NaN;
               const uploadedTime = newlyUploadedRefsRef.current.get(maid.referenceCode) ?? NaN;
-              const newBadgeTime = Number.isFinite(createdTime) ? createdTime : uploadedTime;
-              const isNewMaid =
-                Number.isFinite(newBadgeTime) &&
-                nowMs >= newBadgeTime &&
-                nowMs - newBadgeTime < NEW_MAID_BADGE_DURATION_MS;
+              const isNewMaid = isMaidNew(maid, nowMs, uploadedTime);
 
               return (
                 <div
@@ -2595,14 +2619,14 @@ const EditMaids = () => {
                         type="button"
                         title={bringToTopSelected.includes(maid.referenceCode) ? "Unselect maid to bring to top" : "Select maid to bring to top"}
                         aria-label={bringToTopSelected.includes(maid.referenceCode) ? "Unselect maid to bring to top" : "Select maid to bring to top"}
-                        className={`inline-flex basis-full items-center justify-center gap-0.5 font-semibold transition-colors ${
+                        className={`inline-flex basis-full items-center justify-center gap-1 whitespace-nowrap text-[9px] leading-none font-semibold transition-colors ${
                           bringToTopSelected.includes(maid.referenceCode) ? "text-violet-700" : "text-slate-700 hover:text-violet-700"
                         }`}
                         disabled={isInFlight || isMovingMaidToTop}
                         onClick={() => toggleBringToTopSelection(maid.referenceCode)}
                       >
-                        <span>{bringToTopSelected.includes(maid.referenceCode) ? `Selected #${bringToTopSelected.length - bringToTopSelected.indexOf(maid.referenceCode)} for Top` : "Select to Bring to Top"}</span>
-                        {bringToTopSelected.includes(maid.referenceCode) ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4" />}
+                        <span className="whitespace-nowrap">{bringToTopSelected.includes(maid.referenceCode) ? `Selected #${bringToTopSelected.length - bringToTopSelected.indexOf(maid.referenceCode)} for Top` : "Select to Bring to Top"}</span>
+                        {bringToTopSelected.includes(maid.referenceCode) ? <CheckSquare className="h-3.5 w-3.5 shrink-0" /> : <Square className="h-3.5 w-3.5 shrink-0" />}
                       </button>
                     </div>
                     <div className="w-full text-[10.5px] font-semibold leading-tight text-slate-900">

@@ -1213,6 +1213,7 @@ LANGUAGE SKILLS — proficiency from Language abilities assessment note:
 EMPLOYMENT HISTORY — all rows from C1 table:
   from/to: 4-digit year string or ""
   duties/remarks: full text or "". NEVER null.
+  Order the returned rows from oldest employment to newest employment using the "from" year in ascending order. If two rows have the same or missing start year, keep their original document order. Never guess missing dates.
 
 INTERVIEW AVAILABILITY (Section D) — Look for checkbox markers before each option:
   - [☑] before "FDW is not available for interview" → include in array
@@ -1320,6 +1321,23 @@ ${pdfText}
 === END OF PDF TEXT ===
 
 Remember: output ONLY the JSON object. Start with { end with }. Nothing else.`;
+}
+
+function getEmploymentYear(value: unknown): number | null {
+  const match = String(value ?? "").match(/\b(?:19|20)\d{2}\b/);
+  return match ? Number(match[0]) : null;
+}
+
+function sortEmploymentHistoryOldestFirst<T extends { from?: unknown; to?: unknown }>(history: T[]): T[] {
+  return history
+    .map((record, originalIndex) => ({ record, originalIndex, year: getEmploymentYear(record.from) ?? getEmploymentYear(record.to) }))
+    .sort((left, right) => {
+      if (left.year == null && right.year == null) return left.originalIndex - right.originalIndex;
+      if (left.year == null) return 1;
+      if (right.year == null) return -1;
+      return left.year - right.year || left.originalIndex - right.originalIndex;
+    })
+    .map(({ record }) => record);
 }
 
 // ─── Groq API call (proxied through /api/pdf-autofill) ───────────────────────
@@ -1699,7 +1717,7 @@ function applyToProfile(extracted: ExtractedData, prev: MaidProfile): MaidProfil
     }
   }
 
-  const empHistory: Record<string, unknown>[] =
+  const extractedEmploymentHistory: Record<string, unknown>[] =
     Array.isArray(e.employmentHistory) && e.employmentHistory.length > 0
       ? e.employmentHistory.map((h) => ({
           from:     h.from     ?? "",
@@ -1710,6 +1728,7 @@ function applyToProfile(extracted: ExtractedData, prev: MaidProfile): MaidProfil
           remarks:  h.remarks  ?? "",
         }))
       : ((prev.employmentHistory ?? [{}]) as Record<string, unknown>[]);
+  const empHistory = sortEmploymentHistoryOldestFirst(extractedEmploymentHistory);
 
   const prevLangs  = (prev.languageSkills as Record<string, string>) ?? {};
   const langSkills: Record<string, string> = { ...prevLangs };

@@ -2242,12 +2242,12 @@ const ProfileTab = memo(({ formData, setFormData, onSave, isSaving, onUploadPhot
   const fixedLanguages = [
     { label: "English", key: "English" },
     { label: "Mandarin / Chinese Dialect", key: "Mandarin/Chinese-Dialect" },
+    { label: "Bahasa Indonesia / Malaysia", key: "Bahasa Indonesia/Malaysia" },
     { label: "Hindi", key: "Hindi" },
     { label: "Tamil", key: "Tamil" },
     { label: "Malayalam", key: "Malayalam" },
     { label: "Telugu", key: "Telugu" },
     { label: "Karnataka", key: "Karnataka" },
-    { label: "Bahasa Indonesia / Malaysia", key: "Bahasa Indonesia/Malaysia" },
   ] as const;
 
   const extraLanguageKeys = Object.keys(formData.languageSkills || {}).filter(
@@ -3019,20 +3019,6 @@ const SkillsTab = memo(
               ))}
             </div>
 
-            {/* Active selection summary pills */}
-            {evaluationMethods.length > 0 && (
-              <div className="mt-3 pt-3 border-t border-slate-200 flex flex-wrap gap-1.5">
-                {evaluationMethods.map((m) => (
-                  <span
-                    key={m}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-xs font-semibold"
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full bg-amber-500 inline-block shrink-0" />
-                    {m.length > 50 ? m.slice(0, 47) + "…" : m}
-                  </span>
-                ))}
-              </div>
-            )}
           </div>
         </section>
 
@@ -3169,6 +3155,7 @@ const employmentCountries = [
   { value: "Malaysia", label: "Malaysia" },
   { value: "Myanmar", label: "Myanmar" },
   { value: "Taiwan", label: "Taiwan" },
+  { value: "Hong Kong", label: "Hong Kong" },
   { value: "Brunei", label: "Brunei" },
   { value: "Kuwait", label: "Kuwait" },
   { value: "Qatar", label: "Qatar" },

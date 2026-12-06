@@ -60,7 +60,7 @@ const mobileGridTabs = allTabs;
 const TAB_LABEL_INSET = 10;
 
 // How often to poll for new chat notifications while the tab is visible.
-const NOTIFICATION_POLL_MS = 15000;
+const NOTIFICATION_POLL_MS = 30_000;
 
 const formatNotificationTime = (iso: string) => {
   if (!iso) return "";

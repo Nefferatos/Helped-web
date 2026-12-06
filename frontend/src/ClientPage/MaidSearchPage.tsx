@@ -4,9 +4,11 @@ import { ChevronLeft, ChevronRight, Search, Star, X, Sparkles, Filter, Trash2, E
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { getMaidAge, getExperienceBucket, MaidProfile } from "@/lib/maids";
+import { useMaidNewBadge } from "@/hooks/useMaidNewBadge";
 import { usePublicMaidCatalogVersion } from "@/lib/usePublicMaidCatalogVersion";
 import { toast } from "@/components/ui/sonner";
 import { getClientToken, refreshClientToken } from "@/lib/clientAuth";
+import { loadAuthenticatedMaidPhoto } from "@/lib/authenticatedMaidPhotos";
 import { buildEmployerLoginPath } from "@/lib/clientNavigation";
 import { getSavedShortlistRefs, subscribeToShortlistRefs, toggleShortlistRef } from "@/lib/shortlist";
 import PublicSiteNavbar from "@/components/PublicSiteNavbar";
@@ -332,7 +334,7 @@ const PopupRow = ({ label, value, valueClass = "", valueStyle }: { label: string
 // ════════════════════════════════════════════════════════════════════════════
 //  LockedMaidHoverModal
 // ════════════════════════════════════════════════════════════════════════════
-const LOCKED_MODAL_WIDTH = 380;
+const LOCKED_MODAL_WIDTH = 410;
 const LOCKED_MODAL_GAP = 10;
 
 const LockedMaidHoverModal = ({
@@ -349,9 +351,9 @@ const LockedMaidHoverModal = ({
     if (!anchorRect) return;
     const viewportH = window.innerHeight;
     const viewportW = window.innerWidth;
-    const fixedHeight = 480;
+    const fixedHeight = Math.min(680, Math.max(280, viewportH - 32));
     if (viewportW < 640) {
-      const w = Math.min(viewportW - 32, 360);
+      const w = Math.min(viewportW - 24, 410);
       setPos({ position:"fixed", top:"50%", left:"50%", transform:"translate(-50%, -50%)", width:w, height:fixedHeight, zIndex:9999, visibility:"visible" } as React.CSSProperties);
       return;
     }
@@ -372,15 +374,30 @@ const LockedMaidHoverModal = ({
   const intro = (maid.introduction as Record<string, unknown>) || {};
   const englishLevel = maid.languageSkills
     ? String((maid.languageSkills as Record<string, unknown>)["english"] || (maid.languageSkills as Record<string, unknown>)["English"] || "").trim() : "";
-  const agencyName = String(agencyContact["agencyName"] || agencyContact["name"] || "");
-  const publicIntro = String(intro["publicIntro"] || intro["publicIntroduction"] || "").trim();
-  const bioRaw = String(sp["remarks"] || intro["remarks"] || sp["biodata"] || intro["biodata"] || sp["summary"] || intro["summary"] || agencyContact["remarks"] || "").trim();
+  const agencyName = String(agencyContact["companyName"] || agencyContact["agencyName"] || agencyContact["name"] || maid.agencyName || "On enquiry").trim();
+  const otherInfo = (sp.otherInformation as Record<string, unknown>) || {};
+  const yesNo = (key: string) => {
+    const value = otherInfo[key];
+    if (value == null || value === "") return "";
+    if (value === true || String(value).trim().toLowerCase() === "yes") return "Yes";
+    if (value === false || String(value).trim().toLowerCase() === "no") return "No";
+    return String(value);
+  };
   const empHistory = Array.isArray(maid.employmentHistory) ? (maid.employmentHistory as Record<string, unknown>[]) : [];
-  const workAreaRows = getWorkAreaRows(maid);
-  const skillRows = getSkillsRows(maid);
-  const hasWorkAreaData = workAreaRows.some((r) => r.willing || r.experience || r.evaluation > 0);
-  const displayRows: Array<{ name: string; willing: boolean; experience?: boolean; evaluation: number; years?: string }> =
-    hasWorkAreaData ? workAreaRows : skillRows.map((s) => ({ name:s.name, willing:s.willing, evaluation:s.evaluation }));
+  const education = String(maid.educationLevel || "").trim();
+  const profileRows: [string, string][] = [
+    ["Nationality", String(maid.nationality || "On enquiry")],
+    ["Age", age !== null ? `${age} yrs` : "On enquiry"],
+    ["Maid type", String(maid.type || "On enquiry")],
+    ["Agency", agencyName],
+    ["English", englishLevel || "On enquiry"],
+    ["Marital status", String(maid.maritalStatus || "On enquiry")],
+    ["Religion", String(maid.religion || "On enquiry")],
+    ["Education", education || "On enquiry"],
+    ...(Number(maid.numberOfChildren) > 0 ? [["Children", String(maid.numberOfChildren)]] : []),
+    ...(yesNo("Able to handle pork?") ? [["Handles pork", yesNo("Able to handle pork?")]] : []),
+    ...(yesNo("Able to eat pork?") ? [["Eats pork", yesNo("Able to eat pork?")]] : []),
+  ];
 
   const isMobileModal = typeof pos.top === "string";
 
@@ -399,133 +416,41 @@ const LockedMaidHoverModal = ({
             borderColor: side === "right" ? `transparent white transparent transparent` : `transparent transparent transparent white` }} />
       )}
 
-      {/* Header */}
-      <div className="sticky top-0 z-10 flex items-start justify-between gap-3 px-4 py-3"
-        style={{ background:`linear-gradient(135deg, ${C.dark} 0%, ${C.darkMid} 100%)` }}>
-        <div style={{ position:"absolute", left:0, top:0, bottom:0, width:4, background:`linear-gradient(180deg, ${C.yellowWarm}, ${C.yellow})` }} />
-        <div className="flex items-start gap-2 flex-1 min-w-0 pl-2">
-          <div className="mt-0.5 flex-shrink-0 p-1.5" style={{ background:C.yellow }}>
-            <span style={{ color:C.dark, display:"flex" }}>
-            <LockIcon className="h-4 w-4" />
-          </span>
-          </div>
-          <p className="text-sm font-semibold text-white leading-snug">
-            Login / Register to see full bio-data and photos
-          </p>
+      <div className="sticky top-0 z-10 px-4 pt-3 pb-2 text-white" style={{ background:"linear-gradient(115deg,#07509f,#0879c9)" }}>
+        <div className="flex items-center gap-2 pr-7 text-sm font-bold leading-snug">
+          <LockIcon className="h-4 w-4 flex-shrink-0" />
+          <span>Log in to see her full bio-data and photos</span>
         </div>
-        <button type="button" onClick={onClose} className="flex-shrink-0 p-1.5 text-white/60 hover:text-white transition-colors">
-          <X className="h-4 w-4" />
-        </button>
+        <button type="button" onClick={onClose} aria-label="Close profile preview" className="absolute right-3 top-3 rounded p-1 text-white/80 hover:text-white"><X className="h-4 w-4" /></button>
+        <Link to={loginPath} className="mt-3 flex w-full items-center justify-center rounded-full bg-orange-500 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-orange-600">Log in / Register</Link>
       </div>
-
-      {/* Login button */}
-      <div className="px-4 py-3 border-b" style={{ background:C.white, borderColor:C.border }}>
-        <Link to={loginPath}
-          className="flex w-full items-center justify-center gap-2 py-2.5 text-sm font-bold transition-colors"
-          style={{ background:`linear-gradient(135deg, ${C.yellow}, ${C.yellowWarm})`, color:C.dark }}
-          onMouseEnter={e => (e.currentTarget.style.opacity = "0.92")}
-          onMouseLeave={e => (e.currentTarget.style.opacity = "1")}>
-          <LockIcon className="h-3.5 w-3.5" />
-          Login / Register
-        </Link>
+      <div className="px-4 py-3" style={{ background:C.white, color:C.text }}>
+        <h3 className="text-base font-bold leading-tight">{maid.fullName || "Maid profile"}</h3>
+        <p className="mt-1 text-xs" style={{ color:C.textMuted }}>Ref. code: <strong style={{ color:C.text }}>{maid.referenceCode || "On enquiry"}</strong></p>
+        <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+          {profileRows.map(([label, value]) => <div key={label} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-1"><span style={{ color:C.textMuted }}>{label}</span><span className="font-semibold" style={{ color:label === "Salary" ? "#0878ce" : C.text }}>{value}</span></div>)}
+        </div>
+        {empHistory.length > 0 && <section className="mt-4">
+          <h4 className="mb-2 text-xs font-extrabold uppercase tracking-wide" style={{ color:C.textMuted }}>Employment Record</h4>
+          <div className="divide-y" style={{ borderColor:C.border }}>
+            {empHistory.slice(0,5).map((entry,idx)=>{const e=entry as Record<string,unknown>;const from=e.from||e.From||e.startYear||e.startDate;const to=e.to||e.To||e.endYear||e.endDate;const country=e.country||e.Country||e.location;const duties=e.duties||e.Duties||e.duty||e.jobScope;const period=[from,to].filter(Boolean).map(String).join(" - ");return <div key={idx} className="py-2 text-xs leading-snug first:pt-0 last:pb-0"><p className="font-bold" style={{color:"#174c7e"}}>{[period||"Employment",country].filter(Boolean).join(" · ")}</p>{duties&&<p className="mt-0.5" style={{color:C.textMuted}}>{String(duties)}</p>}</div>;})}
+          </div>
+        </section>}
+        {maid.languageSkills && Object.entries(maid.languageSkills as Record<string, unknown>)
+          .filter(([, level]) => String(level || "").trim() && !["none", "zero", "n/a", "na"].includes(String(level).trim().toLowerCase()))
+          .length > 0 && <section className="mt-4 border-t pt-3" style={{ borderColor:C.border }}>
+            <h4 className="mb-2 text-xs font-extrabold uppercase tracking-wide" style={{ color:C.textMuted }}>Languages</h4>
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+              {Object.entries(maid.languageSkills as Record<string, unknown>)
+                .filter(([, level]) => String(level || "").trim() && !["none", "zero", "n/a", "na"].includes(String(level).trim().toLowerCase()))
+                .map(([language, level]) => <div key={language} className="flex justify-between gap-2"><span>{language}</span><strong>{String(level)}</strong></div>)}
+            </div>
+          </section>}
+        {Object.keys(maid.workAreas || {}).length > 0 && <section className="mt-4 border-t pt-3" style={{ borderColor:C.border }}>
+          <h4 className="mb-2 text-xs font-extrabold uppercase tracking-wide" style={{ color:C.textMuted }}>Work experience</h4>
+          <p className="text-xs leading-relaxed">{Object.keys(maid.workAreas || {}).join(" · ")}</p>
+        </section>}
       </div>
-
-      {/* Identity */}
-      <div className="px-4 py-3 border-b text-xs space-y-1.5" style={{ background:C.white, borderColor:C.border, color:C.text }}>
-        <p>
-          <span style={{ fontWeight:800, color:C.text }}>{maid.nationality ? `${maid.nationality}:` : "Maid:"}</span>{" "}
-          <span style={{ fontWeight:600, color:C.textMuted }}>{maid.fullName || "—"}</span>
-        </p>
-        {agencyName && <p><span style={{ fontWeight:800 }}>Agency:</span> <span style={{ color:C.textMuted }}>{agencyName}</span></p>}
-        {maid.type && <p><span className={`inline-block px-1.5 py-px text-xs font-bold border ${getMaidTypeBadgeClass(maid.type)}`}>{getTypeLabel(maid.type)}</span></p>}
-        {englishLevel && <p><span style={{ fontWeight:800 }}>English:</span> <span style={{ color:C.textMuted }}>{englishLevel}</span></p>}
-        {age !== null && <p><span style={{ fontWeight:800 }}>Age:</span> <span style={{ color:C.textMuted }}>{age} yrs</span></p>}
-        {maid.maritalStatus && <p><span style={{ fontWeight:800 }}>Status:</span> <span style={{ color:C.textMuted }}>{maid.maritalStatus}</span></p>}
-        {maid.religion && <p><span style={{ fontWeight:800 }}>Religion:</span> <span style={{ color:C.textMuted }}>{maid.religion}</span></p>}
-        {publicIntro && (
-          <div className="mt-2 p-3" style={{ border:`1px solid ${C.yellowBorder}`, background:C.yellowPale }}>
-            <p style={{ fontSize:9, fontWeight:800, textTransform:"uppercase", letterSpacing:"0.07em", color:"#92580A", marginBottom:4 }}>Public Introduction</p>
-            <p className="text-xs leading-relaxed whitespace-pre-line" style={{ color:"#78480A" }}>{publicIntro}</p>
-          </div>
-        )}
-      </div>
-
-      {bioRaw && (
-        <div className="px-4 py-3 border-b" style={{ background:C.white, borderColor:C.border }}>
-          <p style={{ fontSize:9, fontWeight:800, textTransform:"uppercase", letterSpacing:"0.07em", color:C.textMuted, marginBottom:6 }}>About</p>
-          <p className="text-xs leading-relaxed line-clamp-3 blur-[3px] select-none" style={{ color:C.text }}>{bioRaw}</p>
-        </div>
-      )}
-
-      {empHistory.length > 0 && (
-        <div className="px-4 py-3 border-b" style={{ background:C.white, borderColor:C.border }}>
-          <p style={{ fontSize:9, fontWeight:800, textTransform:"uppercase", letterSpacing:"0.07em", color:C.textMuted, marginBottom:6 }}>Employment History</p>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs border-collapse" style={{ tableLayout:"fixed" }}>
-              <thead>
-                <tr style={{ background:C.surface }}>
-                  {["From","To","Country","Duties"].map((h, index) => (
-                    <th key={h} className="px-2 py-1.5 text-left font-semibold" style={{ border:`1px solid ${C.border}`, color:C.text, width: index === 0 || index === 1 ? 62 : index === 2 ? 112 : undefined, whiteSpace:"nowrap" }}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {empHistory.slice(0, 5).map((emp, idx) => {
-                  const e = emp as Record<string, unknown>;
-                  return (
-                    <tr key={idx} style={{ background: idx % 2 === 0 ? C.white : C.surface }}>
-                      <td className="px-2 py-1.5" style={{ border:`1px solid ${C.border}`, color:C.textMuted, whiteSpace:"normal", wordBreak:"break-word" }}>{String(e["from"]||e["From"]||e["startYear"]||e["startDate"]||"—")}</td>
-                      <td className="px-2 py-1.5" style={{ border:`1px solid ${C.border}`, color:C.textMuted, whiteSpace:"normal", wordBreak:"break-word" }}>{String(e["to"]||e["To"]||e["endYear"]||e["endDate"]||"—")}</td>
-                      <td className="px-2 py-1.5" style={{ border:`1px solid ${C.border}`, color:C.textMuted, whiteSpace:"normal", wordBreak:"break-word" }}>
-                        {String(e["country"] || e["Country"] || e["location"] || "â€”")}
-                      </td>
-                      <td className="px-2 py-1.5" style={{ border:`1px solid ${C.border}`, color:C.textMuted, whiteSpace:"normal", wordBreak:"break-word" }}>
-                        {String(e["duties"] || e["Duties"] || e["duty"] || e["jobScope"] || "â€”")}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {displayRows.length > 0 && (
-        <div className="px-4 py-3" style={{ background:C.white }}>
-          <p style={{ fontSize:9, fontWeight:800, textTransform:"uppercase", letterSpacing:"0.07em", color:C.textMuted, marginBottom:6 }}>Skills</p>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs border-collapse">
-              <thead>
-                <tr style={{ background:C.surface }}>
-                  {["Area","Willing","Exp.","Rating"].map((h, i) => (
-                    <th key={h} className={`px-2 py-1.5 font-semibold ${i === 0 ? "text-left" : "text-center"}`}
-                      style={{ border:`1px solid ${C.border}`, color:C.text }}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {displayRows.map((row, idx) => (
-                  <tr key={idx} style={{ background: idx % 2 === 0 ? C.white : C.surface }}>
-                    <td className="px-2 py-1.5" style={{ border:`1px solid ${C.border}`, color:C.text }}>{row.name}</td>
-                    <td className="px-2 py-1.5 text-center" style={{ border:`1px solid ${C.border}` }}>
-                      {row.willing ? <span style={{ color:C.greenMid, fontWeight:800 }}>✓</span> : <span style={{ color:"#EF4444", fontWeight:800 }}>✗</span>}
-                    </td>
-                    <td className="px-2 py-1.5 text-center" style={{ border:`1px solid ${C.border}` }}>
-                      {"experience" in row
-                        ? (row.experience ? <span style={{ color:C.greenMid, fontWeight:800 }}>✓</span> : <span style={{ color:C.border }}>—</span>)
-                        : <span style={{ color:C.border }}>—</span>}
-                    </td>
-                    <td className="px-2 py-1.5 text-center" style={{ border:`1px solid ${C.border}` }}>
-                      {row.evaluation > 0 ? <StarRating count={row.evaluation} /> : <span style={{ color:C.border, fontSize:10 }}>N/A</span>}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
     </div>
     </>
   );
@@ -536,6 +461,7 @@ const LockedMaidHoverModal = ({
 // ════════════════════════════════════════════════════════════════════════════
 const LockedMaidCard = ({ maid, loginPath, disableHoverModal = false }: { maid: MaidProfile; loginPath: string; disableHoverModal?: boolean }) => {
   const photo = getPrimaryPhoto(maid);
+  const isNewMaid = useMaidNewBadge(maid);
   const typeColorClass = getMaidTypeBadgeClass(maid.type);
 
   const [isOpen, setIsOpen] = useState(false);
@@ -612,6 +538,7 @@ const LockedMaidCard = ({ maid, loginPath, disableHoverModal = false }: { maid: 
               <span className={`inline-block px-1.5 py-px text-[9px] font-semibold border bg-white/90 ${typeColorClass}`}>{getTypeLabel(maid.type)}</span>
             </div>
           )}
+          {isNewMaid && <span className="absolute right-2 top-2 rounded bg-rose-600 px-2 py-1 text-[10px] font-extrabold tracking-wide text-white shadow">NEW</span>}
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-1">
             <div className="p-2" style={{ background:"rgba(7,43,53,0.50)", backdropFilter:"blur(2px)" }}>
               <LockIcon className="h-4 w-4 text-white" />
@@ -648,10 +575,10 @@ const LockedMaidCard = ({ maid, loginPath, disableHoverModal = false }: { maid: 
 
 // ── Real maid card ────────────────────────────────────────────────────────────
 const MaidCard = ({
-  maid, isShortlisted, onToggleShortlist, onShare, onNavigate, isLoggedIn, showCategory, disableHoverPopup = false,
+  maid, isShortlisted, onToggleShortlist, onShare, onNavigate, isLoggedIn, authToken, showCategory, disableHoverPopup = false,
 }: {
   maid: MaidProfile; isShortlisted: boolean; onToggleShortlist: (ref: string) => void;
-  onShare?: (maid: MaidProfile) => void; onNavigate?: () => void; isLoggedIn: boolean; showCategory?: boolean; disableHoverPopup?: boolean;
+  onShare?: (maid: MaidProfile) => void; onNavigate?: () => void; isLoggedIn: boolean; authToken?: string | null; showCategory?: boolean; disableHoverPopup?: boolean;
 }) => {
   const [hovered, setHovered] = useState(false);
   const [clickedOpen, setClickedOpen] = useState(false);
@@ -673,6 +600,7 @@ const MaidCard = ({
   const nationality = (maid.nationality || "").replace(/\s+maid$/i, "").trim();
   const displayLabel = showCategory && category ? category : (/^bangladesh$/i.test(nationality) ? "Bangladeshi" : nationality);
   const age = getMaidAge(maid);
+  const isNewMaid = useMaidNewBadge(maid);
   const normalizedType = maid.type.toLowerCase();
   const typeLabel = normalizedType.includes("new") ? "New Maid" : normalizedType.includes("transfer") ? "Transfer Maid" : normalizedType.includes("ex") ? "Ex-Singapore Maid" : getTypeLabel(maid.type);
   const schedulePopupClose = () => {
@@ -725,10 +653,9 @@ const MaidCard = ({
         <div className="relative w-full overflow-hidden" style={{ background:"#f0f6f7", borderBottom:`1px solid ${C.yellow}` }}>
           <Link className="block w-full" to={`/maids/${encodeURIComponent(maid.referenceCode)}`} onClick={onNavigate} aria-label={`Open ${displayLabel || "maid"} profile`}>
             {photo ? (
-              <img src={photo} alt={isLoggedIn ? maid.fullName : "Maid profile preview"}
-                className={`block h-auto w-full object-contain ${isLoggedIn ? "" : "blur-[7px]"}`}
-                loading="lazy" decoding="async"
-              />
+              isLoggedIn && authToken
+                ? <AuthenticatedSearchPhoto maid={maid} token={authToken} alt={maid.fullName || "Maid profile"} />
+                : <img src={photo} alt="Maid profile preview" className="block h-auto w-full object-contain blur-[7px]" loading="lazy" decoding="async" />
             ) : (
               <div className="flex min-h-48 w-full items-center justify-center" style={{ background:C.surface }}>
                 <svg className="h-8 w-8" style={{ color:C.border }} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>
@@ -737,6 +664,7 @@ const MaidCard = ({
               </div>
             )}
           </Link>
+          {isNewMaid && <span className="absolute right-2 top-2 rounded bg-rose-600 px-2 py-1 text-[10px] font-extrabold tracking-wide text-white shadow">NEW</span>}
         </div>
 
         <div className="flex min-h-[108px] flex-col items-center justify-center gap-1 px-2 py-2 text-center" style={{ background:"#fff" }}>
@@ -907,6 +835,7 @@ const ShortlistDialog = ({
                       onShare={onShareMaid}
                       onNavigate={() => onOpenChange(false)}
                       isLoggedIn={isLoggedIn}
+                      authToken={authToken}
                       showCategory={isIndianSubcategoryActive}
                       disableHoverPopup={true}
                     />
@@ -1012,7 +941,7 @@ const MaidSearchPage = ({
 }: MaidSearchPageProps) => {
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { ready: maidCatalogReady, revision: maidCatalogRevision } = usePublicMaidCatalogVersion();
+  const { revision: maidCatalogRevision } = usePublicMaidCatalogVersion();
 
   // Locked cards / "Log in to view" CTAs must return the visitor to the exact
   // URL they were browsing — including the current filters query string — after
@@ -1031,13 +960,15 @@ const MaidSearchPage = ({
   const [page, setPage] = useState(1);
   const [allMaids, setAllMaids] = useState<MaidProfile[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [authReady, setAuthReady] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [isShortlistOpen, setIsShortlistOpen] = useState(false);
   const [shortlistRefs, setShortlistRefs] = useState<string[]>(() => getSavedShortlistRefs());
   const shortlist = useMemo(() => new Set(shortlistRefs), [shortlistRefs]);
   const [authToken, setAuthToken] = useState<string | null>(() => getClientToken());
-  const [authReady, setAuthReady] = useState(false);
-  const isLoggedIn = Boolean(authToken);
+  const isLoggedIn = authReady && Boolean(authToken);
 
   // Wait for Supabase to restore the employer session before loading cards.
   // Otherwise this page fetches public preview URLs first and they remain blurred.
@@ -1090,27 +1021,41 @@ const MaidSearchPage = ({
   };
 
   useEffect(() => {
-    if (!authReady || !maidCatalogReady) return;
+    if (!authReady) return;
     const controller = new AbortController();
+    let active = true;
+    let didTimeout = false;
+    const timeout = window.setTimeout(() => { didTimeout = true; controller.abort(); }, 15_000);
     const load = async () => {
       try {
         setIsLoading(true);
+        setLoadError(null);
+        // Employer search only needs the public catalogue projection and blurred
+        // preview URLs. Leaving out credentials also prevents a stale session
+        // from switching this request to the private, full-biodata path.
         const res = await fetch("/api/maids?visibility=public", {
           signal: controller.signal,
           cache: "no-store",
-          headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
         });
         const data = (await res.json()) as { maids?: MaidProfile[]; error?: string };
         if (!res.ok || !data.maids) throw new Error(data.error || "Failed to load");
         setAllMaids(data.maids.filter((m) => m.isPublic && hasPhoto(m)));
       } catch (error) {
-        if (!(error instanceof DOMException && error.name === "AbortError"))
-          toast.error(error instanceof Error ? error.message : "Failed to load maids");
-      } finally { setIsLoading(false); }
+        if (active && !controller.signal.aborted) {
+          const message = error instanceof Error ? error.message : "Failed to load maid profiles";
+          setLoadError(message);
+          toast.error(message);
+        } else if (active && didTimeout) {
+          setLoadError("The maid list is taking too long to respond. Please try again.");
+        }
+      } finally {
+        window.clearTimeout(timeout);
+        if (active) setIsLoading(false);
+      }
     };
     void load();
-    return () => controller.abort();
-  }, [authReady, authToken, maidCatalogReady, maidCatalogRevision]);
+    return () => { active = false; window.clearTimeout(timeout); controller.abort(); };
+  }, [authReady, loadAttempt, maidCatalogRevision]);
 
   useEffect(() => {
     const adv = parseAdvancedFilters(searchParams);
@@ -1567,7 +1512,21 @@ const MaidSearchPage = ({
           </div>
 
           {/* Grid */}
-          {isLoading ? (
+          {loadError && !isLoading ? (
+            <div className="flex flex-col items-center justify-center py-16 text-center"
+              style={{ border:`1px solid ${C.border}`, background:C.white }}>
+              <div style={{ width:56, height:56, borderRadius:"50%", background:"#fff4e5", color:"#a15c00", display:"flex", alignItems:"center", justifyContent:"center", marginBottom:14 }}>
+                <Search className="h-6 w-6" />
+              </div>
+              <p className="text-base font-bold" style={{ color:C.text }}>Maid profiles aren’t available right now</p>
+              <p className="mt-1 max-w-md px-4 text-sm" style={{ color:C.textMuted }}>{loadError}</p>
+              <button type="button" onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+                className="mt-4 px-5 py-2 text-sm font-bold text-white transition-colors"
+                style={{ background:C.green, borderRadius:4 }}>
+                Try again
+              </button>
+            </div>
+          ) : isLoading ? (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
               {Array.from({ length: PAGE_SIZE }).map((_, i) => (
                 <div key={i} className="overflow-hidden animate-pulse" style={{ border:`1px solid ${C.border}`, background:C.white }}>
@@ -1606,6 +1565,7 @@ const MaidSearchPage = ({
                   onToggleShortlist={handleToggleShortlist}
                   onShare={handleShareMaid}
                   isLoggedIn={isLoggedIn}
+                  authToken={authToken}
                   showCategory={isIndianSubcategoryActive}
                 />
               ))}
@@ -1847,7 +1807,7 @@ const matchesDuties = (maid: MaidProfile, d: ClientDraft): boolean => {
 
 const matchesBiodataAge = (maid: MaidProfile, d: ClientDraft): boolean => {
   if (!d.biodataCreatedWithin||d.biodataCreatedWithin==="No Preference") return true;
-  const raw = String(maid.createdAt||maid.updatedAt||"").trim();
+  const raw = String(maid.updatedAt||maid.createdAt||"").trim();
   if (!raw) return true;
   const date = new Date(raw);
   if (Number.isNaN(date.getTime())) return true;
@@ -1938,7 +1898,7 @@ const matchesIndianSubcategory = (maid: MaidProfile, term: string): boolean => {
 const matchesQuickLink = (maid: MaidProfile, quickLink: QuickLinkKey) => {
   switch (quickLink) {
     case "mostRecent3Days": {
-      const raw = String(maid.createdAt||maid.updatedAt||"").trim();
+      const raw = String(maid.updatedAt||maid.createdAt||"").trim();
       if (!raw) return false;
       const date = new Date(raw);
       if (Number.isNaN(date.getTime())) return false;
@@ -1970,6 +1930,44 @@ const matchesQuickLink = (maid: MaidProfile, quickLink: QuickLinkKey) => {
 const getPrimaryPhoto = (maid: MaidProfile) =>
   Array.isArray(maid.photoDataUrls) && maid.photoDataUrls.length > 0
     ? maid.photoDataUrls[0] : maid.photoDataUrl || "";
+
+const AuthenticatedSearchPhoto = ({ maid, token, alt }: {
+  maid: MaidProfile; token: string; alt: string;
+}) => {
+  const hostRef = useRef<HTMLSpanElement>(null);
+  const [loadedPhoto, setLoadedPhoto] = useState<{ token: string; url: string } | null>(null);
+  const [failed, setFailed] = useState(false);
+  const originalUrl = loadedPhoto?.token === token ? loadedPhoto.url : null;
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host || !token || !maid.referenceCode) {
+      setLoadedPhoto(null);
+      setFailed(false);
+      return;
+    }
+    let active = true;
+    setFailed(false);
+    // Start photo requests as soon as this page of cards mounts. The shared
+    // loader batches the whole page into a single authenticated request, so
+    // images don't wait for individual IntersectionObserver callbacks while
+    // the employer is already looking at the results.
+    void loadAuthenticatedMaidPhoto(maid.referenceCode, maid.agencyId, token, refreshClientToken)
+      .then((url) => { if (active) setLoadedPhoto({ token, url }); })
+      .catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [maid.agencyId, maid.referenceCode, token]);
+
+  return <span ref={hostRef} className="relative block w-full overflow-hidden" style={{ aspectRatio:"4 / 5", background:"#edf3f4" }}>
+    {originalUrl ? (
+      <img src={originalUrl} alt={alt} className="absolute inset-0 block h-full w-full object-contain" loading="eager" decoding="async" />
+    ) : failed ? (
+      <div className="absolute inset-0 flex items-center justify-center text-xs" style={{ color:C.textMuted }}>Photo unavailable</div>
+    ) : (
+      <div aria-label="Loading photo" className="absolute inset-0 animate-pulse" style={{ background:"linear-gradient(110deg,#eef3f4 30%,#e5edef 50%,#eef3f4 70%)" }} />
+    )}
+  </span>;
+};
 
 const getTypeLabel = (type: string) => {
   const lower = type.toLowerCase();

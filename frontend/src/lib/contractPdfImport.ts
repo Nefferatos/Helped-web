@@ -1,4 +1,4 @@
-export const MAX_CONTRACT_PDF_IMPORTS = 10;
+export const MAX_CONTRACT_PDF_IMPORTS = 25;
 
 export const validateContractPdfSelection = (
   files: ReadonlyArray<Pick<File, "type" | "name">>,
@@ -10,8 +10,8 @@ export const validateContractPdfSelection = (
   }
   if (files.length > remainingPdfImports) {
     return remainingPdfImports <= 0
-      ? "This import allows up to 10 PDFs. Remove a file before adding more."
-      : `This import allows up to 10 PDFs. You can add ${remainingPdfImports} more PDF${remainingPdfImports === 1 ? "" : "s"}; choose ${remainingPdfImports} or fewer.`;
+      ? "This import allows up to 25 PDFs. Remove a file before adding more."
+      : `This import allows up to 25 PDFs. You can add ${remainingPdfImports} more PDF${remainingPdfImports === 1 ? "" : "s"}; choose ${remainingPdfImports} or fewer.`;
   }
   return null;
 };

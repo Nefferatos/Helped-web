@@ -330,12 +330,12 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
           });
           receivedServerResponse = true;
           responseStatus = response.status;
-          const result = await readSafeJson<{ employers?: Array<{ refCode?: string }> }>(response);
+          const result = await readSafeJson<{ employers?: Array<{ refCode?: string }>; error?: string }>(response);
           if (!response.ok) {
             const message = response.status === 409
-              ? "A contract with one of these reference numbers is already listed. Check the numbers and try again."
+              ? result.error || "A contract with one of these reference numbers is already listed. Check the numbers and try again."
               : response.status >= 500
-                ? "We couldn't save the contracts right now. Please try again in a moment."
+                ? result.error || "We couldn't save the contracts right now. Please try again in a moment."
                 : "We couldn't add these contracts. Please review the details and try again.";
             throw new Error(message);
           }
@@ -349,9 +349,7 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
             ? "This is taking longer than expected. Refresh the contracts list before trying again; the contracts may already be saved."
             : !receivedServerResponse
               ? "We couldn't confirm these contracts were added. Refresh the contracts list before trying again; some may already be saved."
-              : responseStatus !== null && responseStatus >= 500
-                ? "We couldn't save the contracts right now. Refresh the contracts list before trying again; they may already be saved."
-                : error instanceof Error ? error.message : "We couldn't create these contracts. Please try again.";
+              : error instanceof Error ? error.message : "We couldn't create these contracts. Please try again.";
           failedCount += batch.length;
           shouldRefreshContracts ||= (error instanceof DOMException && error.name === "TimeoutError") ||
             !receivedServerResponse || (responseStatus !== null && responseStatus >= 500) ||
@@ -360,13 +358,19 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
         }
       }
 
+      let refreshFailed = false;
       if (createdCount > 0 || shouldRefreshContracts) {
-        void onCreated().catch((error: unknown) => {
+        try {
+          await onCreated();
+        } catch (error) {
+          refreshFailed = true;
           toast.error(error instanceof Error ? `The contracts list couldn't refresh: ${error.message}` : "The contracts list couldn't refresh.");
-        });
+        }
       }
       if (failedCount > 0) {
         toast.error(`${createdCount} contract${createdCount === 1 ? "" : "s"} added; ${failedCount} could not be confirmed. Review the failed items before retrying.`);
+      } else if (refreshFailed) {
+        toast.error(`${createdCount} contract${createdCount === 1 ? "" : "s"} saved, but the list could not confirm them. Refresh the contracts list before retrying.`);
       } else {
         toast.success(`${createdCount} contract${createdCount === 1 ? "" : "s"} added to the Employment Contracts list.`);
       }
@@ -390,7 +394,7 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
         <div className="flex items-start justify-between gap-4 border-b border-sky-100 bg-sky-50 px-5 py-4">
           <div>
             <h2 className="text-lg font-bold text-gray-900">Bulk Import Contract PDFs</h2>
-            <p className="mt-1 text-sm text-gray-600">Choose up to 10 contract PDFs, review the details, and add them to your Employment Contracts list.</p>
+            <p className="mt-1 text-sm text-gray-600">Choose up to 25 contract PDFs, review the details, and add them to your Employment Contracts list.</p>
           </div>
           <button type="button" disabled={isReading || isSaving} onClick={onClose} className="rounded-lg p-1 text-gray-500 hover:bg-white disabled:opacity-40" aria-label="Close bulk import"><X className="h-5 w-5" /></button>
         </div>
@@ -404,7 +408,7 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
             <span className="font-semibold text-gray-800">{isDragOver ? "Drop contract PDFs here" : "Choose contract PDFs or drag them here"}</span>
             <span className="text-xs text-gray-500">
               {remainingPdfImports > 0
-                ? `Up to 10 PDFs per import · ${remainingPdfImports} remaining`
+                ? `Up to 25 PDFs per import · ${remainingPdfImports} remaining`
                 : "You've reached the 10-PDF limit. Remove a file to add another, or start a new import."}
             </span>
           </button>

@@ -15,11 +15,13 @@ import ClientReviewRequest from "@/ClientPage/ClientReviewRequest";
 import ClientRatingPopup from "@/ClientPage/ClientRatingPopup";
 import AgencyReviewsShowcase from "@/components/AgencyReviewsShowcase";
 import { toast } from "@/components/ui/sonner";
-import { getStoredClient, getClientAuthHeaders, getClientToken, refreshClientToken, type ClientUser } from "@/lib/clientAuth";
+import { getStoredClient, getClientToken, refreshClientToken, type ClientUser } from "@/lib/clientAuth";
 import { getMaidAge, MaidProfile } from "@/lib/maids";
+import { useMaidNewBadge } from "@/hooks/useMaidNewBadge";
 import { filterMaids } from "@/lib/maidFilter";
 import { getSavedShortlistRefs, subscribeToShortlistRefs, toggleShortlistRef } from "@/lib/shortlist";
 import { syncClientProfileFromSession } from "@/lib/supabaseAuth";
+import { loadAuthenticatedMaidPhoto } from "@/lib/authenticatedMaidPhotos";
 import culinaryImg from "./assets/culinary-optimized.webp";
 import elderlyImg from "./assets/elderly-care-optimized.webp";
 import familyImg from "./assets/family.jpg";
@@ -1124,6 +1126,7 @@ const LockedMaidCard = ({
             </span>
           </div>
         )}
+        <MaidNewBadge maid={maid} />
         <div style={{ position:"absolute", inset:0, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", gap:6, pointerEvents:"none" }}>
           <div style={{ borderRadius:"50%", background:"rgba(11,51,64,0.5)", padding:10, backdropFilter:"blur(4px)", display:"flex", alignItems:"center", justifyContent:"center" }}>
             <LockIconSvg />
@@ -1178,6 +1181,7 @@ const MaidCardFull = ({
             {getTypeLabel(maid.type)}
           </span>
         )}
+        <MaidNewBadge maid={maid} />
       </div>
       <div className="maid-card-info" style={{ background:"#fff", display:"flex", flexDirection:"column", gap:3, flex:1 }}>
         <h3 style={{ margin:0, fontSize:12, fontWeight:700, color:"#0B3340", lineHeight:1.3, fontFamily:"'Inter',sans-serif", overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>
@@ -1215,18 +1219,26 @@ const MaidCardFull = ({
   );
 };
 
+const MaidNewBadge = ({ maid }: { maid: MaidProfile }) => {
+  const isNewMaid = useMaidNewBadge(maid);
+  if (!isNewMaid) return null;
+  return <span className="absolute right-2 top-2 z-[1] rounded bg-rose-600 px-2 py-1 text-[10px] font-extrabold tracking-wide text-white shadow">NEW</span>;
+};
+
 const NationalityPreviewPanel = ({
   title,
   nationality,
   searchQuery,
   maids,
   isLoggedIn,
+  authToken,
 }: {
   title: string;
   nationality: string;
   searchQuery: string;
   maids: MaidProfile[];
   isLoggedIn: boolean;
+  authToken: string | null;
 }) => {
   const [guestPromptAnchor, setGuestPromptAnchor] = useState<DOMRect | null>(null);
   const [shortlistRefs, setShortlistRefs] = useState(() => getSavedShortlistRefs());
@@ -1297,7 +1309,10 @@ const NationalityPreviewPanel = ({
             }
           };
           const cardContent = <>
-            <div className="nationality-preview-photo"><img src={getPrimaryPhoto(maid)} alt={maid.fullName || `${nationality} helper`} loading="lazy" decoding="async" /></div>
+            <div className="nationality-preview-photo" style={{ position: "relative" }}>
+              <LandingMaidPhoto maid={maid} preview={getPrimaryPhoto(maid)} isLoggedIn={isLoggedIn} token={authToken} />
+              <MaidNewBadge maid={maid} />
+            </div>
             <div className="nationality-preview-info"><p>{displayNationality}</p><p>{typeLabel}</p><p title={maid.fullName || "Maid name unavailable"}>{maid.fullName || "Name unavailable"}</p><p>{age && age > 0 ? `${age} years old` : "Age unavailable"}</p></div>
           </>;
           return (
@@ -1397,7 +1412,7 @@ const MAID_TYPES = [
 const ITEMS_PER_PAGE = 12;
 // Versioned to discard browser-session data containing the former raw
 // /uploads/maids URLs. Public cards now receive blurred API previews only.
-const MAIDS_CACHE_KEY = "landing_maids_cache_v2";
+const MAIDS_CACHE_KEY = "landing_maids_cache_v3";
 const MAIDS_CACHE_TTL = 5 * 60 * 1000;
 
 const getPrimaryPhoto = (maid: MaidProfile): string => {
@@ -1407,6 +1422,80 @@ const getPrimaryPhoto = (maid: MaidProfile): string => {
 const hasPhoto = (maid: MaidProfile): boolean => {
   const p = getPrimaryPhoto(maid);
   return typeof p === "string" && p.trim().length > 0;
+};
+
+const LandingMaidPhoto = ({ maid, preview, isLoggedIn, token }: {
+  maid: MaidProfile;
+  preview: string;
+  isLoggedIn: boolean;
+  token: string | null;
+}) => {
+  const hostRef = useRef<HTMLSpanElement>(null);
+  const [loadedPhoto, setLoadedPhoto] = useState<{ token: string; url: string } | null>(null);
+  const [failed, setFailed] = useState(false);
+  const authenticatedPhoto = token && loadedPhoto?.token === token ? loadedPhoto.url : null;
+
+  useEffect(() => {
+    if (!isLoggedIn || !token || !maid.referenceCode) {
+      setLoadedPhoto(null);
+      setFailed(false);
+      return;
+    }
+
+    const host = hostRef.current;
+    if (!host) return;
+    let active = true;
+    const loadAuthenticatedPhoto = async () => {
+      try {
+        const url = await loadAuthenticatedMaidPhoto(
+          maid.referenceCode,
+          maid.agencyId,
+          token,
+          refreshClientToken,
+        );
+        if (active) setLoadedPhoto({ token, url });
+      } catch {
+        if (active) setFailed(true);
+      }
+    };
+
+    if ("IntersectionObserver" in window) {
+      const observer = new IntersectionObserver((entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadAuthenticatedPhoto();
+          observer.disconnect();
+        }
+      // Prefetch the next visible landing-page cards early enough that their
+      // photos can be requested and decoded as a batch before the user reaches
+      // the nationality list. This keeps the page responsive without loading
+      // every below-the-fold profile at once.
+      }, { rootMargin: "720px 0px" });
+      observer.observe(host);
+      return () => {
+        active = false;
+        observer.disconnect();
+      };
+    }
+
+    void loadAuthenticatedPhoto();
+    return () => {
+      active = false;
+    };
+  }, [isLoggedIn, maid.agencyId, maid.referenceCode, token]);
+
+  if (!isLoggedIn) return <span ref={hostRef} style={{ display: "block", width: "100%", height: "100%" }}>
+    <img src={preview} alt={maid.fullName || "Maid profile"} loading="lazy" decoding="async" />
+  </span>;
+
+  return <span ref={hostRef} style={{ display: "block", width: "100%", height: "100%" }}>
+    {authenticatedPhoto
+      ? <img src={authenticatedPhoto} alt={maid.fullName || "Maid profile"} loading="eager" decoding="async" />
+      : <span
+          role={failed ? "img" : "status"}
+          aria-label={failed ? "Photo unavailable" : "Loading photo"}
+          style={{ display: "grid", width: "100%", height: "100%", placeItems: "center", background: "#eef2f1", color: "#63717b", fontSize: 12 }}
+        >{failed ? "Photo unavailable" : null}</span>}
+  </span>;
 };
 
 type ClientLandingPageProps = { embedded?: boolean };
@@ -1420,7 +1509,7 @@ const ClientLandingPage = ({ embedded = false }: ClientLandingPageProps) => {
   const [clientUser, setClientUser] = useState<ClientUser | null>(getStoredClient());
   const [isLoading, setIsLoading] = useState(true);
   const [authToken, setAuthToken] = useState<string | null>(() => getClientToken());
-  const [authReady, setAuthReady] = useState(false);
+  const [authReady, setAuthReady] = useState(embedded);
 
   const [keyword, setKeyword] = useState("");
   const [maidTypes, setMaidTypes] = useState<string[]>([]);
@@ -1429,7 +1518,7 @@ const ClientLandingPage = ({ embedded = false }: ClientLandingPageProps) => {
   const [currentPage, setCurrentPage] = useState(1);
   const [showSocialRail, setShowSocialRail] = useState(true);
 
-  const isLoggedIn = Boolean(authToken);
+  const isLoggedIn = authReady && Boolean(authToken);
   const searchMaidsHref = isLoggedIn ? "/client/maids" : "/search-maids";
   const maidSearchResultsHref = isLoggedIn ? "/client/maids/search" : "/search-maids/results";
 
@@ -1437,6 +1526,9 @@ const ClientLandingPage = ({ embedded = false }: ClientLandingPageProps) => {
 
   const location = useLocation();
   useEffect(() => {
+    // Protected employer routes validate and populate auth before rendering this
+    // page. Avoid another Supabase session lookup during the portal's first paint.
+    if (embedded) return;
     let active = true;
     void refreshClientToken()
       .then((token) => { if (active) setAuthToken(token); })
@@ -1457,26 +1549,22 @@ const ClientLandingPage = ({ embedded = false }: ClientLandingPageProps) => {
     const load = async () => {
       try {
         setIsLoading(true);
-        // Guest cache intentionally contains only blurred preview URLs. A logged
-        // in employer must always get a fresh authenticated response containing
-        // short-lived original-photo URLs instead.
-        const cached = !isLoggedIn ? sessionStorage.getItem(MAIDS_CACHE_KEY) : null;
+        // The landing page only shows public previews. Keep this request
+        // unauthenticated so the Worker returns the compact public projection,
+        // never every employer record plus embedded original photos.
+        const cached = sessionStorage.getItem(MAIDS_CACHE_KEY);
         if (cached) {
           const { data, ts } = JSON.parse(cached) as { data: MaidProfile[]; ts: number };
           if (Date.now() - ts < MAIDS_CACHE_TTL) {
             setAllPublicMaids(data); setIsLoading(false); return;
           }
         }
-        const mr = await fetch("/api/maids?visibility=public", {
-          headers: getClientAuthHeaders(),
-        });
+        const mr = await fetch("/api/maids?visibility=public");
         const md = (await mr.json().catch(() => ({}))) as { error?: string; maids?: MaidProfile[] };
         if (!mr.ok || !md.maids) throw new Error(md.error || "Failed to load");
         const filtered = md.maids.filter(m => m.isPublic && hasPhoto(m));
         setAllPublicMaids(filtered);
-        if (!isLoggedIn) {
-          sessionStorage.setItem(MAIDS_CACHE_KEY, JSON.stringify({ data: filtered, ts: Date.now() }));
-        }
+        sessionStorage.setItem(MAIDS_CACHE_KEY, JSON.stringify({ data: filtered, ts: Date.now() }));
       } catch (e) {
         toast.error(e instanceof Error ? e.message : "Failed to load public maids");
       } finally {
@@ -1842,8 +1930,8 @@ const ClientLandingPage = ({ embedded = false }: ClientLandingPageProps) => {
             {isLoading ? (
               <div style={{ padding:28,textAlign:"center",color:"#6A929C" }}>Loading nationality profiles…</div>
             ) : (
-              nationalityPreviews.map(section => (
-                <NationalityPreviewPanel key={section.nationality} {...section} isLoggedIn={isLoggedIn} />
+                nationalityPreviews.map(section => (
+                <NationalityPreviewPanel key={section.nationality} {...section} isLoggedIn={isLoggedIn} authToken={authToken} />
               ))
             )}
           </div>

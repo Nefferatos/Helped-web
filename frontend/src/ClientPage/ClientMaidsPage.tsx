@@ -29,6 +29,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { PhoneNumberInput } from "@/components/ui/phone-input";
 import { toast } from "@/components/ui/sonner";
 import { getClientAuthHeaders, getClientToken, getStoredClient, refreshClientToken } from "@/lib/clientAuth";
+import { loadAuthenticatedMaidPhoto } from "@/lib/authenticatedMaidPhotos";
 import { fetchAgencyOptions, type PublicAgencyOption } from "@/lib/agencies";
 import { readSafeJson } from "@/lib/safeJson";
 import PublicSiteNavbar from "@/components/PublicSiteNavbar";
@@ -135,8 +136,6 @@ const AuthenticatedMaidImage = ({ maid }: { maid: MaidProfile }) => {
     }
 
     let active = true;
-    let objectUrl: string | null = null;
-    const params = maid.agencyId != null ? `?agencyId=${encodeURIComponent(String(maid.agencyId))}` : "";
     void (async () => {
       const token = await refreshClientToken().catch(() => getClientToken());
       if (!token) {
@@ -144,18 +143,12 @@ const AuthenticatedMaidImage = ({ maid }: { maid: MaidProfile }) => {
         return;
       }
 
-      const response = await fetch(`/api/maids/${encodeURIComponent(maid.refCode)}/photo-authenticated${params}`, {
-        headers: { Authorization: `Bearer ${token}` },
-        cache: "no-store",
-      });
-      if (!response.ok) throw new Error("Authenticated photo is unavailable");
-      objectUrl = URL.createObjectURL(await response.blob());
+      const objectUrl = await loadAuthenticatedMaidPhoto(maid.refCode!, maid.agencyId, token, refreshClientToken);
       if (active) setOriginalUrl(objectUrl);
     })().catch(() => { if (active) setOriginalUrl(null); });
 
     return () => {
       active = false;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [maid.agencyId, maid.refCode]);
 

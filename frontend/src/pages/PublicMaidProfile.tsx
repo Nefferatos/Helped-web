@@ -9,14 +9,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { getStoredClient } from "@/lib/clientAuth";
 import { formatDate, getExperienceBucket, getMaidAge, getPortraitPhoto, getPublicIntro, MaidProfile } from "@/lib/maids";
 import { getSavedShortlistRefs, subscribeToShortlistRefs, toggleShortlistRef } from "@/lib/shortlist";
 import { usePublicMaidCatalogVersion } from "@/lib/usePublicMaidCatalogVersion";
 import { toast } from "@/components/ui/sonner";
+import { refreshClientToken } from "@/lib/clientAuth";
+import { loadAuthenticatedMaidPhoto } from "@/lib/authenticatedMaidPhotos";
 import PublicSiteNavbar from "@/components/PublicSiteNavbar";
 import ClientPortalNavbar from "@/ClientPage/ClientPortalNavbar";
-import { hasActiveClientSession, primeClientAuth, syncClientProfileFromSession } from "@/lib/supabaseAuth";
+import { primeClientAuth, syncClientProfileFromSession } from "@/lib/supabaseAuth";
 
 interface CompanyProfileApi {
   company_name?: string;
@@ -605,6 +606,9 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
   const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
   const [showOtherLanguages, setShowOtherLanguages] = useState(false);
   const [isLoggedIn, setIsLoggedIn]       = useState(false);
+  const [clientToken, setClientToken] = useState<string | null>(null);
+  const [authenticatedPhotoUrls, setAuthenticatedPhotoUrls] = useState<string[]>([]);
+  const [authenticatedPhotosLoading, setAuthenticatedPhotosLoading] = useState(false);
 
   useEffect(() => {
     const loadData = async () => {
@@ -612,6 +616,9 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
       try {
         setIsLoading(true);
         const accessToken = await primeClientAuth();
+        setClientToken(accessToken);
+        setIsLoggedIn(Boolean(accessToken));
+        if (accessToken) void syncClientProfileFromSession();
         const maidHeaders = accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined;
         const [maidResponse, companyResponse] = await Promise.all([
           fetch(`/api/maids/${encodeURIComponent(refCode)}`, { headers: maidHeaders }),
@@ -672,12 +679,6 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
     return () => window.removeEventListener("keydown", handler);
   }, [lightboxPhoto]);
 
-  useEffect(() => {
-    void hasActiveClientSession()
-      .then((active) => { setIsLoggedIn(active); if (active) void syncClientProfileFromSession(); })
-      .catch(() => setIsLoggedIn(false));
-  }, []);
-
   const agencyContact    = useMemo(() => (maid ? maid.agencyContact as Record<string, unknown> : null), [maid]);
   const isShortlisted    = Boolean(maid?.referenceCode && shortlistRefs.includes(maid.referenceCode));
   const missingShortlistRefs = useMemo(
@@ -702,6 +703,42 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
       : maid.photoDataUrl ? [maid.photoDataUrl] : [];
     return originals.map((photo, index) => index === 0 ? getPortraitPhoto(maid) : photo);
   }, [maid]);
+
+  useEffect(() => {
+    if (!maid || !isLoggedIn || !clientToken || photos.length === 0) {
+      setAuthenticatedPhotoUrls([]);
+      setAuthenticatedPhotosLoading(false);
+      return;
+    }
+
+    let active = true;
+    setAuthenticatedPhotoUrls([]);
+    setAuthenticatedPhotosLoading(true);
+    void Promise.allSettled(photos.map((_, photoIndex) =>
+      loadAuthenticatedMaidPhoto(
+        maid.referenceCode,
+        maid.agencyId,
+        clientToken,
+        refreshClientToken,
+        photoIndex,
+        "profile",
+      ).then((url) => {
+        if (active) {
+          setAuthenticatedPhotoUrls((current) => {
+            const next = [...current];
+            next[photoIndex] = url;
+            return next;
+          });
+        }
+      })
+    )).finally(() => { if (active) setAuthenticatedPhotosLoading(false); });
+
+    return () => { active = false; };
+  }, [clientToken, isLoggedIn, maid?.agencyId, maid?.referenceCode, maid?.updatedAt, photos]);
+
+  const displayPhotos = photos.map((photo, index) =>
+    isLoggedIn ? authenticatedPhotoUrls[index] || "" : photo,
+  );
 
   const otherLanguages = useMemo(() => {
     const allowedKeys = new Set<string>(fixedLanguageKeyMap.flatMap((item) => item.keys).map(String));
@@ -760,14 +797,11 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
     })
     .filter(Boolean) as Array<[string, string]>;
 
-  const passportOrTwoByTwoPhoto = photos[0] ?? "";
-  const fullBodyPhoto           = photos[1] ?? "";
-  const extraPhotos             = photos.slice(2);
+  const passportOrTwoByTwoPhoto = displayPhotos[0] ?? "";
+  const fullBodyPhoto           = displayPhotos[1] ?? "";
+  const extraPhotos             = displayPhotos.slice(2);
   const youtubeEmbedUrl         = getYouTubeEmbedUrl(maid.videoDataUrl);
   const hasVideoIntroduction    = Boolean(youtubeEmbedUrl || maid.videoDataUrl);
-
-  const storedClient       = getStoredClient() as (ReturnType<typeof getStoredClient> & { emailVerified?: boolean }) | null;
-  const canViewPrivateIntro = Boolean(isLoggedIn && storedClient?.emailVerified === true);
 
   const agencyName          = company?.company_name || company?.short_name || String(agencyContact?.companyName || "Agency");
   const agencyPhone         = company?.contact_phone || String(agencyContact?.phone || "");
@@ -782,7 +816,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
     ["Category",            String((agencyContact?.["indianMaidCategory"] ?? introduction["indianMaidCategory"] ?? skillsPreferences["indianMaidCategory"] ?? "N/A") as string | number | boolean)],
     ["Date of Birth",       formatDate(maid.dateOfBirth)],
     ["Place of Birth",      maid.placeOfBirth],
-    ["Height / Weight",     `${maid.height}cm / ${maid.weight}kg`],
+    ["Height / Weight",     `${Number(maid.height) > 0 ? `${maid.height}cm` : "N/A"} / ${Number(maid.weight) > 0 ? `${maid.weight}kg` : "N/A"}`],
     ["Religion",            maid.religion],
     ["Marital Status",      maid.maritalStatus],
     ["Children",            String(maid.numberOfChildren)],
@@ -810,13 +844,6 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
     ["Offday Comp.",     String(introduction?.offdayCompensation || "N/A")],
     ["Off-days/Month",   String(skillsPreferences?.offDaysPerMonth || "N/A")],
     ["Avail. Remark",    String(skillsPreferences?.availabilityRemark || "N/A")],
-  ];
-
-  const privateRows: Array<[string, string]> = [
-    ["Passport No.",     String(agencyContact?.passportNo || "N/A")],
-    ["Ages of Children", String(introduction?.agesOfChildren || "N/A")],
-    ["Maid Loan",        String(introduction?.maidLoan || "N/A")],
-    ["Private Info",     String(skillsPreferences?.privateInfo || "N/A")],
   ];
 
   // Filtered work areas for skills table
@@ -962,7 +989,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
                           <span className="rounded bg-black/60 px-1.5 py-0.5 text-[12px] text-white">View</span>
                         </span>
                       </>
-                    ) : <span className="text-sm text-black">No photo</span>}
+                    ) : <span className="text-sm text-black" aria-live="polite">{authenticatedPhotosLoading ? "Loading photo…" : "No photo"}</span>}
                   </button>
                 </div>
                 <div className="flex flex-col items-center gap-1">
@@ -977,7 +1004,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
                           <span className="rounded bg-black/60 px-1.5 py-0.5 text-[12px] text-white">View</span>
                         </span>
                       </>
-                    ) : <span className="text-sm text-black">No photo</span>}
+                    ) : <span className="text-sm text-black" aria-live="polite">{authenticatedPhotosLoading ? "Loading photo…" : "No photo"}</span>}
                   </button>
                 </div>
               </div>
@@ -1242,37 +1269,14 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
               )}
             </div>
 
-            {/* Private */}
-            <div className="rounded-lg border overflow-hidden">
-              <SectionHeader>Private Information</SectionHeader>
-              {canViewPrivateIntro ? (
-                <div className="grid grid-cols-[100px_1fr] sm:grid-cols-[130px_1fr] p-3 sm:p-4 text-sm">
-                  {privateRows.map(([label, value]) => <KVRow key={label} label={label} value={value} />)}
-                </div>
-              ) : (
-                <div className="p-4 text-base text-black">
-                  Private fields are hidden until employer login and email verification.
-                </div>
-              )}
-            </div>
           </div>
 
           {/* ── Public / Private introduction ── */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="rounded-lg border overflow-hidden">
-              <SectionHeader>Public Introduction</SectionHeader>
-              <p className="p-4 text-base whitespace-pre-wrap text-black leading-relaxed">
-                {publicIntro || "No public introduction added yet."}
-              </p>
-            </div>
-            {canViewPrivateIntro && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50/30 overflow-hidden">
-                <SectionHeader>Private Introduction</SectionHeader>
-                <p className="p-4 text-base whitespace-pre-wrap text-black leading-relaxed">
-                  {String(introduction?.intro || "—")}
-                </p>
-              </div>
-            )}
+          <div className="rounded-lg border overflow-hidden">
+            <SectionHeader>Public Introduction</SectionHeader>
+            <p className="p-4 text-base whitespace-pre-wrap text-black leading-relaxed">
+              {publicIntro || "No public introduction added yet."}
+            </p>
           </div>
 
           {/* Footer */}

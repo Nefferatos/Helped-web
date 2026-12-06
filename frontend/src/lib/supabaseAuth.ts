@@ -71,9 +71,29 @@ const getClientMe = async (accessToken: string) => {
 // TTL is 30 s — short enough to reflect profile updates promptly,
 // long enough to cover rapid navigation.
 let profileCache: { user: ClientUser; expiresAt: number } | null = null;
+let inflightProfileLoad: { token: string; promise: Promise<ClientUser> } | null = null;
 
 const clearProfileCache = () => {
   profileCache = null;
+};
+
+const loadAndCacheClientProfile = (token: string, force = false): Promise<ClientUser> => {
+  if (inflightProfileLoad?.token === token) return inflightProfileLoad.promise;
+  if (!force && profileCache && Date.now() < profileCache.expiresAt) {
+    return Promise.resolve(profileCache.user);
+  }
+
+  const request = getClientMe(token)
+    .then((client) => {
+      profileCache = { user: client, expiresAt: Date.now() + 30_000 };
+      saveClientAuth(token, client);
+      return client;
+    })
+    .finally(() => {
+      if (inflightProfileLoad?.promise === request) inflightProfileLoad = null;
+    });
+  inflightProfileLoad = { token, promise: request };
+  return request;
 };
 
 // ── Inflight deduplication ───────────────────────────────────────────────────
@@ -106,14 +126,14 @@ export const hasActiveClientSession = async () => {
 };
 
 export const finalizeClientLoginFromSupabase = async () => {
+  clearProfileCache();
   const token = await primeClientAuth();
   if (!token) {
     throw new Error("No Supabase session found. Please sign in again.");
   }
 
-  const client = await getClientMe(token);
+  const client = await loadAndCacheClientProfile(token, true);
   clearClientLogoutMarker();
-  profileCache = { user: client, expiresAt: Date.now() + 30_000 };
   saveClientAuth(token, client);
   return client;
 };
@@ -144,10 +164,7 @@ const _doSync = async (): Promise<ClientUser | null> => {
   }
 
   try {
-    const client = await getClientMe(token);
-    profileCache = { user: client, expiresAt: Date.now() + 30_000 };
-    saveClientAuth(token, client);
-    return client;
+    return await loadAndCacheClientProfile(token);
   } catch {
     // Network hiccup — return stored profile rather than logging the user out.
     const fallback = getStoredClient();

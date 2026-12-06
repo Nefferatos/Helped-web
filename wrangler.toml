@@ -23,10 +23,9 @@ id = "62a5ada5801547b5b0895fec94ab0b12"
 
 [vars]
 # Formal Command Center owner review is bound to the authenticated attheagency account.
-# Keep the legacy app_data/blob path active until the normalized Supabase tables
-# have been migrated. Enabling the normalized mode before migration can lock
-# every agency admin out of /api/agency-auth/login.
-SUPABASE_USE_NORMALIZED = "false"
+# Normalized storage is enabled only after the legacy snapshot and recent
+# agency sessions have been migrated and verified in Supabase.
+SUPABASE_USE_NORMALIZED = "true"
 ROLLING_ARRIVAL_REPORT_AGENCY_ID = "1"
 # Storage: "kv" uses the APP_DATA KV namespace above. Remove to fall back to Supabase.
 STORAGE_BACKEND = "supabase"
@@ -43,10 +42,9 @@ TELEGRAM_DIRECT_API_URL = "https://telegram-direct-api.onrender.com/api/telegram
 #   2. Run the one-time migration RPC (populates the normalized tables from the
 #      existing app_data blob):
 #        select public.migrate_helped_blob_to_normalized('<app_id>');
-#   3. THEN uncomment the line below and deploy.
+#   3. Deploy only after normalized table counts and session migration are verified.
 # (loadAgencyAdminAuthData now falls back to main data if the table is empty, but
 #  treat that as a seatbelt, not the plan — migrate first.)
-# SUPABASE_USE_NORMALIZED = "true"
 
 # Supabase — kept for client OAuth/phone JWT verification and AI conversation logs only.
 # Not used for app data when STORAGE_BACKEND=kv.

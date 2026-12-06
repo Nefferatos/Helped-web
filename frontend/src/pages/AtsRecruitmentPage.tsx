@@ -469,6 +469,7 @@ const AtsRecruitmentPage = () => {
   const { applicantId } = useParams<{ applicantId?: string }>();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState(search);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [deleteApplicantsOpen, setDeleteApplicantsOpen] = useState(false);
@@ -508,6 +509,11 @@ const AtsRecruitmentPage = () => {
   const [filters, setFilters] = useState<Record<string, unknown>>({});
   const [sort, setSort] = useState("qualificationScore:desc");
 
+  useEffect(() => {
+    const timeout = window.setTimeout(() => setDebouncedSearch(search), 250);
+    return () => window.clearTimeout(timeout);
+  }, [search]);
+
   // ─── Queries ────────────────────────────────────────────────────────────────
 
   const dashboardQuery = useQuery({
@@ -515,9 +521,11 @@ const AtsRecruitmentPage = () => {
     queryFn: fetchAtsDashboard,
   });
   const applicationsQuery = useQuery({
-    queryKey: ["ats-applications", search, sort, JSON.stringify(filters)],
+    queryKey: ["ats-applications", debouncedSearch, sort, JSON.stringify(filters)],
     queryFn: () =>
-      fetchAtsApplications({ q: search, filters, sort, page: 1, pageSize: 120 }),
+      fetchAtsApplications({ q: debouncedSearch, filters, sort, page: 1, pageSize: 120 }),
+    staleTime: 30_000,
+    placeholderData: (previousData) => previousData,
   });
   const presetsQuery = useQuery({
     queryKey: ["ats-presets"],
@@ -1794,7 +1802,8 @@ const AtsRecruitmentPage = () => {
               </div>
             ) : applicationsQuery.isLoading ? (
               /* Loading skeleton */
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 {Array.from({ length: 5 }).map((_, i) => (
                   <div key={i} className="flex items-center gap-4 rounded-xl border border-slate-100 p-4 animate-pulse">
                     <div className="h-4 w-4 rounded bg-slate-200" />
@@ -1807,7 +1816,8 @@ const AtsRecruitmentPage = () => {
                     <div className="h-8 w-24 rounded-lg bg-slate-200" />
                   </div>
                 ))}
-                <div className="flex items-center justify-center gap-2 pt-2">
+                </div>
+                <div role="status" aria-live="polite" className="flex w-full items-center justify-center gap-2 py-2">
                   <Loader2 className="h-4 w-4 animate-spin text-emerald-500" />
                   <p className="text-xs text-slate-400">Loading applicants…</p>
                 </div>
