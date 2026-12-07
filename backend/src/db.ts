@@ -116,17 +116,23 @@ const buildPoolCandidates = () => {
     })
   }
 
-  candidates.push({
-    label: 'DB_*',
-    config: {
-      user: localDbUser,
-      password: localDbPassword,
-      host: localDbHost,
-      port: localDbPort,
-      database: localDbName,
-      ssl: localDbSslEnabled ? { rejectUnauthorized: false } : undefined,
-    },
-  })
+  // DATABASE_URL is the production/Supabase connection source of truth. Do not
+  // silently fall through to the localhost defaults when it fails: that retries
+  // with unrelated credentials and obscures the real authentication error.
+  // DB_* is used only for explicitly configured local development without a URL.
+  if (!connectionString) {
+    candidates.push({
+      label: 'DB_*',
+      config: {
+        user: localDbUser,
+        password: localDbPassword,
+        host: localDbHost,
+        port: localDbPort,
+        database: localDbName,
+        ssl: localDbSslEnabled ? { rejectUnauthorized: false } : undefined,
+      },
+    })
+  }
 
   return candidates
 }

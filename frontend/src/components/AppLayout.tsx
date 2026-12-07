@@ -193,16 +193,6 @@ const navItems = [
     badgeKey: "unreadEnquiries" as const,
   },
   {
-    label: "Requests",
-    path: adminPath("/requests"),
-    icon: ClipboardList,
-    iconBg: "linear-gradient(145deg, #60A5FA, #2563EB)",
-    iconShadow: "0 4px 0 #1D4ED8, 0 6px 12px rgba(37,99,235,0.45)",
-    iconShadowActive: "0 2px 0 #1D4ED8, 0 3px 8px rgba(37,99,235,0.4)",
-    iconColor: "#fff",
-    badgeKey: "unreadRequests" as const,
-  },
-  {
     label: "Referral Leads",
     path: adminPath("/referral-leads"),
     icon: Users,

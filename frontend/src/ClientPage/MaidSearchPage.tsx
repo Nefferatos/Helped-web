@@ -3,7 +3,7 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { ChevronLeft, ChevronRight, Search, Star, X, Sparkles, Filter, Trash2, ExternalLink, CheckCircle2, Lock, Heart, Share2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { getMaidAge, getExperienceBucket, MaidProfile } from "@/lib/maids";
+import { getMaidAge, getExperienceBucket, getMaidPhotoPreviewUrl, MaidProfile } from "@/lib/maids";
 import { useMaidNewBadge } from "@/hooks/useMaidNewBadge";
 import { usePublicMaidCatalogVersion } from "@/lib/usePublicMaidCatalogVersion";
 import { toast } from "@/components/ui/sonner";
@@ -574,7 +574,7 @@ const LockedMaidCard = ({ maid, loginPath, disableHoverModal = false }: { maid: 
 };
 
 // ── Real maid card ────────────────────────────────────────────────────────────
-const MaidCard = ({
+export const MaidCard = ({
   maid, isShortlisted, onToggleShortlist, onShare, onNavigate, isLoggedIn, authToken, showCategory, disableHoverPopup = false,
 }: {
   maid: MaidProfile; isShortlisted: boolean; onToggleShortlist: (ref: string) => void;
@@ -582,8 +582,10 @@ const MaidCard = ({
 }) => {
   const [hovered, setHovered] = useState(false);
   const [clickedOpen, setClickedOpen] = useState(false);
+  const [heartPopping, setHeartPopping] = useState(false);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const heartPopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cardRef = useRef<HTMLElement>(null);
   const cardHoveredRef = useRef(false);
   const popupHoveredRef = useRef(false);
@@ -592,10 +594,12 @@ const MaidCard = ({
     return () => {
       if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
       if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+      if (heartPopTimerRef.current) clearTimeout(heartPopTimerRef.current);
     };
   }, []);
 
   const photo = getPrimaryPhoto(maid);
+  const previewPhoto = getMaidPhotoPreviewUrl(maid) || photo;
   const category = getMaidCategory(maid);
   const nationality = (maid.nationality || "").replace(/\s+maid$/i, "").trim();
   const displayLabel = showCategory && category ? category : (/^bangladesh$/i.test(nationality) ? "Bangladeshi" : nationality);
@@ -644,18 +648,18 @@ const MaidCard = ({
     <>
       <article
         ref={cardRef}
-        className="group flex min-w-0 flex-col overflow-hidden cursor-pointer transition-all rounded-none"
-        style={{ border:`1px solid ${C.green}`, background:"#fff", boxShadow:"0 2px 8px rgba(7,43,53,0.06)" }}
+        className="maid-search-card group flex min-w-0 flex-col overflow-hidden cursor-pointer transition-all rounded-none"
+        style={{ border:`1px solid ${C.green}`, borderRadius:0, background:"#fff" }}
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         onClick={handleCardClick}
       >
-        <div className="relative w-full overflow-hidden" style={{ background:"#f0f6f7", borderBottom:`1px solid ${C.yellow}` }}>
-          <Link className="block w-full" to={`/maids/${encodeURIComponent(maid.referenceCode)}`} onClick={onNavigate} aria-label={`Open ${displayLabel || "maid"} profile`}>
+        <div className="maid-search-card-photo relative w-full overflow-hidden" style={{ aspectRatio:"4 / 5", background:"linear-gradient(135deg,#d9f4f1 0%,#fff2bf 100%)", borderBottom:`3px solid ${C.yellow}` }}>
+          <Link className="absolute inset-0 block w-full" to={`/maids/${encodeURIComponent(maid.referenceCode)}`} state={{ maidProfile: maid }} onClick={onNavigate} aria-label={`Open ${displayLabel || "maid"} profile`}>
             {photo ? (
               isLoggedIn && authToken
                 ? <AuthenticatedSearchPhoto maid={maid} token={authToken} alt={maid.fullName || "Maid profile"} />
-                : <img src={photo} alt="Maid profile preview" className="block h-auto w-full object-contain blur-[7px]" loading="lazy" decoding="async" />
+                : <img src={previewPhoto} alt="Maid profile preview" className="block h-full w-full object-contain blur-[7px]" loading="lazy" decoding="async" fetchPriority="low" />
             ) : (
               <div className="flex min-h-48 w-full items-center justify-center" style={{ background:C.surface }}>
                 <svg className="h-8 w-8" style={{ color:C.border }} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>
@@ -664,29 +668,36 @@ const MaidCard = ({
               </div>
             )}
           </Link>
-          {isNewMaid && <span className="absolute right-2 top-2 rounded bg-rose-600 px-2 py-1 text-[10px] font-extrabold tracking-wide text-white shadow">NEW</span>}
+          {isNewMaid && <span className="absolute right-2 top-2 bg-rose-600 px-2 py-1 text-[10px] font-extrabold tracking-wide text-white shadow">NEW</span>}
         </div>
 
-        <div className="flex min-h-[108px] flex-col items-center justify-center gap-1 px-2 py-2 text-center" style={{ background:"#fff" }}>
+        <div className="maid-search-card-details flex min-h-[108px] flex-col items-center justify-center gap-1 px-2 py-2 text-center">
           {displayLabel && (
-            <p className="w-full truncate leading-tight font-bold" style={{ color:C.green, fontSize:14, lineHeight:1.3 }}>
+            <p className="maid-search-card-nationality w-full truncate leading-tight font-bold" style={{ fontSize:14, lineHeight:1.3 }}>
               {displayLabel}
             </p>
           )}
-          {typeLabel && <p className="w-full truncate leading-tight" style={{ color:C.text, fontSize:13, lineHeight:1.3 }}>{typeLabel}</p>}
-          <p className="w-full truncate leading-tight font-semibold" title={maid.fullName || "Maid name unavailable"} style={{ color:C.greenMid, fontSize:13, lineHeight:1.3 }}>{maid.fullName || "Name unavailable"}</p>
-          <p className="w-full truncate leading-tight" style={{ color:C.text, fontSize:12, lineHeight:1.3 }}>{age && age > 0 ? `${age} years old` : "Age unavailable"}</p>
+          {typeLabel && <p className="maid-search-card-type w-full truncate leading-tight" style={{ fontSize:13, lineHeight:1.3 }}>{typeLabel}</p>}
+          <p className="w-full truncate leading-tight font-extrabold" title={maid.fullName || "Maid name unavailable"} style={{ color:C.green, fontSize:14, lineHeight:1.3 }}>{maid.fullName || "Name unavailable"}</p>
+          <p className="w-full truncate leading-tight font-medium" style={{ color:C.text, fontSize:12, lineHeight:1.3 }}>{age && age > 0 ? `${age} years old` : "Age unavailable"}</p>
         </div>
-        <div className="grid h-12 grid-cols-2 border-t" style={{ borderColor:C.yellow, background:"#fff" }}>
+        <div className="maid-search-card-actions grid h-12 grid-cols-2 border-t" style={{ borderColor:C.yellow }}>
           <button type="button" aria-label={isShortlisted ? "Remove from shortlist" : "Add to shortlist"} aria-pressed={isShortlisted}
-            className="flex min-h-11 items-center justify-center text-teal-800 transition-colors hover:bg-amber-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-500"
-            onClick={(e) => { e.preventDefault(); e.stopPropagation(); onToggleShortlist(maid.referenceCode); }}>
-            <Heart size={23} strokeWidth={2} fill={isShortlisted ? C.yellow : "none"} color={isShortlisted ? C.dark : C.green} />
+            className="maid-search-card-action maid-search-card-shortlist flex min-h-11 items-center justify-center transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-500"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setHeartPopping(true);
+              if (heartPopTimerRef.current) clearTimeout(heartPopTimerRef.current);
+              heartPopTimerRef.current = setTimeout(() => setHeartPopping(false), 520);
+              onToggleShortlist(maid.referenceCode);
+            }}>
+            <Heart className={`maid-search-card-action-icon${heartPopping ? " shortlist-heart-pop" : ""}`} size={23} strokeWidth={2.8} fill={isShortlisted ? "#f43f5e" : "none"} color={isShortlisted ? "#be123c" : "#475569"} />
           </button>
           <button type="button" aria-label="Share maid profile"
-            className="flex min-h-11 items-center justify-center text-teal-800 transition-colors hover:bg-amber-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-500"
+            className="maid-search-card-action maid-search-card-share flex min-h-11 items-center justify-center transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-500"
             onClick={(e) => { e.preventDefault(); e.stopPropagation(); onShare?.(maid); }}>
-            <Share2 size={23} strokeWidth={2.5} />
+            <Share2 className="maid-search-card-action-icon" size={22} strokeWidth={2.7} />
           </button>
         </div>
       </article>
@@ -714,13 +725,13 @@ const MaidCard = ({
 // ════════════════════════════════════════════════════════════════════════════
 const ShortlistDialog = ({
   open, onOpenChange, shortlistRefs, shortlistedMaids, missingShortlistRefs,
-  onToggleShortlist, onShareMaid, isLoggedIn, loginPath, isIndianSubcategoryActive, isShortlistOpen, setIsShortlistOpen,
+  onToggleShortlist, onShareMaid, isLoggedIn, authToken, loginPath, isIndianSubcategoryActive, isShortlistOpen, setIsShortlistOpen,
 }: {
   open: boolean; onOpenChange: (v: boolean) => void;
   shortlistRefs: string[]; shortlistedMaids: MaidProfile[]; missingShortlistRefs: string[];
   onToggleShortlist: (ref: string) => void;
   onShareMaid: (maid: MaidProfile) => void;
-  isLoggedIn: boolean; loginPath: string; isIndianSubcategoryActive: boolean;
+  isLoggedIn: boolean; authToken: string | null; loginPath: string; isIndianSubcategoryActive: boolean;
   isShortlistOpen: boolean; setIsShortlistOpen: (v: boolean) => void;
 }) => {
   const [confirmClear, setConfirmClear] = useState(false);
@@ -964,7 +975,6 @@ const MaidSearchPage = ({
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [authReady, setAuthReady] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [isShortlistOpen, setIsShortlistOpen] = useState(false);
   const [shortlistRefs, setShortlistRefs] = useState<string[]>(() => getSavedShortlistRefs());
   const shortlist = useMemo(() => new Set(shortlistRefs), [shortlistRefs]);
   const [authToken, setAuthToken] = useState<string | null>(() => getClientToken());
@@ -1098,15 +1108,6 @@ const MaidSearchPage = ({
   const pagedMaids = filteredMaids.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const pages = pageNumbers(page, totalPages);
 
-  const shortlistedMaids = useMemo(
-    () => shortlistRefs.map((ref) => allMaids.find((m) => m.referenceCode === ref)).filter((m): m is MaidProfile => Boolean(m)),
-    [allMaids, shortlistRefs]
-  );
-  const missingShortlistRefs = useMemo(
-    () => shortlistRefs.filter((ref) => !shortlistedMaids.some((m) => m.referenceCode === ref)),
-    [shortlistRefs, shortlistedMaids]
-  );
-
   const activeFilterCount = useMemo(() => {
     if (advancedFilters) {
       let c = 0;
@@ -1197,11 +1198,11 @@ const MaidSearchPage = ({
 
   // ── Sidebar ──────────────────────────────────────────────────────────────
   const SidebarContent = () => (
-    <div className="space-y-0">
-      <div className="overflow-hidden" style={{ border:`1px solid ${C.border}`, boxShadow:"0 2px 12px rgba(7,43,53,0.08)" }}>
+    <div className="maid-search-sidebar space-y-0">
+      <div className="maid-search-sidebar-panel overflow-hidden">
         {/* Header */}
-        <div className="px-4 py-3" style={{ background:`linear-gradient(135deg, ${C.dark} 0%, ${C.darkMid} 100%)`, position:"relative" }}>
-          <div style={{ position:"absolute", left:0, top:0, bottom:0, width:4, background:`linear-gradient(180deg, ${C.yellowWarm}, ${C.yellow})` }} />
+        <div className="maid-search-sidebar-header px-4 py-3">
+          <div className="maid-search-sidebar-accent" />
           <div className="flex items-center gap-2 pl-2">
             <Search className="h-3.5 w-3.5" style={{ color:C.yellow }} />
             <p className="text-sm font-black tracking-wide" style={{ color:C.white, letterSpacing:"0.05em" }}>
@@ -1220,7 +1221,7 @@ const MaidSearchPage = ({
               onChange={(e) => setFilters((p) => ({ ...p, keyword:e.target.value }))}
               onKeyDown={(e) => e.key === "Enter" && handleSearch()}
               placeholder="Filipino maid, baby sitter…"
-              className="w-full pl-8 pr-3 py-2 text-sm focus:outline-none transition-colors"
+              className="maid-search-sidebar-keyword w-full pl-8 pr-3 py-2 text-sm focus:outline-none transition-colors"
               style={{ border:`1.5px solid ${C.border}`, background:C.surface, color:C.text }}
             />
           </div>
@@ -1231,7 +1232,7 @@ const MaidSearchPage = ({
             <div className="space-y-0 overflow-hidden" style={{ border:`1px solid ${C.border}` }}>
               {MAID_TYPES.map((type, i) => (
                 <label key={type}
-                  className="flex cursor-pointer items-center gap-2.5 px-3 py-2 transition-colors"
+                  className={`maid-search-sidebar-type-option flex cursor-pointer items-center gap-2.5 px-3 py-2 transition-colors${filters.maidType === type ? " is-selected" : ""}`}
                   style={{
                     background: filters.maidType === type ? C.dark : C.white,
                     color: filters.maidType === type ? C.white : C.text,
@@ -1259,7 +1260,7 @@ const MaidSearchPage = ({
             <label className="mb-1.5 block text-xs font-black uppercase tracking-wide" style={{ color:C.textMuted }}>Nationality</label>
             <div className="relative">
               <select
-                className="w-full appearance-none px-3 py-2 text-sm pr-8 focus:outline-none transition-colors"
+                className="maid-search-sidebar-select w-full appearance-none px-3 py-2 text-sm pr-8 focus:outline-none transition-colors"
                 style={{
                   border:`1.5px solid ${filters.nationality!=="No Preference" ? C.green : C.border}`,
                   background: filters.nationality!=="No Preference" ? C.dark : C.white,
@@ -1283,7 +1284,7 @@ const MaidSearchPage = ({
             <label className="mb-1.5 block text-xs font-black uppercase tracking-wide" style={{ color:C.textMuted }}>Language</label>
             <div className="relative">
               <select
-                className="w-full appearance-none px-3 py-2 text-sm pr-8 focus:outline-none transition-colors"
+                className="maid-search-sidebar-select w-full appearance-none px-3 py-2 text-sm pr-8 focus:outline-none transition-colors"
                 style={{
                   border:`1.5px solid ${filters.language!=="No Preference" ? C.green : C.border}`,
                   background: filters.language!=="No Preference" ? C.dark : C.white,
@@ -1304,7 +1305,7 @@ const MaidSearchPage = ({
 
           {/* Search button */}
           <button type="button" onClick={handleSearch}
-            className="flex w-full items-center justify-center gap-2 py-2.5 text-sm font-black uppercase tracking-widest transition-all hover:opacity-90 active:scale-[0.99]"
+            className="maid-search-sidebar-submit flex w-full items-center justify-center gap-2 py-2.5 text-sm font-black uppercase tracking-widest transition-all"
             style={{ background:`linear-gradient(135deg, ${C.yellow}, ${C.yellowWarm})`, color:C.dark }}>
             <Search className="h-3.5 w-3.5" />
             Search Maids
@@ -1327,8 +1328,8 @@ const MaidSearchPage = ({
       </div>
 
       {/* Quick links */}
-      <div className="mt-3 overflow-hidden" style={{ border:`1px solid ${C.border}`, boxShadow:"0 2px 8px rgba(7,43,53,0.06)" }}>
-        <div className="px-3 py-2" style={{ borderBottom:`1px solid ${C.border}`, background:C.surface }}>
+      <div className="maid-search-sidebar-categories mt-3 overflow-hidden">
+        <div className="maid-search-sidebar-category-heading px-3 py-2">
           <p className="text-xs font-black uppercase tracking-wide" style={{ color:C.textMuted }}>Browse by Category</p>
         </div>
         <div style={{ background:C.white }}>
@@ -1337,7 +1338,7 @@ const MaidSearchPage = ({
             const isActive = !!quickLink && quickLink === linkKey;
             return (
               <button key={label} onClick={() => handleQuickLink(label)}
-                className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors"
+                className={`maid-search-sidebar-category flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors${isActive ? " is-active" : ""}`}
                 style={{
                   background: isActive ? `linear-gradient(135deg, ${C.dark}, ${C.darkMid})` : C.white,
                   color: isActive ? C.white : C.textMuted,
@@ -1498,11 +1499,11 @@ const MaidSearchPage = ({
                 {shortlistRefs.length === 1 ? "maid" : "maids"} shortlisted
               </span>
             </div>
-            <button type="button" onClick={() => setIsShortlistOpen(true)}
+            <Link to="/client/shortlist"
               className="text-xs font-black uppercase tracking-wider transition-colors"
               style={{ color:C.green, borderBottom:`1.5px solid ${C.green}`, paddingBottom:1, background:"none", border:"none", cursor:"pointer" }}>
               View Shortlist →
-            </button>
+            </Link>
           </div>
 
           {/* Results header */}
@@ -1584,21 +1585,6 @@ const MaidSearchPage = ({
             </div>
           )}
 
-          {/* ── Improved Shortlist Dialog ── */}
-          <ShortlistDialog
-            open={isShortlistOpen}
-            onOpenChange={setIsShortlistOpen}
-            shortlistRefs={shortlistRefs}
-            shortlistedMaids={shortlistedMaids}
-            missingShortlistRefs={missingShortlistRefs}
-            onToggleShortlist={handleToggleShortlist}
-            onShareMaid={handleShareMaid}
-            isLoggedIn={isLoggedIn}
-            loginPath={loginPath}
-            isIndianSubcategoryActive={isIndianSubcategoryActive}
-            isShortlistOpen={isShortlistOpen}
-            setIsShortlistOpen={setIsShortlistOpen}
-          />
         </main>
       </div>
       {!embedded && <PublicSiteFooter />}
@@ -1648,6 +1634,9 @@ const QUICK_LINKS = {
   indian:"Indian Maid", mizoram:"Mizoram Maid", darjeeling:"Darjeeling Maid",
   manipur:"Manipur Maid", punjabi:"Punjabi Maid", sriLankan:"Sri Lankan Maid",
   cambodian:"Cambodian Maid", bangladeshi:"Bangladeshi Maid",
+  elderlyCare:"Elderly Care", infantCare:"Infant Care", dementiaCare:"Dementia Care",
+  strokeCare:"Stroke Care", specialNeeds:"Special Needs", nursingCare:"Nursing Care Skills",
+  partTime:"Part-time Maids",
 } as const;
 
 type QuickLinkKey = keyof typeof QUICK_LINKS;
@@ -1922,8 +1911,23 @@ const matchesQuickLink = (maid: MaidProfile, quickLink: QuickLinkKey) => {
     case "sriLankan": return normalizeNationality(String(maid.nationality||""))==="Sri Lankan";
     case "cambodian": return normalizeNationality(String(maid.nationality||""))==="Cambodian";
     case "bangladeshi": return normalizeNationality(String(maid.nationality||""))==="Bangladeshi";
+    case "elderlyCare": return matchesQuickDuty(maid,["elderly","elder","disabled"]);
+    case "infantCare": return matchesQuickDuty(maid,["infant","baby","newborn"]);
+    case "dementiaCare": return matchesQuickDuty(maid,["dementia","alzheimer"]);
+    case "strokeCare": return matchesQuickDuty(maid,["stroke"]);
+    case "specialNeeds": return matchesQuickDuty(maid,["special needs","autism","down syndrome"]);
+    case "nursingCare": return matchesQuickDuty(maid,["nursing","catheter","insulin","wound"]);
+    case "partTime": return normalizeStr(maid.type).includes("part-time")||normalizeStr(maid.type).includes("part time");
     default: return true;
   }
+};
+
+const matchesQuickDuty = (maid: MaidProfile, terms: string[]) => {
+  const details = [
+    ...Object.keys(maid.workAreas || {}),
+    ...Object.values((maid.skillsPreferences as Record<string, unknown>) || {}).map(String),
+  ].join(" ").toLowerCase();
+  return terms.some((term) => details.includes(term));
 };
 
 // ── UI helpers ─────────────────────────────────────────────────────────────────
@@ -1938,6 +1942,7 @@ const AuthenticatedSearchPhoto = ({ maid, token, alt }: {
   const [loadedPhoto, setLoadedPhoto] = useState<{ token: string; url: string } | null>(null);
   const [failed, setFailed] = useState(false);
   const originalUrl = loadedPhoto?.token === token ? loadedPhoto.url : null;
+  const previewUrl = getMaidPhotoPreviewUrl(maid);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -1959,13 +1964,11 @@ const AuthenticatedSearchPhoto = ({ maid, token, alt }: {
   }, [maid.agencyId, maid.referenceCode, token]);
 
   return <span ref={hostRef} className="relative block w-full overflow-hidden" style={{ aspectRatio:"4 / 5", background:"#edf3f4" }}>
-    {originalUrl ? (
-      <img src={originalUrl} alt={alt} className="absolute inset-0 block h-full w-full object-contain" loading="eager" decoding="async" />
-    ) : failed ? (
-      <div className="absolute inset-0 flex items-center justify-center text-xs" style={{ color:C.textMuted }}>Photo unavailable</div>
-    ) : (
-      <div aria-label="Loading photo" className="absolute inset-0 animate-pulse" style={{ background:"linear-gradient(110deg,#eef3f4 30%,#e5edef 50%,#eef3f4 70%)" }} />
-    )}
+    {previewUrl && <img src={previewUrl} alt={alt} aria-hidden={Boolean(originalUrl)} className="absolute inset-0 block h-full w-full object-contain" loading="lazy" decoding="async" fetchPriority="low" />}
+    {originalUrl && <img src={originalUrl} alt={alt} className="absolute inset-0 block h-full w-full object-contain" loading="eager" decoding="async" />}
+    {!previewUrl && !originalUrl && (failed
+      ? <div className="absolute inset-0 flex items-center justify-center text-xs" style={{ color:C.textMuted }}>Photo unavailable</div>
+      : <div aria-label="Loading photo" className="absolute inset-0 animate-pulse" style={{ background:"linear-gradient(110deg,#eef3f4 30%,#e5edef 50%,#eef3f4 70%)" }} />)}
   </span>;
 };
 

@@ -96,7 +96,8 @@ const AiDirectMarketingPage = lazyRoute(() => import("@/pages/AiDirectMarketingP
 const AiHrInterviewerPage = lazyRoute(() => import("@/pages/AiHrInterviewerPage"));
 const ClientEmployerLogin = lazyRoute(() => import("@/ClientPage/ClientEmployerLogin"));
 const ClientSupportChat = lazyRoute(() => import("@/ClientPage/ClientSupportChat"));
-const ClientDashboard = lazyRoute(() => import("@/ClientPage/ClientDashboard"));
+const ClientAccountDashboard = lazyRoute(() => import("@/ClientPage/ClientAccountDashboard"));
+const ClientShortlistPage = lazyRoute(() => import("@/ClientPage/ClientShortlistPage"));
 const ClientHistoryPage = lazyRoute(() => import("@/ClientPage/ClientHistoryPage"));
 const ClientMaidsPage = lazyRoute(() => import("@/ClientPage/ClientMaidsPage"));
 const MaidSearchPage = lazyRoute(() => import("@/ClientPage/MaidSearchPage"));
@@ -435,7 +436,8 @@ const App = () => {
               <Route path="profile" element={withRouteLoader(<ClientProfilePage />)} />
               <Route path="history" element={<Navigate to="/client/profile" replace />} />
               {/* Keep existing dashboard route working */}
-              <Route path="dashboard" element={withRouteLoader(<ClientDashboard />)} />
+              <Route path="dashboard" element={withRouteLoader(<ClientAccountDashboard />)} />
+              <Route path="shortlist" element={withRouteLoader(<ClientShortlistPage />)} />
             </Route>
 
             <Route path="/hire/:refCode" element={withRouteLoader(<HiringProcessPage />)} />

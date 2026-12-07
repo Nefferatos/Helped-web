@@ -70,6 +70,22 @@ const calcAge = (dob?: string) => {
   return age;
 };
 
+const getBiodataDateOfBirth = (maid: MaidProfile) => {
+  const intro = (maid.introduction ?? {}) as Record<string, unknown>;
+  const agency = (maid.agencyContact ?? {}) as Record<string, unknown>;
+  const candidates = [maid.dateOfBirth, intro.dateOfBirth, intro.date_of_birth, agency.dateOfBirth, agency.date_of_birth];
+  const value = candidates.find((candidate) => {
+    const text = String(candidate ?? "").trim();
+    return text && !/^(?:n\/?a|unknown|not available|not provided|-)$/i.test(text);
+  });
+  return value == null ? "" : String(value).trim();
+};
+
+const getBiodataAge = (maid: MaidProfile, dateOfBirth: string) => {
+  const savedAge = Number(maid.age);
+  return Number.isFinite(savedAge) && savedAge > 0 ? savedAge : calcAge(dateOfBirth);
+};
+
 const yesNo = (v: boolean) => (v ? "Yes" : "No");
 
 const encodeBase64Utf8 = (value: string) => {
@@ -147,7 +163,8 @@ const getPrimaryPhoto = (maid: MaidProfile) =>
     : maid.photoDataUrl || "";
 
 const getSectionRows = (maid: MaidProfile) => {
-  const age = calcAge(maid.dateOfBirth);
+  const dateOfBirth = getBiodataDateOfBirth(maid);
+  const age = getBiodataAge(maid, dateOfBirth);
   const skills = (maid.skillsPreferences as Record<string, unknown>) || {};
   const intro = (maid.introduction as Record<string, unknown>) || {};
   const workAreas = (maid.workAreas as Record<string, unknown>) || {};
@@ -163,7 +180,7 @@ const getSectionRows = (maid: MaidProfile) => {
         ["Status", maid.status || "available"],
         ["Type", maid.type],
         ["Nationality", maid.nationality],
-        ["Date of Birth", fmtDate(maid.dateOfBirth)],
+        ["Date of Birth", fmtDate(dateOfBirth)],
         ["Age", age === null ? "N/A" : `${age}`],
         ["Place of Birth", maid.placeOfBirth],
         ["Religion", maid.religion],
@@ -255,7 +272,8 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
 
   const photoSrc = photos[1] || photos[0] || "";
 
-  const age = calcAge(maid.dateOfBirth);
+  const dateOfBirth = getBiodataDateOfBirth(maid);
+  const age = getBiodataAge(maid, dateOfBirth);
   const importPayloadBase64 = encodeBase64Utf8(JSON.stringify(buildImportPayloadWithPhoto(maid)));
 
   // ── Work-area rows ──────────────────────────────────────────────────────
@@ -538,7 +556,7 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
 <div class="profile-hero">
   <div class="fields">
     <div class="field-row"><span class="field-num">1.</span><span class="field-label">Name:</span><span class="field-value">${esc(maid.fullName)}</span></div>
-    <div class="field-row"><span class="field-num">2.</span><span class="field-label">Date of birth:</span><span class="field-value" style="max-width:130px;">${esc(fmtDate(maid.dateOfBirth))}</span><span style="margin:0 8px;">Age:</span><span class="field-value" style="max-width:45px;">${age ?? ""}</span></div>
+    <div class="field-row"><span class="field-num">2.</span><span class="field-label">Date of birth:</span><span class="field-value" style="max-width:130px;">${esc(fmtDate(dateOfBirth))}</span><span style="margin:0 8px;">Age:</span><span class="field-value" style="max-width:45px;">${age ?? ""}</span></div>
     <div class="field-row"><span class="field-num">3.</span><span class="field-label">Place of birth:</span><span class="field-value">${esc(maid.placeOfBirth ?? "")}</span></div>
     <div class="field-row"><span class="field-num">4.</span><span class="field-label">Height &amp; weight:</span><span class="field-value" style="max-width:65px;">${esc(String(maid.height ?? ""))}</span><span style="margin:0 4px;">cm</span><span class="field-value" style="max-width:65px;">${esc(String(maid.weight ?? ""))}</span><span style="margin-left:4px;">kg</span></div>
     <div class="field-row"><span class="field-num">5.</span><span class="field-label">Nationality:</span><span class="field-value">${esc((maid.nationality ?? "").replace(/\s*maid$/i, ""))}</span></div>
@@ -765,7 +783,8 @@ const downloadBlob = (filename: string, blob: Blob) => {
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  // Keep the object URL alive long enough for the browser to begin the download.
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 };
 
 export const exportMaidProfileToWord = (maid: MaidProfile) => {
@@ -884,7 +903,7 @@ const injectRemarksPageBreaks = (
 
 // ── Render the MOM HTML biodata into a hidden iframe, capture with html2canvas,
 //    then slice into A4 pages using .page-break element positions as boundaries.
-const exportMaidProfileViaCanvas = async (maid: MaidProfile): Promise<boolean> => {
+const exportMaidProfileViaCanvas = async (maid: MaidProfile): Promise<Blob | null> => {
   try {
     const [html2canvas, JsPDF] = await Promise.all([loadHtml2Canvas(), loadJsPdf()]);
 
@@ -1028,18 +1047,18 @@ const exportMaidProfileViaCanvas = async (maid: MaidProfile): Promise<boolean> =
       subject: `MAID_PROFILE_JSON_BASE64:${encodeBase64Utf8(JSON.stringify(buildImportPayloadWithPhoto(maid)))}`,
       creator: "Helped Maid Portal",
     });
-    pdf.save(`${maid.referenceCode || maid.fullName}-bio-data.pdf`);
-    return true;
+    const blob = pdf.output("blob");
+    return blob;
   } catch (err) {
     console.error("Canvas PDF export failed:", err);
-    return false;
+    return null;
   }
 };
 
-export const exportMaidProfileToPdf = async (maid: MaidProfile) => {
+export const createMaidProfilePdf = async (maid: MaidProfile): Promise<Blob> => {
   // Primary: render the MOM HTML biodata via canvas → jsPDF (same layout as print)
-  const canvasOk = await exportMaidProfileViaCanvas(maid);
-  if (canvasOk) return;
+  const canvasPdf = await exportMaidProfileViaCanvas(maid);
+  if (canvasPdf) return canvasPdf;
 
   // Fallback: pdf-lib text export + HTML print window (original behaviour)
   const { PDFDocument, StandardFonts, rgb } = await loadPdfLib();
@@ -1147,64 +1166,13 @@ export const exportMaidProfileToPdf = async (maid: MaidProfile) => {
   });
 
   const bytes = await pdf.save({ useObjectStreams: false });
-  downloadBytes(`${maid.referenceCode || maid.fullName}-bio-data.pdf`, bytes, "application/pdf");
+  const exactBytes = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  return new Blob([exactBytes], { type: "application/pdf" });
+};
 
-  // Also open the fully-styled HTML layout in a print window
-  const html = buildMomBiodataHtml(maid);
-  const printStyle = `
-    <style>
-      @page { size: A4; margin: 10mm 12mm; }
-      @media print {
-        body { padding: 0 !important; }
-        .page-break {
-          page-break-before: always;
-          break-before: page;
-          padding-top: 0;
-        }
-        .page-break:first-of-type {
-          page-break-before: avoid;
-          break-before: avoid;
-        }
-      }
-    </style>
-  `;
-  const htmlWithPrint = html.replace("</head>", `${printStyle}</head>`);
-
-  const printIframe = document.createElement("iframe");
-  printIframe.style.cssText =
-    "position:fixed;top:0;left:0;width:100%;height:100%;border:none;z-index:99999;opacity:0;pointer-events:none;";
-  document.body.appendChild(printIframe);
-
-  const cleanup = () => setTimeout(() => { if (printIframe.parentNode) document.body.removeChild(printIframe); }, 3000);
-
-  printIframe.onload = () => {
-    try {
-      const iframeDoc = printIframe.contentDocument || printIframe.contentWindow?.document;
-      if (!iframeDoc) { cleanup(); return; }
-      iframeDoc.open();
-      iframeDoc.write(htmlWithPrint);
-      iframeDoc.close();
-
-      const iframeImages = Array.from(iframeDoc.images);
-      Promise.all(
-        iframeImages.map(
-          (img) => new Promise<void>((res) => {
-            if (img.complete) { res(); return; }
-            img.onload = () => res();
-            img.onerror = () => res();
-          })
-        )
-      ).then(() => {
-        printIframe.contentWindow?.focus();
-        printIframe.contentWindow?.print();
-        cleanup();
-      });
-    } catch {
-      cleanup();
-    }
-  };
-
-  printIframe.src = "about:blank";
+export const exportMaidProfileToPdf = async (maid: MaidProfile) => {
+  const blob = await createMaidProfilePdf(maid);
+  downloadBlob(`${maid.referenceCode || maid.fullName}-bio-data.pdf`, blob);
 };
 
 export const exportMaidProfilesToPdf = async (maids: MaidProfile[]) => {

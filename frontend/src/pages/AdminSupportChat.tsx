@@ -823,9 +823,11 @@ const AdminSupportChat = () => {
         lastMessageSignatureRef.current = nextSig;
         setMessages(nextMessages);
       }
-      setConversations((prev) =>
-        prev.map((item) => item.key === conversation.key && item.unreadCount > 0 ? { ...item, unreadCount: 0 } : item),
-      );
+      if (!nextMessages.some((message) => message.senderRole === "client" && !message.readByAgency)) {
+        setConversations((prev) =>
+          prev.map((item) => item.key === conversation.key && item.unreadCount > 0 ? { ...item, unreadCount: 0 } : item),
+        );
+      }
     } catch (error) {
       const message = (error as { name?: string }).name === "AbortError"
         ? "Server is not responding. Please try again."
@@ -924,7 +926,11 @@ const AdminSupportChat = () => {
                   description: next.message.length > 90 ? `${next.message.slice(0, 90)}...` : next.message,
                 });
               }
-              scheduleConversationRefresh();
+              if (isActive && document.visibilityState === "visible" && next.senderRole === "client" && current) {
+                void loadMessages(current, true);
+              } else {
+                scheduleConversationRefresh();
+              }
             },
           });
         } catch {

@@ -27,6 +27,8 @@ const photoCacheKey = (
   variant: "card" | "profile",
 ) => `${token}:${agencyId ?? ""}:${referenceCode}:${photoIndex}:${variant}`;
 
+const alternateVariant = (variant: "card" | "profile") => variant === "card" ? "profile" : "card";
+
 const decodeDataUrlToObjectUrl = async (dataUrl: string) => {
   const blob = await (await fetch(dataUrl)).blob();
   const objectUrl = URL.createObjectURL(blob);
@@ -65,7 +67,7 @@ const runBatch = async (requests: PhotoRequest[]) => {
     }
     if (!response.ok) throw new Error(`Could not load authenticated maid photos (${response.status})`);
     const data = await response.json() as { photos?: Record<string, string> };
-    const decodedResults = await Promise.all(requests.map(async (request) => {
+    await Promise.all(requests.map(async (request) => {
       try {
         const dataUrl = data.photos?.[`${request.referenceCode}:${request.photoIndex}`]
           ?? (request.photoIndex === 0 ? data.photos?.[request.referenceCode] : undefined);
@@ -83,21 +85,13 @@ const runBatch = async (requests: PhotoRequest[]) => {
           cachedPhotos.delete(oldestKey);
           if (oldestUrl) URL.revokeObjectURL(oldestUrl);
         }
-        return { request, objectUrl };
+        // Publish each card as soon as its own image is decoded. Waiting for
+        // the slowest image in the batch kept every other card blank.
+        request.resolve(objectUrl);
       } catch (error) {
-        return {
-          request,
-          error: error instanceof Error ? error : new Error("Could not decode maid photo"),
-        };
+        request.reject(error instanceof Error ? error : new Error("Could not decode maid photo"));
       }
     }));
-    // Decode every image in this batch before publishing any URLs. Cards from
-    // the same results page therefore appear together instead of popping in
-    // one by one as each individual decode finishes.
-    decodedResults.forEach((result) => {
-      if ("error" in result) result.request.reject(result.error);
-      else result.request.resolve(result.objectUrl);
-    });
   } catch (error) {
     const failure = error instanceof Error ? error : new Error("Could not load authenticated maid photo");
     requests.forEach((request) => request.reject(failure));
@@ -140,8 +134,20 @@ export const loadAuthenticatedMaidPhoto = (
     cachedPhotos.set(cacheKey, cached);
     return Promise.resolve(cached);
   }
+  // Search cards and maid profiles show the same photo bytes at different
+  // sizes. Reuse a decoded URL across those views to avoid another request
+  // during the transition from search results into a profile.
+  const siblingKey = photoCacheKey(token, agencyId, referenceCode, photoIndex, alternateVariant(variant));
+  const siblingCached = cachedPhotos.get(siblingKey);
+  if (siblingCached) {
+    cachedPhotos.delete(siblingKey);
+    cachedPhotos.set(siblingKey, siblingCached);
+    return Promise.resolve(siblingCached);
+  }
   const pending = pendingPhotos.get(cacheKey);
   if (pending) return pending;
+  const siblingPending = pendingPhotos.get(siblingKey);
+  if (siblingPending) return siblingPending;
 
   const promise = new Promise<string>((resolve, reject) => {
     queuedPhotos.set(cacheKey, { referenceCode, agencyId, photoIndex, variant, token, refreshToken, cacheKey, resolve, reject });

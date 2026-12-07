@@ -12,13 +12,13 @@ interface Props {
 }
 
 /**
- * The office address already published in the site footer.
+ * Office address used to pin the landing page map and Maps links.
  *
  * The stored agency profile currently holds only "Singapore", which would drop
  * the map pin in the middle of the country instead of on the office. Once the
  * profile address is filled in, this can be sourced from `/api/company`.
  */
-const OFFICE_ADDRESS = "3 Jalan Kukoh, #01-115, Singapore 161003";
+const OFFICE_ADDRESS = "118 Aljunied Avenue 2, #03-104, Singapore 380118";
 
 /**
  * Google review request for the employer portal. The portal audience is existing
@@ -45,9 +45,6 @@ const ClientReviewRequest = ({ agencyName = "AT The Agency", address = OFFICE_AD
   const query = address.trim() || agencyName;
   const embedUrl = buildGoogleMapsEmbedUrl(query);
   const rateUrl = buildGoogleRateUrl({ query, placeId, reviewUrl });
-  // A short link or Place ID opens the star picker directly; without either we
-  // can only send the customer to the Maps listing.
-  const opensReviewDirectly = Boolean(reviewUrl || placeId);
 
   if (!isVisible) return null;
 
@@ -57,7 +54,7 @@ const ClientReviewRequest = ({ agencyName = "AT The Agency", address = OFFICE_AD
       aria-labelledby="review-request-heading"
       style={{
         background: "linear-gradient(135deg,#0B3340 0%,#0E4E5E 55%,#176B7E 100%)",
-        padding: "72px 0",
+        padding: "72px 0 0",
         position: "relative",
         overflow: "hidden",
       }}
@@ -194,12 +191,6 @@ const ClientReviewRequest = ({ agencyName = "AT The Agency", address = OFFICE_AD
           allowFullScreen
           style={{ display: "block", width: "100%", height: "clamp(320px, 45vw, 480px)", border: 0 }}
         />
-
-        {!opensReviewDirectly ? (
-          <p style={{ color: "rgba(255,255,255,0.45)", margin: "16px 24px 0", textAlign: "center" }}>
-            Opens the Google Maps listing for {query} — tap &ldquo;Write a review&rdquo;.
-          </p>
-        ) : null}
       </div>
     </section>
   );

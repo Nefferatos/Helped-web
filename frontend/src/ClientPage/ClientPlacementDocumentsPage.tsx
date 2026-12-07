@@ -34,17 +34,22 @@ export default function ClientPlacementDocumentsPage() {
   const [uploadCategory, setUploadCategory] = useState<Record<string, string>>({});
 
   const loadPlacements = useCallback(async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20_000);
     setLoading(true);
     setLoadError("");
     try {
-      const response = await fetch("/api/client/placements", { headers: getClientAuthHeaders(), cache: "no-store" });
+      const response = await fetch("/api/client/placements", { headers: getClientAuthHeaders(), cache: "no-store", signal: controller.signal });
       const payload = await response.json().catch(() => ({})) as { placements?: Placement[]; accountLinked?: boolean; error?: string };
       if (!response.ok) throw new Error(payload.error || "Could not load your placement documents");
       setPlacements(payload.placements ?? []);
       setAccountLinked(payload.accountLinked !== false);
     } catch (error) {
-      setLoadError(error instanceof Error ? error.message : "Could not load your placement documents");
+      setLoadError(error instanceof Error && error.name === "AbortError"
+        ? "Loading took longer than expected. Please try again."
+        : error instanceof Error ? error.message : "Could not load your placement documents");
     } finally {
+      clearTimeout(timeout);
       setLoading(false);
     }
   }, []);

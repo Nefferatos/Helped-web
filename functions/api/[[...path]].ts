@@ -167,6 +167,9 @@ interface EnquiryRecord {
   /** Set once an agency staff member has opened the enquiries inbox. */
   viewedAt?: string;
   agencyId?: number;
+  maidReferenceCode?: string;
+  maidName?: string;
+  source?: "maid_profile";
 }
 
 interface ClientRecord {
@@ -182,6 +185,15 @@ interface ClientRecord {
   emailVerificationExpiresAt?: string;
   emailVerificationSentAt?: string;
   profileImageUrl?: string;
+  maidPreferences?: {
+    maidType?: string;
+    nationality?: string;
+    ageGroup?: string;
+    language?: string;
+    otherRequirements?: string;
+    emailAlerts?: boolean;
+    alertFrequency?: string;
+  };
   createdAt: string;
 }
 
@@ -4536,6 +4548,7 @@ const toSafeClient = (client: ClientRecord) => ({
   email: client.email,
   emailVerified: Boolean(client.emailVerified),
   profileImageUrl: client.profileImageUrl ?? "",
+  maidPreferences: client.maidPreferences ?? {},
   createdAt: client.createdAt,
 });
 
@@ -11742,6 +11755,7 @@ app.delete(
 );
 
 app.get("/api/enquiries", requireAgencyAdminAuth, async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const search = c.req.query("search")?.trim().toLowerCase();
   const page = Math.max(1, Number(c.req.query("page") ?? "1") || 1);
   const pageSize = Math.min(500, Math.max(1, Number(c.req.query("pageSize") ?? "50") || 50));
@@ -11774,6 +11788,7 @@ app.get("/api/enquiries", requireAgencyAdminAuth, async (c) => {
     enquiries = data.enquiries;
     clients = data.clients;
   }
+  enquiries = enquiries.filter((item) => item.agencyId == null || item.agencyId === admin.agencyId);
   enquiries.sort((l, r) => r.id - l.id);
   if (search) {
     enquiries = enquiries.filter((item) =>
@@ -11856,6 +11871,7 @@ app.post("/api/enquiries", async (c) => {
     email?: string;
     phone?: string;
     message?: string;
+    maidReferenceCode?: string;
   }>(c.req.raw);
 
   if (!body?.username || !body.email || !body.phone || !body.message) {
@@ -11868,16 +11884,74 @@ app.post("/api/enquiries", async (c) => {
     return c.json({ error: "Input exceeds maximum allowed length" }, 400);
   }
 
-  const data = await loadData(c.env);
+  const maidReferenceCode = body.maidReferenceCode?.trim();
+  const config = getSupabaseAppDataConfig(c.env);
+  let linkedMaid: MaidRecord | null = null;
+  if (maidReferenceCode) {
+    if (config && isNormalizedSupabaseEnabled(c.env)) {
+      linkedMaid = await getMaidFromSupabaseNormalized(config, maidReferenceCode);
+    } else {
+      const lookupData = await loadData(c.env, { readOnly: true });
+      linkedMaid = lookupData.maids.find((item) => item.referenceCode === normalizeReferenceCode(maidReferenceCode)) ?? null;
+    }
+    if (!linkedMaid?.isPublic) return c.json({ error: "This maid profile is no longer available" }, 404);
+  }
+
+  const createdAt = now();
   const enquiry: EnquiryRecord = {
-    id: data.counters.enquiries++,
+    id: 0,
     username: body.username.slice(0, 200),
     date: body.date || buildFallbackDate(),
     email: body.email.slice(0, 200),
     phone: body.phone.slice(0, 50),
     message: body.message.slice(0, 5000),
-    createdAt: now(),
+    createdAt,
+    ...(linkedMaid ? {
+      agencyId: linkedMaid.agencyId,
+      maidReferenceCode: linkedMaid.referenceCode,
+      maidName: linkedMaid.fullName,
+      source: "maid_profile" as const,
+    } : {}),
   };
+
+  if (config && isNormalizedSupabaseEnabled(c.env)) {
+    // Write straight to the normalized enquiry table instead of loading and
+    // saving the full application snapshot for a single public form submit.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const [latest] = await fetchSupabaseTableRows<{ record_id: number }>(config, "helped_enquiries", {
+        select: "record_id",
+        filters: { app_id: config.rowId },
+        orderBy: "record_id.desc",
+        limit: 1,
+      });
+      enquiry.id = Math.max(1, Number(latest?.record_id) + 1 || 1);
+      const response = await fetch(`${config.baseUrl}/rest/v1/helped_enquiries`, {
+        method: "POST",
+        headers: supabaseHeaders(config, {
+          "content-type": "application/json",
+          prefer: "return=minimal",
+        }),
+        body: JSON.stringify({
+          app_id: config.rowId,
+          record_id: enquiry.id,
+          username: enquiry.username,
+          email: enquiry.email,
+          phone: enquiry.phone,
+          created_at: enquiry.createdAt,
+          payload: enquiry,
+        }),
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (response.ok) return c.json({ enquiry }, 201);
+      const details = await readSupabaseError(response);
+      if (response.status === 409 || /23505|duplicate key/i.test(details)) continue;
+      throw new Error(`Could not save enquiry (${response.status}): ${details}`);
+    }
+    throw new Error("Could not assign an enquiry number. Please submit again.");
+  }
+
+  const data = await loadData(c.env);
+  enquiry.id = data.counters.enquiries++;
   data.enquiries.unshift(enquiry);
   await saveData(c.env, data);
   return c.json({ enquiry }, 201);
@@ -11911,17 +11985,54 @@ function enrichEnquiryWithClient(enquiry: EnquiryRecord, clients: Array<{ id: nu
 }
 
 app.delete("/api/enquiries/bulk", requireAgencyAdminAuth, async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const body = await parseBody<{ ids?: unknown }>(c.req.raw);
   const ids = body?.ids;
   if (!Array.isArray(ids) || ids.length === 0) return c.json({ error: "ids array is required" }, 400);
-  if (!ids.every((x) => Number.isInteger(x))) return c.json({ error: "All ids must be integers" }, 400);
-  const idSet = new Set(ids as number[]);
+  if (ids.length > 500 || !ids.every((x) => Number.isSafeInteger(x) && Number(x) > 0)) {
+    return c.json({ error: "ids must contain up to 500 positive integers" }, 400);
+  }
+  const requestedIds = [...new Set(ids as number[])];
+  const config = getSupabaseAppDataConfig(c.env);
+  if (config && isNormalizedSupabaseEnabled(c.env)) {
+    const rows = await fetchSupabaseTableRows<{ record_id: number; payload: EnquiryRecord }>(config, "helped_enquiries", {
+      select: "record_id,payload",
+      filters: { app_id: config.rowId },
+      filterExpressions: { record_id: `in.(${requestedIds.join(",")})` },
+      limit: requestedIds.length,
+      signal: AbortSignal.timeout(8_000),
+    });
+    const deletableIds = rows
+      .filter(({ payload }) => payload?.agencyId == null || payload.agencyId === admin.agencyId)
+      .map(({ record_id }) => record_id);
+    if (!deletableIds.length) return c.json({ deleted: 0, ids: [] });
+
+    const params = new URLSearchParams({
+      app_id: `eq.${config.rowId}`,
+      record_id: `in.(${deletableIds.join(",")})`,
+    });
+    const response = await fetch(`${config.baseUrl}/rest/v1/helped_enquiries?${params.toString()}`, {
+      method: "DELETE",
+      headers: supabaseHeaders(config, { prefer: "return=minimal" }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!response.ok) {
+      const details = await readSupabaseError(response);
+      throw new Error(`Could not delete enquiries (${response.status}): ${details}`);
+    }
+    bustAppDataCache();
+    return c.json({ deleted: deletableIds.length, ids: deletableIds });
+  }
+
+  const idSet = new Set(requestedIds);
   const data = await loadData(c.env);
-  const before = data.enquiries.length;
-  data.enquiries = data.enquiries.filter((e) => !idSet.has(e.id));
-  const deleted = before - data.enquiries.length;
+  const deletableIds = data.enquiries
+    .filter((enquiry) => idSet.has(enquiry.id) && (enquiry.agencyId == null || enquiry.agencyId === admin.agencyId))
+    .map((enquiry) => enquiry.id);
+  const deletableIdSet = new Set(deletableIds);
+  data.enquiries = data.enquiries.filter((enquiry) => !deletableIdSet.has(enquiry.id));
   await saveData(c.env, data);
-  return c.json({ deleted });
+  return c.json({ deleted: deletableIds.length, ids: deletableIds });
 });
 
 const VALID_ENQUIRY_STATUSES: EnquiryStatus[] = ["new", "in_progress", "replied", "resolved"];
@@ -12857,36 +12968,87 @@ app.get("/api/client/placements", requireClientAuth, safeApi(async (c) => {
       normalizeEmail(toTrimmedString(employer.email)) === email
     );
   });
-  const placements = (await Promise.all(employers.map(async (employer) =>
-    fetchSupabaseTableRows<ClientPlacementRow>(config, "placements", {
+  // Query placements once per agency rather than once per employer record.
+  const employerIdsByAgency = new Map<number, number[]>();
+  for (const employer of employers) {
+    const agencyId = employer.agencyId ?? 1;
+    const ids = employerIdsByAgency.get(agencyId) ?? [];
+    if (!ids.includes(employer.id)) ids.push(employer.id);
+    employerIdsByAgency.set(agencyId, ids);
+  }
+  const placementsByAgency = await Promise.all([...employerIdsByAgency.entries()].map(async ([agencyId, employerIds]) => {
+    const rows = await fetchSupabaseTableRows<ClientPlacementRow>(config, "placements", {
       select: "id,agency_id,maid_reference_code,employer_id,status,updated_at,created_at",
-      filters: { agency_id: employer.agencyId ?? 1, employer_id: String(employer.id) },
-      orderBy: "created_at.desc", limit: 100,
-    }),
-  ))).flat();
-  const unique = [...new Map(placements.map((placement) => [placement.id, placement])).values()];
-  const results = await Promise.all(unique.map(async (placement) => {
+      filters: { agency_id: agencyId },
+      filterExpressions: { employer_id: `in.(${employerIds.join(",")})` },
+      orderBy: "created_at.desc", limit: 1000,
+    });
+    return [agencyId, rows] as const;
+  }));
+  const placementsById = new Map<string, ClientPlacementRow>();
+  for (const [, rows] of placementsByAgency) {
+    for (const placement of rows) placementsById.set(`${placement.agency_id}:${placement.id}`, placement);
+  }
+  const placementsByAgencyId = new Map<number, ClientPlacementRow[]>();
+  for (const placement of placementsById.values()) {
+    const rows = placementsByAgencyId.get(placement.agency_id) ?? [];
+    rows.push(placement);
+    placementsByAgencyId.set(placement.agency_id, rows);
+  }
+
+  // Batch visible files and the two employer-facing review tasks per agency.
+  // The previous per-placement fan-out could issue 200+ database requests.
+  const results = (await Promise.all([...placementsByAgencyId.entries()].map(async ([agencyId, agencyPlacements]) => {
+    const placementIds = agencyPlacements.map(({ id }) => id);
+    const placementIdFilter = `in.(${placementIds.join(",")})`;
     const [documents, tasks] = await Promise.all([
-      fetchPlacementDocuments(config, placement.id, placement.agency_id, true),
-      fetchDeploymentTasks(config, placement.id, placement.agency_id).catch(() => []),
+      fetchAllSupabaseTableRows<PlacementDocumentRow>(config, "document_metadata", {
+        select: "id,agency_id,entity_type,entity_id,category,original_name,mime_type,size_bytes,storage_ref,uploaded_by,created_at,employer_visible",
+        filters: { agency_id: agencyId, entity_type: "placement", employer_visible: true },
+        filterExpressions: { entity_id: placementIdFilter },
+        orderBy: "created_at.desc",
+      }),
+      fetchAllSupabaseTableRows<{
+        placement_id: string; task_key: string; status: string; employer_visible_note: string | null;
+      }>(config, "deployment_tasks", {
+        select: "placement_id,task_key,status,employer_visible_note",
+        filters: { agency_id: agencyId },
+        filterExpressions: {
+          placement_id: placementIdFilter,
+          task_key: "in.(employer_documents_received,signed_contract_saved)",
+        },
+      }).catch(() => []),
     ]);
-    return {
-      ...placement,
-      documents: documents.map(({ storage_ref: _storageRef, ...document }) => document),
-      documentReview: (() => {
-        const employerTask = tasks.find((task) => task.task_key === "employer_documents_received");
-        const signedTask = tasks.find((task) => task.task_key === "signed_contract_saved");
-        const actionNeeded = employerTask && ["REJECTED", "RESUBMISSION_REQUIRED"].includes(employerTask.status);
-        const signedActionNeeded = signedTask && ["REJECTED", "RESUBMISSION_REQUIRED"].includes(signedTask.status);
-        return {
+    const documentsByPlacement = new Map<string, PlacementDocumentRow[]>();
+    for (const document of documents) {
+      const rows = documentsByPlacement.get(document.entity_id) ?? [];
+      rows.push(document);
+      documentsByPlacement.set(document.entity_id, rows);
+    }
+    const tasksByPlacement = new Map<string, typeof tasks>();
+    for (const task of tasks) {
+      const rows = tasksByPlacement.get(task.placement_id) ?? [];
+      rows.push(task);
+      tasksByPlacement.set(task.placement_id, rows);
+    }
+    return agencyPlacements.map((placement) => {
+      const placementTasks = tasksByPlacement.get(placement.id) ?? [];
+      const employerTask = placementTasks.find((task) => task.task_key === "employer_documents_received");
+      const signedTask = placementTasks.find((task) => task.task_key === "signed_contract_saved");
+      const actionNeeded = employerTask && ["REJECTED", "RESUBMISSION_REQUIRED"].includes(employerTask.status);
+      const signedActionNeeded = signedTask && ["REJECTED", "RESUBMISSION_REQUIRED"].includes(signedTask.status);
+      return {
+        ...placement,
+        documents: (documentsByPlacement.get(placement.id) ?? []).map(({ storage_ref: _storageRef, ...document }) => document),
+        documentReview: {
           employerDocuments: employerTask?.status ?? "NOT_STARTED",
           signedContract: signedTask?.status ?? "NOT_STARTED",
           employerNote: actionNeeded ? toTrimmedString(employerTask?.employer_visible_note).slice(0, 1000) : "",
           signedContractNote: signedActionNeeded ? toTrimmedString(signedTask?.employer_visible_note).slice(0, 1000) : "",
-        };
-      })(),
-    };
-  }));
+        },
+      };
+    });
+  }))).flat().sort((left, right) => Date.parse(right.created_at ?? "") - Date.parse(left.created_at ?? ""));
   return c.json({ placements: results, accountLinked: employers.length > 0 });
 }));
 
@@ -22104,6 +22266,31 @@ app.get("/api/client-auth/me", requireClientAuth, async (c) => {
   return c.json({ client: toSafeClient(c.get("client")) });
 });
 
+app.get("/api/client-auth/preferences", requireClientAuth, async (c) => {
+  return c.json({ preferences: (c.get("client") as ClientRecord).maidPreferences ?? {} });
+});
+
+app.put("/api/client-auth/preferences", requireClientAuth, async (c) => {
+  const body = await parseBody<ClientRecord["maidPreferences"]>(c.req.raw);
+  if (!body || typeof body !== "object") return c.json({ error: "Invalid maid preferences" }, 400);
+  const preferences = {
+    maidType: String(body.maidType ?? "Any").slice(0, 40),
+    nationality: String(body.nationality ?? "Any").slice(0, 80),
+    ageGroup: String(body.ageGroup ?? "Any").slice(0, 40),
+    language: String(body.language ?? "Any").slice(0, 80),
+    otherRequirements: String(body.otherRequirements ?? "").slice(0, 2000),
+    emailAlerts: body.emailAlerts === true,
+    alertFrequency: body.alertFrequency === "Weekly" ? "Weekly" : "Daily",
+  };
+  const client = c.get("client") as ClientRecord;
+  const data = await loadData(c.env);
+  const index = data.clients.findIndex((item) => item.id === client.id);
+  if (index < 0) return c.json({ error: "Employer account not found" }, 404);
+  data.clients[index] = { ...data.clients[index], maidPreferences: preferences };
+  await saveData(c.env, data);
+  return c.json({ preferences });
+});
+
 app.put("/api/client-auth/me", requireClientAuth, async (c) => {
   const body = await parseBody<{
     name?: string;
@@ -23428,6 +23615,58 @@ const markAdminConversationRead = async (
   conversationType: "support" | "agency",
   agencyId?: number,
 ) => {
+  const config = getSupabaseAppDataConfig(env);
+  if (config && isNormalizedSupabaseEnabled(env)) {
+    const scope: Record<string, string | number | boolean> = {
+      app_id: config.rowId,
+      client_id: clientId,
+      sender_role: "client",
+      conversation_type: conversationType,
+    };
+    const agencyScope = conversationType === "agency" && Number.isInteger(agencyId)
+      ? { agency_id: agencyId as number }
+      : {};
+    const filterExpressions = conversationType === "agency" && !Number.isInteger(agencyId)
+      ? { agency_id: "is.null" }
+      : {};
+
+    // The inbox RPC reads the query mirror, while message retrieval can read
+    // the normalized table. Keep both payloads in sync so unread counts clear
+    // immediately and stay cleared on subsequent loads.
+    for (const tableName of ["helped_chat_messages", "helped_query_chat_messages"]) {
+      const rows = await fetchSupabaseTableRows<{
+        record_id: number;
+        payload: ChatMessageRecord;
+      }>(config, tableName, {
+        select: "record_id,payload",
+        filters: { ...scope, ...agencyScope },
+        filterExpressions: {
+          ...filterExpressions,
+          or: "(payload->>readByAgency.eq.false,payload->>readByAgency.is.null)",
+        },
+        limit: 250,
+      });
+
+      for (const row of rows) {
+        const params = new URLSearchParams({ app_id: `eq.${config.rowId}`, record_id: `eq.${row.record_id}` });
+        const response = await fetch(`${config.baseUrl}/rest/v1/${encodeURIComponent(tableName)}?${params}`, {
+          method: "PATCH",
+          headers: supabaseHeaders(config, {
+            "content-type": "application/json",
+            prefer: "return=minimal",
+          }),
+          body: JSON.stringify({ payload: { ...row.payload, readByAgency: true } }),
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (!response.ok) {
+          throw new Error(`Supabase chat read update failed for ${tableName} (${response.status}): ${await readSupabaseError(response)}`);
+        }
+      }
+    }
+    bustAppDataCache();
+    return;
+  }
+
   const data = await loadData(env);
   let changed = false;
   data.chatMessages = data.chatMessages.map((message) => {
@@ -23720,27 +23959,6 @@ type ClientConversationSummary = {
   agencyOnline?: boolean;
 };
 
-const ensureDefaultSupportConversation = (
-  conversations: ClientConversationSummary[],
-  clientId: number,
-  fallbackAt: string,
-) => {
-  if (conversations.some((conv) => conv.key === "support:0")) return conversations;
-  return [
-    ...conversations,
-    {
-      key: "support:0",
-      clientId,
-      conversationType: "support" as const,
-      title: "Agency Support",
-      description: "General help, follow-up, and request support",
-      lastMessage: "",
-      lastMessageAt: fallbackAt,
-      unreadCount: 0,
-    },
-  ];
-};
-
 const attachAgencyOnline = (
   conversations: ClientConversationSummary[],
   presence: ChatPresenceSnapshot,
@@ -23774,12 +23992,12 @@ app.get("/api/chats/client/conversations", requireClientAuth, async (c) => {
       loadChatPresence(c.env),
     ]);
     if (fast) {
-      const withDefault = ensureDefaultSupportConversation(
-        fast,
-        client.id,
-        client.createdAt,
-      );
-      return c.json({ conversations: attachAgencyOnline(withDefault, presence) });
+      return c.json({
+        conversations: attachAgencyOnline(
+          fast.filter((conversation) => conversation.conversationType === "agency"),
+          presence,
+        ),
+      });
     }
   }
 
@@ -23788,19 +24006,13 @@ app.get("/api/chats/client/conversations", requireClientAuth, async (c) => {
   const conversations = new Map<string, ClientConversationSummary>();
 
   data.chatMessages
-    .filter((message) => message.clientId === client.id)
+    .filter((message) => message.clientId === client.id && message.conversationType === "agency")
     .forEach((message) => {
       const key = `${message.conversationType}:${message.agencyId ?? 0}`;
       const unreadIncrement =
         message.senderRole === "agency" && !message.readByClient ? 1 : 0;
-      const title =
-        message.conversationType === "agency"
-          ? message.agencyName || "Agency"
-          : "Agency Support";
-      const description =
-        message.conversationType === "agency"
-          ? "Direct chat with agency"
-          : "General help, follow-up, and request support";
+      const title = message.agencyName || "Agency";
+      const description = "Official chat with agency";
       const existing = conversations.get(key);
 
       if (!existing) {
@@ -23829,12 +24041,7 @@ app.get("/api/chats/client/conversations", requireClientAuth, async (c) => {
       }
     });
 
-  const withDefault = ensureDefaultSupportConversation(
-    Array.from(conversations.values()),
-    client.id,
-    client.createdAt,
-  );
-  return c.json({ conversations: attachAgencyOnline(withDefault, presence) });
+  return c.json({ conversations: attachAgencyOnline(Array.from(conversations.values()), presence) });
 });
 
 app.get("/api/chats/client/summary", requireClientAuth, async (c) => {
@@ -23860,6 +24067,7 @@ app.get("/api/chats/client/summary", requireClientAuth, async (c) => {
             app_id: config.rowId,
             client_id: client.id,
             sender_role: "agency",
+            conversation_type: "agency",
           },
           filterExpressions: {
             or: "(payload->>readByClient.eq.false,payload->>readByClient.is.null)",
@@ -23870,7 +24078,8 @@ app.get("/api/chats/client/summary", requireClientAuth, async (c) => {
       ]);
 
       if (conversations) {
-        const unreadCount = conversations.reduce(
+        const agencyConversations = conversations.filter((conversation) => conversation.conversationType === "agency");
+        const unreadCount = agencyConversations.reduce(
           (total, conversation) => total + Math.max(0, Number(conversation.unreadCount) || 0),
           0,
         );
@@ -23882,7 +24091,7 @@ app.get("/api/chats/client/summary", requireClientAuth, async (c) => {
           agencyId: agency_id ?? payload.agencyId ?? 0,
           recipientType: "client" as const,
           recipientId: client.id,
-          title: conversation_type === "agency" ? payload.agencyName || "Agency" : "Agency Support",
+          title: payload.agencyName || "Agency",
           body: payload.message || "Sent an attachment",
           createdAt: payload.createdAt || created_at,
           conversationType: conversation_type,
@@ -23899,6 +24108,7 @@ app.get("/api/chats/client/summary", requireClientAuth, async (c) => {
   const unreadMessages = data.chatMessages.filter(
     (message) =>
       message.clientId === client.id &&
+      message.conversationType === "agency" &&
       message.senderRole === "agency" &&
       !message.readByClient,
   );
@@ -23914,9 +24124,7 @@ app.get("/api/chats/client/summary", requireClientAuth, async (c) => {
       agencyId: message.agencyId ?? 0,
       recipientType: "client" as const,
       recipientId: client.id,
-      title: message.conversationType === "agency"
-        ? message.agencyName || "Agency"
-        : "Agency Support",
+      title: message.agencyName || "Agency",
       body: message.message || "Sent an attachment",
       createdAt: message.createdAt,
       conversationType: message.conversationType,
@@ -23949,21 +24157,18 @@ app.get("/api/chats/client", requireClientAuth, async (c) => {
       },
     );
     if (fast) {
-      if (
-        !isPaginating &&
-        fast.some((m) => m.senderRole === "agency" && !m.readByClient)
-      ) {
-        runChatBackgroundTask(
-          c,
-          markClientConversationRead(
-            c.env,
-            client.id,
-            conversationType,
-            agencyId,
-          ),
-        );
+      let responseMessages = fast;
+      if (!isPaginating && fast.some((message) => message.senderRole === "agency" && !message.readByClient)) {
+        try {
+          await markClientConversationRead(c.env, client.id, conversationType, agencyId);
+          responseMessages = fast.map((message) =>
+            message.senderRole === "agency" ? { ...message, readByClient: true } : message,
+          );
+        } catch (error) {
+          console.warn("Unable to mark client chat messages as read:", error);
+        }
       }
-      return c.json({ client: toSafeClient(client), messages: fast });
+      return c.json({ client: toSafeClient(client), messages: responseMessages });
     }
   }
 
@@ -23989,12 +24194,21 @@ app.get("/api/chats/client", requireClientAuth, async (c) => {
       ? { ...message, readByClient: true }
       : message,
   );
+  let readStateSaved = false;
   try {
     await saveData(c.env, data);
+    readStateSaved = true;
   } catch (error) {
     console.warn("Unable to mark client chat messages as read:", error);
   }
-  return c.json({ client: toSafeClient(client), messages });
+  return c.json({
+    client: toSafeClient(client),
+    messages: readStateSaved
+      ? messages.map((message) =>
+          message.senderRole === "agency" ? { ...message, readByClient: true } : message,
+        )
+      : messages,
+  });
 });
 
 type CustomerAutoReplyResult = { reply: string; confidence: number; handoff: boolean };
@@ -24143,6 +24357,9 @@ const processRequestConversationAutoReply = async (env: Bindings, request: Reque
   }
 };
 
+const isBioDataDownloadNotification = (message: string) =>
+  /^Bio-data downloaded\nMaid: .+\nReference: .+$/s.test(message);
+
 app.post("/api/chats/client", requireClientAuth, async (c) => {
   try {
     const submission = await parseChatSubmission(c.req.raw);
@@ -24167,7 +24384,9 @@ app.post("/api/chats/client", requireClientAuth, async (c) => {
       const saved = await appendChatMessageFast(c.env, messageBase);
       if (saved) {
         runChatBackgroundTask(c, touchChatPresence(c.env, "client", client.id, agencyId));
-        if (submission.message) runChatBackgroundTask(c, processWebsiteChatAutoReply(c.env, client, saved));
+        if (submission.message && !isBioDataDownloadNotification(submission.message)) {
+          runChatBackgroundTask(c, processWebsiteChatAutoReply(c.env, client, saved));
+        }
         return c.json({ message: saved }, 201);
       }
     }
@@ -24183,7 +24402,9 @@ app.post("/api/chats/client", requireClientAuth, async (c) => {
     data.chatMessages.push(message);
     await saveData(c.env, data);
     runChatBackgroundTask(c, touchChatPresence(c.env, "client", client.id, agencyId));
-    if (submission.message) runChatBackgroundTask(c, processWebsiteChatAutoReply(c.env, client, message));
+    if (submission.message && !isBioDataDownloadNotification(submission.message)) {
+      runChatBackgroundTask(c, processWebsiteChatAutoReply(c.env, client, message));
+    }
     return c.json({ message }, 201);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not send message";
@@ -24223,7 +24444,7 @@ app.get("/api/chats/admin", requireAgencyAdminAuth, async (c) => {
     presence = loadedPresence;
     if (fast) {
       return c.json({
-        conversations: fast.map((conv) => {
+        conversations: fast.filter((conv) => conv.conversationType === "agency").map((conv) => {
           return {
             ...conv,
             clientOnline: presence.clients.includes(Number(conv.clientId)),
@@ -24239,6 +24460,7 @@ app.get("/api/chats/admin", requireAgencyAdminAuth, async (c) => {
   const conversations = new Map<string, any>();
 
   data.chatMessages.forEach((message) => {
+    if (message.conversationType !== "agency") return;
     const client = data.clients.find((item) => item.id === message.clientId);
     if (!client) return;
     const key = `${message.clientId}:${message.conversationType}:${message.agencyId ?? 0}`;
@@ -24447,7 +24669,13 @@ app.get("/api/chats/admin/:clientId", requireAgencyAdminAuth, async (c) => {
   }
 
   const url = new URL(c.req.url);
-  const { conversationType, agencyId } = getConversationContext(url);
+  const { conversationType, agencyId: requestedAgencyId } = getConversationContext(url);
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const agencyId = conversationType === "agency"
+    ? Number.isInteger(requestedAgencyId) && requestedAgencyId === admin.agencyId
+      ? requestedAgencyId
+      : admin.agencyId
+    : undefined;
   const beforeId = Number(url.searchParams.get("before") ?? "");
   const limit = Number(url.searchParams.get("limit") ?? "");
   const isPaginating = Number.isInteger(beforeId) && beforeId > 0;
@@ -24467,16 +24695,18 @@ app.get("/api/chats/admin/:clientId", requireAgencyAdminAuth, async (c) => {
       },
     );
     if (fast) {
-      if (
-        !isPaginating &&
-        fast.some((m) => m.senderRole === "client" && !m.readByAgency)
-      ) {
-        runChatBackgroundTask(
-          c,
-          markAdminConversationRead(c.env, clientId, conversationType, agencyId),
-        );
+      let responseMessages = fast;
+      if (!isPaginating && fast.some((message) => message.senderRole === "client" && !message.readByAgency)) {
+        try {
+          await markAdminConversationRead(c.env, clientId, conversationType, agencyId);
+          responseMessages = fast.map((message) =>
+            message.senderRole === "client" ? { ...message, readByAgency: true } : message,
+          );
+        } catch (error) {
+          console.warn("Unable to mark admin chat messages as read:", error);
+        }
       }
-      return c.json({ messages: fast });
+      return c.json({ messages: responseMessages });
     }
   }
 
@@ -24502,12 +24732,20 @@ app.get("/api/chats/admin/:clientId", requireAgencyAdminAuth, async (c) => {
       ? { ...message, readByAgency: true }
       : message,
   );
+  let readStateSaved = false;
   try {
     await saveData(c.env, data);
+    readStateSaved = true;
   } catch (error) {
     console.warn("Unable to mark admin chat messages as read:", error);
   }
-  return c.json({ messages });
+  return c.json({
+    messages: readStateSaved
+      ? messages.map((message) =>
+          message.senderRole === "client" ? { ...message, readByAgency: true } : message,
+        )
+      : messages,
+  });
 });
 
 app.patch("/api/chats/admin/:clientId", requireAgencyAdminAuth, async (c) => {

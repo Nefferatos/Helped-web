@@ -224,6 +224,13 @@ const ClientDashboard = () => {
 
     void loadDashboard();
 
+    const refreshUnreadChatCount = () => {
+      void fetchClientUnreadChatCount()
+        .then((result) => setUnreadChatCount(result.unreadCount))
+        .catch(() => {});
+    };
+    window.addEventListener("client-chat-read", refreshUnreadChatCount);
+
     const interval = window.setInterval(() => {
       // Skip polling while the tab is hidden; it resumes on the next tick after
       // the user returns, instead of burning requests in the background.
@@ -235,7 +242,10 @@ const ClientDashboard = () => {
         .catch(() => {});
     }, 60_000);
 
-    return () => window.clearInterval(interval);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("client-chat-read", refreshUnreadChatCount);
+    };
   }, [navigate, toast]);
 
   const nationalityOptions = useMemo(() => {

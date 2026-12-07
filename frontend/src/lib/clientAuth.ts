@@ -9,6 +9,15 @@ export interface ClientUser {
   email: string;
   emailVerified?: boolean;
   profileImageUrl?: string;
+  maidPreferences?: {
+    maidType?: string;
+    nationality?: string;
+    ageGroup?: string;
+    language?: string;
+    otherRequirements?: string;
+    emailAlerts?: boolean;
+    alertFrequency?: string;
+  };
   createdAt: string;
 }
 

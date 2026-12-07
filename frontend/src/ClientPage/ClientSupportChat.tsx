@@ -8,6 +8,8 @@ import {
   CreditCard,
   HelpCircle,
   MessageCircle,
+  Download,
+  FileText,
   Search,
   Send,
   Sparkles,
@@ -15,9 +17,11 @@ import {
   X,
   Paperclip,
 } from "lucide-react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "@/components/ui/sonner";
 import { getStoredClient } from "@/lib/clientAuth";
+import { exportMaidProfileToPdf } from "@/lib/maidExport";
+import type { MaidProfile } from "@/lib/maids";
 import { normalizeAgencyDisplayName } from "@/lib/agencyDisplayName";
 import type {
   AgencyChatbotConfig,
@@ -66,11 +70,11 @@ function TopicIcon({ icon, size = 18 }: { icon?: string; size?: number }) {
 }
 
 const defaultConversation: ClientConversation = {
-  key: "support:0",
+  key: "agency:0",
   clientId: 0,
-  conversationType: "support",
-  title: "Agency Support",
-  description: "General help, follow-up, and request support",
+  conversationType: "agency",
+  title: "Agency chat",
+  description: "Open a maid profile and contact its agency to start a conversation.",
   lastMessage: "",
   lastMessageAt: "",
   unreadCount: 0,
@@ -152,7 +156,13 @@ const detectTopicIntent = (topic?: TopicOption | null) => {
 
 const compactWhitespace = (value: string) => value.replace(/\s+/g, " ").trim();
 
+const getBioDataDownload = (message: string) => {
+  const match = /^Bio-data downloaded\nMaid: ([^\n]+)\nReference: ([^\n]+)$/.exec(message);
+  return match ? { maidName: match[1], referenceCode: match[2] } : null;
+};
+
 const sanitizeConversationPreview = (message: string) => {
+  if (getBioDataDownload(message)) return "You: Bio-data downloaded";
   const normalized = compactWhitespace(message);
   if (!normalized) return "No messages yet";
   if (
@@ -174,7 +184,7 @@ const getConversationBadgeLabel = (conversation: ClientConversation) =>
 const GUIDE_STEPS = [
   {
     emoji: "👋",
-    title: "Welcome to Support Chat!",
+    title: "Welcome to Agency Chat!",
     body: "This is where you can send messages to the agency team. They'll reply here — just like chatting on Facebook Messenger.",
   },
   {
@@ -793,12 +803,29 @@ function ChatAvatar({
 }
 
 function MessageBubble({ message, isOwn }: { message: ChatMessage; isOwn: boolean }) {
+  const [isDownloadingBioData, setIsDownloadingBioData] = useState(false);
   const time = new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const displaySenderName = normalizeAgencyDisplayName(message.senderName) || message.senderName;
   const initials = (displaySenderName || "?").slice(0, 2).toUpperCase();
   const avatarUrl = isOwn ? message.clientProfileImageUrl : message.agencyProfileImageUrl;
   const avatarFallback = isOwn ? "ME" : initials;
   const avatarAlt = isOwn ? "Your profile" : displaySenderName;
+  const bioDataDownload = getBioDataDownload(message.message);
+
+  const downloadBioDataAgain = async () => {
+    if (!bioDataDownload || isDownloadingBioData) return;
+    setIsDownloadingBioData(true);
+    try {
+      const response = await fetch(`/api/maids/${encodeURIComponent(bioDataDownload.referenceCode)}`);
+      const data = (await response.json().catch(() => ({}))) as { maid?: MaidProfile; error?: string };
+      if (!response.ok || !data.maid) throw new Error(data.error || "Could not load this maid profile");
+      await exportMaidProfileToPdf(data.maid);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not download the bio-data PDF");
+    } finally {
+      setIsDownloadingBioData(false);
+    }
+  };
 
   return (
     <div className={`sc-msg-row${isOwn ? " own" : ""}`}>
@@ -810,7 +837,20 @@ function MessageBubble({ message, isOwn }: { message: ChatMessage; isOwn: boolea
       />
       <div className="sc-msg-col">
         {!isOwn && <div className="sc-msg-sender">{displaySenderName}</div>}
-        <div className="sc-bubble">{message.message && <div>{message.message}</div>}{message.attachments?.map((attachment, index) => <ChatAttachmentPreview key={`${message.id}-${index}`} attachment={attachment} viewer="client" />)}</div>
+        <div className="sc-bubble">
+          {bioDataDownload ? (
+            <div className="min-w-[260px] max-w-[360px]">
+              <div className="mb-2 flex items-center gap-2 font-semibold text-slate-900"><FileText size={16} className="text-sky-700" />You downloaded the bio-data</div>
+              <a href={`/maids/${encodeURIComponent(bioDataDownload.referenceCode)}`} className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-2.5 text-inherit no-underline hover:border-sky-300">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-sky-50 text-sm font-bold text-sky-700">{bioDataDownload.maidName.slice(0, 1).toUpperCase()}</span>
+                <span className="min-w-0"><span className="block truncate font-semibold text-sky-700">{bioDataDownload.maidName}</span><span className="block text-xs text-slate-600">Ref {bioDataDownload.referenceCode}</span></span>
+              </a>
+              <button type="button" onClick={() => void downloadBioDataAgain()} disabled={isDownloadingBioData} className="mt-2 inline-flex items-center gap-2 rounded-full bg-slate-100 px-4 py-2 text-sm font-semibold text-slate-900 hover:bg-slate-200 disabled:opacity-60"><Download size={15} />{isDownloadingBioData ? "Preparing PDF…" : "Download bio-data (PDF)"}</button>
+              <div className="mt-2 text-xs leading-5 text-slate-600">A message was sent to {message.agencyName || "the agency"} so they know you are interested in her.</div>
+            </div>
+          ) : message.message && <div>{message.message}</div>}
+          {message.attachments?.map((attachment, index) => <ChatAttachmentPreview key={`${message.id}-${index}`} attachment={attachment} viewer="client" />)}
+        </div>
         <div className="sc-msg-time">{time}</div>
       </div>
     </div>
@@ -827,6 +867,7 @@ const ClientSupportChat = () => {
   const [conversations, setConversations] = useState<ClientConversation[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
+  const [aboutMaid, setAboutMaid] = useState<{ name: string; referenceCode: string } | null>(null);
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [search, setSearch] = useState("");
   const [isLoading, setIsLoading] = useState(true);
@@ -880,19 +921,24 @@ const ClientSupportChat = () => {
   // Track IDs of messages we've already added optimistically so SSE doesn't double-add them
   const optimisticIdsRef = useRef<Set<number>>(new Set());
 
-  const selectedType: ConversationType = searchParams.get("type") === "agency" ? "agency" : "support";
+  const selectedType: ConversationType = "agency";
   const selectedAgencyId = selectedType === "agency" ? Number(searchParams.get("agencyId")) : undefined;
 
-  // Pre-fill draft when arriving from a maid profile "Contact Agency" click
+  // Pre-fill an agency message when arriving from a maid profile action.
   useEffect(() => {
     const maidRef = searchParams.get("maidRef");
     const maidName = searchParams.get("maidName");
     if (maidRef && maidName) {
-      setDraft(`Hi, I'm interested in ${maidName} (${maidRef}). I'd like to enquire about hiring this helper.`);
+      const intent = searchParams.get("intent");
+      setAboutMaid({ name: maidName, referenceCode: maidRef });
+      setDraft(intent === "interview"
+        ? `Hi, I'm interested in ${maidName} (ref ${maidRef}). I'd like to arrange an interview with her. When is she available?`
+        : `Hi, I'm interested in ${maidName} (${maidRef}). I'd like to enquire about hiring this helper.`);
       // Clean params from URL without re-navigating
       setSearchParams((prev) => {
         prev.delete("maidRef");
         prev.delete("maidName");
+        prev.delete("intent");
         return prev;
       }, { replace: true });
     }
@@ -903,7 +949,7 @@ const ClientSupportChat = () => {
     conversations.find(
       (conversation) =>
         conversation.conversationType === selectedType &&
-        (conversation.conversationType === "support" || conversation.agencyId === selectedAgencyId),
+        conversation.agencyId === selectedAgencyId,
     ) ?? conversations[0] ?? defaultConversation;
 
   useEffect(() => {
@@ -968,24 +1014,22 @@ const ClientSupportChat = () => {
       if (!response.ok || !data.conversations) {
         throw new Error(data.error || "Failed to load conversations");
       }
-      setConversations(data.conversations.map((conversation) => ({
+      const agencyConversations = data.conversations.filter((conversation) => conversation.conversationType === "agency");
+      setConversations(agencyConversations.map((conversation) => ({
         ...conversation,
         title: normalizeAgencyDisplayName(conversation.title) || conversation.title,
         agencyName: normalizeAgencyDisplayName(conversation.agencyName) || conversation.agencyName,
       })));
 
-      const hasSelectedConversation = data.conversations.some(
+      const hasSelectedConversation = agencyConversations.some(
         (conversation) =>
-          conversation.conversationType === selectedType &&
-          (conversation.conversationType === "support" || conversation.agencyId === selectedAgencyId),
+          conversation.conversationType === "agency" && conversation.agencyId === selectedAgencyId,
       );
-      if (!hasSelectedConversation && data.conversations[0]) {
+      if (!hasSelectedConversation && agencyConversations[0]) {
         const params = new URLSearchParams();
-        params.set("type", data.conversations[0].conversationType);
-        if (data.conversations[0].conversationType === "agency" && data.conversations[0].agencyId) {
-          params.set("agencyId", String(data.conversations[0].agencyId));
-          params.set("agencyName", data.conversations[0].agencyName || "Agency");
-        }
+        params.set("type", "agency");
+        params.set("agencyId", String(agencyConversations[0].agencyId));
+        params.set("agencyName", agencyConversations[0].agencyName || agencyConversations[0].title || "Agency");
         setSearchParams(params, { replace: true });
       }
     } catch (error) {
@@ -1018,6 +1062,14 @@ const ClientSupportChat = () => {
       const sorted = [...data.messages].sort(
         (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
       );
+      if (!sorted.some((message) => message.senderRole === "agency" && !message.readByClient)) {
+        setConversations((previous) => previous.map((conversation) =>
+          conversation.conversationType === "agency" && conversation.agencyId === activeConv.agencyId
+            ? { ...conversation, unreadCount: 0 }
+            : conversation,
+        ));
+        window.dispatchEvent(new Event("client-chat-read"));
+      }
       setHasMoreOlder(sorted.length >= CLIENT_MSG_PAGE_SIZE);
       const signature = JSON.stringify(sorted.map((message) => [message.id, message.message, message.createdAt, message.senderRole]));
       if (signature !== lastSigRef.current) {
@@ -1034,7 +1086,7 @@ const ClientSupportChat = () => {
       window.clearTimeout(timeoutId);
       if (!silent) setIsLoading(false);
     }
-  }, [qs]);
+  }, [activeConv.agencyId, qs]);
 
   const loadOlderMessages = useCallback(async () => {
     if (isLoadingOlder || !hasMoreOlder || messages.length === 0) return;
@@ -1140,7 +1192,7 @@ const ClientSupportChat = () => {
               const current = activeConvRef.current;
               const isActive =
                 current.conversationType === next.conversationType &&
-                (current.conversationType === "support" || current.agencyId === next.agencyId);
+                current.conversationType === "agency" && current.agencyId === next.agencyId;
 
               if (isActive) {
                 // Replace the matching pending bubble if SSE reaches the page
@@ -1158,6 +1210,10 @@ const ClientSupportChat = () => {
                 }
                 // AI reply arrived — hide typing indicator
                 if (next.senderRole === "agency") {
+                  setConversations((previous) => previous.map((conversation) =>
+                    conversation.key === current.key ? { ...conversation, unreadCount: 0 } : conversation,
+                  ));
+                  void loadMessages(true);
                   setIsBotTyping(false);
                   if (botReplyTimerRef.current !== null) {
                     window.clearTimeout(botReplyTimerRef.current);
@@ -1165,7 +1221,7 @@ const ClientSupportChat = () => {
                   }
                 }
               }
-              void loadConversations(true);
+              if (!(isActive && next.senderRole === "agency")) void loadConversations(true);
             },
           });
         } catch {
@@ -1367,7 +1423,7 @@ const ClientSupportChat = () => {
         <div className="sc-nav-brand">
           <div className="sc-nav-icon"><MessageCircle size={17} color="#fff" /></div>
           <div>
-            <div className="sc-nav-title">Support Messages</div>
+            <div className="sc-nav-title">Agency Messages</div>
             {totalUnread > 0 && (
               <div className="sc-nav-unread">
                 {totalUnread} unread message{totalUnread !== 1 ? "s" : ""}
@@ -1425,7 +1481,7 @@ const ClientSupportChat = () => {
             {filteredConversations.map((conversation) => {
               const isActive =
                 conversation.conversationType === activeConv.conversationType &&
-                (conversation.conversationType === "support" || conversation.agencyId === activeConv.agencyId);
+                conversation.conversationType === "agency" && conversation.agencyId === activeConv.agencyId;
 
               return (
                 <div
@@ -1487,7 +1543,7 @@ const ClientSupportChat = () => {
             </div>
           </div>
 
-          {topics.length > 0 && (
+          {topics.length > 0 && activeConv.agencyId && (
             <TopicPicker
               topics={topics}
               selectedId={selectedTopic?.id ?? null}
@@ -1518,7 +1574,9 @@ const ClientSupportChat = () => {
               <div className="sc-empty">
                 <div className="sc-empty-icon">{topics.length > 0 ? "📋" : "💬"}</div>
                 <div className="sc-empty-lbl">
-                  {topics.length > 0 ? "Select a topic above or type your message below." : "Start the conversation below."}
+                  {!activeConv.agencyId
+                    ? "Open a maid profile and choose Contact Agency to start an official agency chat."
+                    : topics.length > 0 ? "Select a topic above or type your message below." : "Start the conversation below."}
                 </div>
                 <div className="sc-empty-sub">Messages appear in real time.</div>
               </div>
@@ -1560,6 +1618,12 @@ const ClientSupportChat = () => {
           </div>
 
           <div className="sc-compose">
+            {aboutMaid && (
+              <div className="mb-2 text-sm font-medium text-slate-700">
+                About: <Link to={`/maids/${encodeURIComponent(aboutMaid.referenceCode)}`} className="font-semibold text-sky-700 underline">{aboutMaid.name} (ref {aboutMaid.referenceCode})</Link>
+                <button type="button" onClick={() => setAboutMaid(null)} className="ml-2 text-slate-500 hover:text-slate-800" aria-label="Remove maid context"><X size={14} /></button>
+              </div>
+            )}
             {selectedTopic && (
               <div className="sc-topic-tag">
                 <TopicIcon icon={selectedTopic.icon} size={16} /> {selectedTopic.label}
@@ -1571,11 +1635,12 @@ const ClientSupportChat = () => {
             <input ref={attachmentInputRef} type="file" multiple className="hidden" accept=".jpg,.jpeg,.png,.gif,.webp,.mp4,.webm,.mov,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt" onChange={handleAttachmentSelection} />
             {pendingFiles.length > 0 && <div className="mb-2 flex flex-wrap gap-1.5">{pendingFiles.map((file, index) => <span key={`${file.name}-${index}`} className="inline-flex max-w-full items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] text-emerald-800"><span className="max-w-48 truncate">{file.name}</span><button type="button" onClick={() => setPendingFiles((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove ${file.name}`}><X size={13} /></button></span>)}</div>}
             <div className="sc-compose-box">
-              <button type="button" onClick={() => attachmentInputRef.current?.click()} disabled={isSending} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-emerald-700 hover:bg-emerald-50 disabled:opacity-50" aria-label="Attach images, videos or documents" title="Attach images, videos or documents"><Paperclip size={17} /></button>
+              <button type="button" onClick={() => attachmentInputRef.current?.click()} disabled={isSending || !activeConv.agencyId} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-emerald-700 hover:bg-emerald-50 disabled:opacity-50" aria-label="Attach images, videos or documents" title="Attach images, videos or documents"><Paperclip size={17} /></button>
               <textarea
                 ref={textareaRef}
                 rows={1}
                 placeholder={selectedTopic ? `Message about: ${selectedTopic.label}...` : `Message ${activeConv.title}...`}
+                disabled={!activeConv.agencyId}
                 value={draft}
                 onChange={(event) => {
                   setDraft(event.target.value);
@@ -1590,7 +1655,7 @@ const ClientSupportChat = () => {
               />
               <button
                 className="sc-send-btn"
-                disabled={(!draft.trim() && pendingFiles.length === 0) || isSending}
+                disabled={!activeConv.agencyId || (!draft.trim() && pendingFiles.length === 0) || isSending}
                 onClick={() => void sendMessage()}
                 aria-label="Send message"
               >

@@ -560,8 +560,16 @@ export const GLOBAL_CSS = `
 .cm-classic-options{display:flex;flex-direction:column;align-items:flex-start}
 .cm-classic-actions{display:flex;align-items:center;gap:9px;padding-top:14px}
 .cm-classic-actions button{min-height:34px;padding:6px 19px;border-radius:4px;font:700 12px Arial,Helvetica,sans-serif;cursor:pointer;transition:transform .15s,box-shadow .15s,background .15s}
-.cm-classic-search{border:1px solid #0e4e5e;background:linear-gradient(135deg,#0e4e5e,#176b7e);color:#fff;box-shadow:0 3px 8px rgba(14,78,94,.18)}
-.cm-classic-search:hover{transform:translateY(-1px);box-shadow:0 5px 12px rgba(14,78,94,.25)}
+.cm-3d-search-button{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:8px 14px!important;border:1px solid #0a3d49!important;border-radius:9px!important;position:relative;isolation:isolate;overflow:hidden;white-space:nowrap;background:linear-gradient(180deg,#207f92 0%,#126276 48%,#0e4e5e 100%)!important;color:#fff!important;font-size:12px!important;font-weight:800!important;text-shadow:0 1px 1px rgba(0,0,0,.2);box-shadow:0 5px 0 #083744,0 7px 13px rgba(8,55,68,.28),inset 0 1px 0 rgba(255,255,255,.28)!important;transform:translateY(-2px);transition:transform .16s ease,box-shadow .16s ease,filter .16s ease!important}
+.cm-classic-head .cm-3d-search-button{border-color:#d6a900!important;background:linear-gradient(180deg,#ffe36b 0%,#f6c928 52%,#eab308 100%)!important;color:#173b44!important;text-shadow:0 1px 0 rgba(255,255,255,.45);box-shadow:0 5px 0 #b88900,0 7px 13px rgba(82,61,0,.25),inset 0 1px 0 rgba(255,255,255,.65)!important}
+.cm-classic-head .cm-3d-search-button:hover{background:linear-gradient(180deg,#ffeb8f 0%,#f8d64b 52%,#f0b900 100%)!important;box-shadow:0 6px 0 #b88900,0 10px 18px rgba(82,61,0,.3),inset 0 1px 0 rgba(255,255,255,.7)!important}
+.cm-classic-head .cm-3d-search-button:active{box-shadow:0 1px 0 #b88900,0 2px 5px rgba(82,61,0,.2),inset 0 1px 2px rgba(0,0,0,.12)!important}
+.cm-3d-search-button::after{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(110deg,transparent 25%,rgba(255,255,255,.24) 48%,transparent 70%);transform:translateX(-130%);transition:transform .55s ease}
+.cm-3d-search-button:hover{filter:brightness(1.08);transform:translateY(-3px);box-shadow:0 6px 0 #083744,0 10px 18px rgba(8,55,68,.32),inset 0 1px 0 rgba(255,255,255,.32)!important}
+.cm-3d-search-button:hover::after{transform:translateX(130%)}
+.cm-3d-search-button:active{transform:translateY(2px);filter:brightness(.97);box-shadow:0 1px 0 #083744,0 2px 5px rgba(8,55,68,.2),inset 0 1px 2px rgba(0,0,0,.12)!important}
+.cm-3d-search-button:focus-visible{outline:3px solid #f2c94c;outline-offset:3px}
+@media(prefers-reduced-motion:reduce){.cm-3d-search-button,.cm-3d-search-button::after{transition:none!important}}
 .cm-classic-clear{border:1px solid #b7c8cc;background:#fff;color:#395860}.cm-classic-clear:hover{background:#f2f7f8}
 @media(max-width:640px){.cm-classic-head{padding:12px 14px}.cm-classic-body{padding:13px 14px 15px}.cm-classic-row{grid-template-columns:1fr;gap:4px;padding:4px 0}.cm-classic-grid{grid-template-columns:1fr 1fr}}
 @media(max-width:420px){.cm-classic-grid{grid-template-columns:1fr}.cm-classic-count{display:none}.cm-classic-actions button{flex:1}}
@@ -1520,13 +1528,11 @@ const ClassicFilterPanel = ({draft,set,toggle,chooseNoPreference,onSearch,onClea
             <h2 className="cm-classic-title">Search Maid Profiles</h2>
             <p className="cm-classic-subtitle">Select one or more preferences to narrow your results.</p>
           </div>
-          <span className="cm-classic-count" title="Active filters">
-            {Object.entries(draft).filter(([key,value])=>
-              key !== "agencyPreference" &&
-              ((typeof value==="boolean" && value && !key.endsWith("NoPreference")) ||
-                (typeof value==="string" && value!=="" && value!=="No Preference"))
-            ).length}
-          </span>
+          <div style={{display:"flex",alignItems:"center",gap:8,flexShrink:0,flexWrap:"wrap",justifyContent:"flex-end"}}>
+            <button type="button" className="cm-classic-search cm-3d-search-button" onClick={onSearch}>
+              <Search size={14} />Search Maids
+            </button>
+          </div>
         </div>
         <div className="cm-classic-body">
         <div className="cm-classic-row">
@@ -1579,7 +1585,7 @@ const ClassicFilterPanel = ({draft,set,toggle,chooseNoPreference,onSearch,onClea
           ))}
         </div>
         <div className="cm-classic-actions">
-          <button type="button" className="cm-classic-search" onClick={onSearch}>Search Maids</button>
+          <button type="button" className="cm-classic-search cm-3d-search-button" onClick={onSearch}>Search Maids</button>
           <button type="button" className="cm-classic-clear" onClick={onClear}>Clear</button>
         </div>
         </div>

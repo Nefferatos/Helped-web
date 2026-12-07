@@ -35,25 +35,17 @@ const GLOBAL_CSS = `
   .enq-root main,
   .enq-root main > div { width: 100%; min-width: 0; }
 
-  /* Readable enquiry content: use a 16px baseline and true black text on
-     light surfaces. Light copy is retained only where the background is dark. */
-  .enq-root main p,
+  /* Keep hierarchy from the component styles, while using readable form text. */
+  .enq-root main p { color: #000; }
   .enq-root main label,
   .enq-root main input,
   .enq-root main textarea,
-  .enq-root main select,
-  .enq-root main button {
-    font-size: 16px !important;
-    color: #000 !important;
-  }
+  .enq-root main select { font-size: 16px !important; color: #000 !important; }
+  .enq-root main button { color: #000 !important; }
   .enq-input::placeholder { color: #374151 !important; }
-  .enq-hero p { color: rgba(255,255,255,0.88) !important; }
   .enq-root .enq-submit-btn,
   .enq-root .enq-submit-btn * { color: #fff !important; }
   .enq-root .enq-submit-btn .enq-free-badge { color: #000 !important; }
-  .enq-form-header p { color: #fff !important; }
-  .enq-tips-card p,
-  .enq-tips-card span { color: #fff !important; }
 
   @keyframes enq-fadeUp {
     from { opacity: 0; transform: translateY(22px); }
@@ -223,15 +215,15 @@ const GLOBAL_CSS = `
   .enq-steps-grid {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 12px;
-    margin-bottom: 32px;
+    gap: 10px;
+    margin-bottom: 18px;
   }
 
   /* ── Responsive: Main content grid ── */
   .enq-main-grid {
     display: grid;
-    grid-template-columns: 340px minmax(0, 1fr);
-    gap: 24px;
+    grid-template-columns: 310px minmax(0, 1fr);
+    gap: 20px;
     align-items: start;
   }
   .enq-main-grid > * { min-width: 0; }
@@ -253,8 +245,8 @@ const GLOBAL_CSS = `
 
   /* ── Hero padding ── */
   .enq-hero {
-    padding: 56px 48px 52px;
-    margin-bottom: 32px;
+    padding: 36px 38px 34px;
+    margin-bottom: 22px;
   }
 
   /* ── Confirmation ── */
@@ -266,8 +258,8 @@ const GLOBAL_CSS = `
   /* Tablet: ≤ 1024px */
   @media (max-width: 1024px) {
     .enq-main-grid {
-      grid-template-columns: 300px 1fr;
-      gap: 20px;
+      grid-template-columns: 285px minmax(0, 1fr);
+      gap: 16px;
     }
     .enq-steps-grid {
       grid-template-columns: repeat(2, 1fr);
@@ -288,20 +280,20 @@ const GLOBAL_CSS = `
       max-width: 100%;
     }
     .enq-hero {
-      padding: 36px 28px 32px;
-      margin-bottom: 20px;
+      padding: 28px 24px 26px;
+      margin-bottom: 18px;
     }
     .enq-steps-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 10px;
-      margin-bottom: 20px;
+      margin-bottom: 16px;
     }
   }
 
   /* Mobile: ≤ 480px */
   @media (max-width: 480px) {
     .enq-hero {
-      padding: 28px 20px 26px;
+      padding: 24px 18px 22px;
     }
     .enq-steps-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -527,7 +519,7 @@ function ConfirmationScreen({ onReset }: { onReset: () => void }) {
         }}
       >
         <span className="enq-pulse-dot" />
-        <p style={{ fontSize: 13, fontWeight: 600, color: "#FCD34D" }}>
+        <p style={{ fontSize: 13, fontWeight: 600, color: "#FFFFFF" }}>
           Typical response: <span style={{ fontWeight: 900 }}>1–2 business hours</span>
         </p>
       </div>
@@ -642,7 +634,7 @@ function SimpleEnquiryForm({
   };
 
   return (
-    <form onSubmit={(event) => void handleSubmit(event)} style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+    <form onSubmit={(event) => void handleSubmit(event)} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {/* Name + Email row — collapses to single column on mobile via CSS class */}
       <div className="enq-name-email-grid">
         <div>
@@ -706,7 +698,7 @@ function SimpleEnquiryForm({
           value={message}
           onChange={(e) => { setMessage(e.target.value); clearFieldError("message"); }}
           placeholder="Tell the agency what kind of help you need — the more detail, the faster they can match you."
-          rows={8}
+          rows={6}
           className="enq-input"
           style={{ resize: "vertical", lineHeight: 1.7, ...(fieldErrors.message ? { borderColor: "#fca5a5" } : {}) }}
         />
@@ -791,11 +783,11 @@ const Enquiry = ({ embedded = false }: EnquiryProps) => {
       >
         {!embedded && <PublicSiteNavbar />}
 
-        <main style={{ flex: 1, paddingTop: 56, paddingBottom: 80 }}>
+        <main style={{ flex: 1, paddingTop: 28, paddingBottom: 40 }}>
           <div
             style={{
               width: "100%",
-              maxWidth: 1360,
+              maxWidth: 1220,
               margin: "0 auto",
               padding: "0 16px",
             }}
@@ -811,7 +803,7 @@ const Enquiry = ({ embedded = false }: EnquiryProps) => {
                   className="enq-fade-up enq-hero"
                   style={{
                     position: "relative",
-                    borderRadius: 28,
+                    borderRadius: 24,
                     background: "linear-gradient(135deg, #0E4E5E 0%, #0a3845 100%)",
                     overflow: "hidden",
                   }}
@@ -926,14 +918,15 @@ const Enquiry = ({ embedded = false }: EnquiryProps) => {
                       key={label}
                       className={`enq-step-card enq-fade-up enq-delay-${i + 2}`}
                       style={{
-                        borderRadius: 20,
-                        border: "1.5px solid #e5e7eb",
-                        background: "#fff",
-                        padding: "22px 18px 20px",
+                        borderRadius: 16,
+                        border: "1px solid #dce7ea",
+                        borderTop: `3px solid ${i === 2 ? "#f59e0b" : "#0e7490"}`,
+                        background: "linear-gradient(180deg, #ffffff 0%, #f8fbfc 100%)",
+                        padding: "16px 16px 14px",
                         display: "flex",
                         flexDirection: "column",
                         alignItems: "flex-start",
-                        gap: 14,
+                        gap: 10,
                         position: "relative",
                         overflow: "hidden",
                       }}
@@ -957,9 +950,9 @@ const Enquiry = ({ embedded = false }: EnquiryProps) => {
                       {/* Icon badge */}
                       <div
                         style={{
-                          width: 44,
-                          height: 44,
-                          borderRadius: 14,
+                          width: 40,
+                          height: 40,
+                          borderRadius: 12,
                           background: i === 0 || i === 1 || i === 3
                             ? "linear-gradient(135deg, #0E4E5E, #1a6b80)"
                             : "linear-gradient(135deg, #d97706, #f59e0b)",
@@ -987,14 +980,14 @@ const Enquiry = ({ embedded = false }: EnquiryProps) => {
                     {/* Quick topics */}
                     <div
                       style={{
-                        borderRadius: 20,
+                        borderRadius: 18,
                         border: "1.5px solid #e5e7eb",
                         background: "#fff",
-                        padding: "20px",
+                        padding: "16px",
                         boxShadow: "0 2px 12px rgba(14,78,94,0.05)",
                       }}
                     >
-                      <div style={{ marginBottom: 16 }}>
+                      <div style={{ marginBottom: 12 }}>
                         <p
                           style={{
                             fontSize: 10,
@@ -1011,7 +1004,7 @@ const Enquiry = ({ embedded = false }: EnquiryProps) => {
                           Pick a topic to auto-fill a message template.
                         </p>
                       </div>
-                      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                         {QUICK_TOPICS.map((topic) => (
                           <button
                             key={topic.label}
@@ -1066,9 +1059,9 @@ const Enquiry = ({ embedded = false }: EnquiryProps) => {
                     <div
                       className="enq-tips-card"
                       style={{
-                        borderRadius: 20,
+                        borderRadius: 18,
                         background: "linear-gradient(135deg, #0E4E5E 0%, #0a3845 100%)",
-                        padding: "20px",
+                        padding: "16px",
                         position: "relative",
                         overflow: "hidden",
                       }}
@@ -1217,53 +1210,11 @@ const Enquiry = ({ embedded = false }: EnquiryProps) => {
                       </div>
                     )}
 
-                    {/* Template preview */}
-                    {selectedTopicData && (
-                      <div
-                        style={{
-                          borderRadius: 16,
-                          border: "1.5px solid rgba(14,78,94,0.12)",
-                          background: "rgba(14,78,94,0.03)",
-                          padding: "16px 18px",
-                        }}
-                      >
-                        <p
-                          style={{
-                            fontSize: 11,
-                            fontWeight: 800,
-                            textTransform: "uppercase",
-                            letterSpacing: "0.1em",
-                            color: "#0E4E5E",
-                            marginBottom: 10,
-                          }}
-                        >
-                          Template Preview
-                        </p>
-                        <pre
-                          style={{
-                            whiteSpace: "pre-wrap",
-                            borderRadius: 12,
-                            background: "#fff",
-                            border: "1.5px solid rgba(14,78,94,0.10)",
-                            padding: "14px 16px",
-                            fontSize: 12.5,
-                            color: "#374151",
-                            lineHeight: 1.75,
-                            fontFamily: "Inter, sans-serif",
-                            boxShadow: "0 2px 8px rgba(14,78,94,0.06)",
-                            overflowX: "auto",
-                          }}
-                        >
-                          {selectedTopicData.prefill}
-                        </pre>
-                      </div>
-                    )}
-
                     {/* Form card */}
                     <div
                       className="enq-card-form"
                       style={{
-                        borderRadius: 24,
+                        borderRadius: 20,
                         border: "1.5px solid #e5e7eb",
                         background: "#fff",
                         overflow: "hidden",
@@ -1275,7 +1226,7 @@ const Enquiry = ({ embedded = false }: EnquiryProps) => {
                         className="enq-form-header"
                         style={{
                           background: "linear-gradient(135deg, #0E4E5E 0%, #0a3845 100%)",
-                          padding: "22px 28px",
+                          padding: "16px 22px",
                           display: "flex",
                           alignItems: "center",
                           gap: 14,
@@ -1290,7 +1241,7 @@ const Enquiry = ({ embedded = false }: EnquiryProps) => {
                             right: -20,
                             width: 100,
                             height: 100,
-                            borderRadius: 28,
+                    borderRadius: 24,
                             background: "rgba(252,211,77,0.10)",
                             transform: "rotate(15deg)",
                           }}
@@ -1321,7 +1272,7 @@ const Enquiry = ({ embedded = false }: EnquiryProps) => {
                       </div>
 
                       {/* Form body */}
-                      <div style={{ padding: "28px" }}>
+                      <div style={{ padding: "20px 22px" }}>
                         <SimpleEnquiryForm
                           initialName={clientUser?.name ?? ""}
                           initialEmail={clientUser?.email ?? ""}
@@ -1341,7 +1292,7 @@ const Enquiry = ({ embedded = false }: EnquiryProps) => {
                         borderRadius: 14,
                         border: "1.5px solid #e5e7eb",
                         background: "#fff",
-                        padding: "14px 18px",
+                        padding: "12px 16px",
                         boxShadow: "0 2px 8px rgba(14,78,94,0.04)",
                       }}
                     >

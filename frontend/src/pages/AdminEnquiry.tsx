@@ -38,6 +38,7 @@ type Status = "new" | "in_progress" | "replied" | "resolved";
 interface EnquiryRecord {
   id: number; username: string; date: string; email: string; phone: string; message: string; createdAt: string;
   status?: Status; note?: string; assignedTo?: string; clientId?: number; clientName?: string;
+  maidReferenceCode?: string; maidName?: string; source?: "maid_profile";
 }
 interface EnqMeta { status?: Status; note?: string; assignedTo?: string }
 const PAGE_SIZE = 20;
@@ -400,12 +401,14 @@ function EnquiryCard({
           <span className="text-[12px] font-semibold text-amber-800">{enq.date}</span>
         </div>
 
+        {enq.maidReferenceCode && <div className="mb-3 rounded-lg border border-orange-100 bg-orange-50 px-3 py-2 text-sm font-semibold text-slate-900">Maid profile: {enq.maidName || "Maid"} · Ref. {enq.maidReferenceCode}</div>}
+
         {/* Message box */}
         <div className="rounded-xl bg-gradient-to-br from-slate-50 to-gray-50 border border-gray-100 p-4">
           <p className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-widest text-gray-400 mb-2">
             <MessageSquare className="h-3 w-3" /> Message
           </p>
-          <p className="text-[14px] text-gray-900 leading-relaxed whitespace-pre-line font-medium line-clamp-4">
+          <p className="break-words whitespace-pre-wrap text-[14px] font-medium leading-relaxed text-gray-900">
             {enq.message || <span className="italic text-gray-500 font-normal">No message provided.</span>}
           </p>
         </div>
@@ -498,23 +501,25 @@ const AdminEnquiry = () => {
       return;
     }
     setBulkDeleting(true);
-    const results = await Promise.all(ids.map(async (id) => {
-      try {
-        const response = await fetch(`/api/enquiries/${id}`, { method: "DELETE", headers: getAgencyAdminAuthHeaders() });
-        const result = await readSafeJson<{ error?: string }>(response);
-        return { id, ok: response.ok, error: result.error };
-      } catch (error) {
-        return { id, ok: false, error: error instanceof Error ? error.message : "Delete failed" };
-      }
-    }));
-    const deletedIds = new Set(results.filter((result) => result.ok).map((result) => result.id));
-    const failedCount = results.length - deletedIds.size;
-    setEnquiries((current) => current.filter((enquiry) => !deletedIds.has(enquiry.id)));
-    setSelectedIds((current) => new Set([...current].filter((id) => !deletedIds.has(id))));
-    setConfirmingDelete(false);
-    setBulkDeleting(false);
-    if (deletedIds.size) toast.success(`Deleted ${deletedIds.size} ${deletedIds.size === 1 ? "enquiry" : "enquiries"}`);
-    if (failedCount) toast.error(`${failedCount} ${failedCount === 1 ? "enquiry" : "enquiries"} could not be deleted`);
+    try {
+      const response = await fetch("/api/enquiries/bulk", {
+        method: "DELETE",
+        headers: { ...getAgencyAdminAuthHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({ ids }),
+      });
+      const result = await readSafeJson<{ error?: string; deleted?: number; ids?: number[] }>(response);
+      if (!response.ok) throw new Error(result.error || "Failed to delete selected enquiries");
+      const deletedIds = new Set(Array.isArray(result.ids) ? result.ids : []);
+      setEnquiries((current) => current.filter((enquiry) => !deletedIds.has(enquiry.id)));
+      setSelectedIds((current) => new Set([...current].filter((id) => !deletedIds.has(id))));
+      setConfirmingDelete(false);
+      if (deletedIds.size) toast.success(`Deleted ${deletedIds.size} ${deletedIds.size === 1 ? "enquiry" : "enquiries"}`);
+      if (!deletedIds.size) toast.error("No selected enquiries could be deleted. Refresh the list and try again.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to delete selected enquiries");
+    } finally {
+      setBulkDeleting(false);
+    }
   };
 
   const handleStatusChange = async (id: number, status: Status) => {

@@ -16,7 +16,7 @@ import ClientRatingPopup from "@/ClientPage/ClientRatingPopup";
 import AgencyReviewsShowcase from "@/components/AgencyReviewsShowcase";
 import { toast } from "@/components/ui/sonner";
 import { getStoredClient, getClientToken, refreshClientToken, type ClientUser } from "@/lib/clientAuth";
-import { getMaidAge, MaidProfile } from "@/lib/maids";
+import { getMaidAge, getMaidPhotoPreviewUrl, MaidProfile } from "@/lib/maids";
 import { useMaidNewBadge } from "@/hooks/useMaidNewBadge";
 import { filterMaids } from "@/lib/maidFilter";
 import { getSavedShortlistRefs, subscribeToShortlistRefs, toggleShortlistRef } from "@/lib/shortlist";
@@ -28,6 +28,8 @@ import familyImg from "./assets/family.jpg";
 import heroImage from "./assets/maid1-optimized.webp";
 import housekeepingImg from "./assets/housekeeping-optimized.webp";
 import infantImg from "./assets/infant-care-optimized.webp";
+import agencyBanner from "./assets/banner.jpeg";
+import agencyBannerSecond from "./assets/banner2.webp";
 import "./ClientTheme.css";
 
 /* ─────────────────────────────────────────────────────────────────────────────
@@ -434,12 +436,197 @@ const GLOBAL_STYLES = `
   .search-hero-intro {
     position: relative;
     z-index: 1;
-    max-width: 960px;
-    margin: 0 auto 26px;
-    display: grid;
-    grid-template-columns: minmax(0,1.08fr) minmax(300px,.92fr);
+    max-width: none;
+    margin: 0;
+    display: block;
     align-items: center;
-    gap: 38px;
+  }
+  .search-hero-layout {
+    position: relative;
+    z-index: 1;
+    max-width: 1580px;
+    margin: 0 auto;
+    padding: 0 42px;
+    display: grid;
+    grid-template-columns: minmax(0,1fr) minmax(520px,.98fr);
+    align-items: center;
+    gap: clamp(36px,5vw,82px);
+  }
+  .search-hero-form-card {
+    max-width: none;
+    margin: 0;
+    overflow: hidden;
+    border: 0 !important;
+    border-radius: 20px;
+    background: #fff;
+    box-shadow: 0 22px 58px rgba(2,34,68,.25) !important;
+  }
+  .search-hero-form-heading {
+    padding: 24px 28px 0;
+    color: #14263d;
+    font-size: 21px;
+    font-weight: 800;
+  }
+  .search-hero-form-heading span {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .search-hero-form-heading svg { display: none; }
+  .search-hero .search-hero-form-card .search-body {
+    padding: 16px 28px 26px !important;
+    gap: 16px !important;
+    background: #fff;
+  }
+  .search-hero-form-card .filter-label {
+    width: 112px !important;
+    flex-basis: 112px;
+    color: #56657a !important;
+    font-size: 12px !important;
+    letter-spacing: 0 !important;
+    text-transform: none !important;
+  }
+  .search-hero-form-card .tag-pill {
+    padding: 9px 13px;
+    border-radius: 8px;
+  }
+  .search-hero-form-card .search-hero-offdays {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: #23334a;
+    font-size: 14px;
+  }
+  .search-hero-form-card .search-hero-offdays input { width: 17px; height: 17px; accent-color: #0879d2; }
+  .search-hero-form-actions {
+    display: grid !important;
+    grid-template-columns: 1fr;
+    gap: 12px !important;
+    padding-top: 0 !important;
+    border-top: 0 !important;
+  }
+  .search-hero-submit {
+    min-height: 54px;
+    width: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    border: 0;
+    border-radius: 999px;
+    background: linear-gradient(180deg,#ff9d00 0%,#ff8700 100%);
+    box-shadow: 0 5px 0 #d96e00,0 10px 20px rgba(255,135,0,.22);
+    color: #fff;
+    font-size: 16px;
+    font-weight: 800;
+    cursor: pointer;
+    transition: transform .16s ease,box-shadow .16s ease;
+  }
+  .search-hero-submit:hover { transform: translateY(-2px); box-shadow: 0 7px 0 #d96e00,0 14px 24px rgba(255,135,0,.28); }
+  .search-hero-submit:active { transform: translateY(2px); box-shadow: 0 2px 0 #d96e00; }
+  .search-hero-request { display: block; text-align: center; color: #68768a; font-size: 13px; }
+  .search-hero-request button { display: inline-flex; align-items: center; gap: 4px; border: 0; padding: 0; background: none; color: #0879d2; font-weight: 700; text-decoration: underline; cursor: pointer; }
+  .search-hero-quick-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 9px;
+    margin-top: 22px;
+  }
+  .search-hero-quick-links button {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    border: 1px solid rgba(255,255,255,.34);
+    border-radius: 999px;
+    padding: 9px 13px;
+    background: rgba(255,255,255,.12);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background .16s ease,transform .16s ease;
+  }
+  .search-hero-quick-links button:hover { background: rgba(255,255,255,.22); transform: translateY(-1px); }
+  .search-hero-stats { display: flex; flex-wrap: wrap; gap: 32px; margin-top: 26px; color: #fff; }
+  .search-hero-stats div { display: grid; gap: 3px; }
+  .search-hero-stats strong { font-size: 26px; line-height: 1.1; font-weight: 850; }
+  .search-hero-stats span { color: rgba(255,255,255,.78); font-size: 12px; }
+  .landing-maid-listing-grid {
+    display: grid;
+    grid-template-columns: repeat(6,minmax(0,1fr));
+    gap: 12px;
+  }
+  .landing-maid-listing-card {
+    display: flex;
+    min-height: 106px;
+    align-items: center;
+    gap: 14px;
+    border: 1px solid #dce5ef;
+    border-radius: 16px;
+    padding: 16px 18px;
+    background: #fff;
+    color: #12233a;
+    text-align: left;
+    text-decoration: none;
+    box-shadow: 0 1px 2px rgba(15,36,61,.025);
+    transition: border-color .16s ease,box-shadow .16s ease,transform .16s ease;
+  }
+  .landing-maid-listing-card:hover {
+    transform: translateY(-2px);
+    border-color: #ff9a32;
+    box-shadow: 0 8px 20px rgba(24,53,84,.09);
+  }
+  .landing-maid-listing-icon {
+    display: inline-flex;
+    width: 32px;
+    min-width: 32px;
+    align-items: center;
+    justify-content: center;
+    font-size: 24px;
+    line-height: 1;
+  }
+  .landing-maid-listing-copy { display: grid; min-width: 0; gap: 3px; }
+  .landing-maid-listing-title { color: #12233a; font-size: 14px; font-weight: 800; line-height: 1.45; }
+  .landing-maid-listing-subtitle { color: #52647d; font-size: 12px; line-height: 1.5; }
+  .landing-browse-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 190px;
+    align-items: start;
+    gap: 14px;
+    max-width: 1500px;
+    margin: 0 24px 0 max(24px, calc((100% - 1280px) / 2));
+  }
+  .landing-agency-ads { position: sticky; top: 92px; align-self: start; display: flex; width: 190px; flex-direction: column; gap: 14px; }
+  .landing-agency-ad {
+    display: block;
+    flex: 0 0 auto;
+    width: 100%;
+    height: auto;
+    overflow: hidden;
+    background: transparent;
+  }
+  .landing-agency-ad img { display: block; width: 100%; height: auto; object-fit: contain; object-position: center top; }
+  @media (max-width: 1390px) {
+    .landing-browse-layout { display: block; max-width: 1280px; margin: 0 auto; padding: 0 24px; }
+    .landing-agency-ads { display: none; }
+  }
+  @media (max-width: 1180px) { .landing-maid-listing-grid { grid-template-columns: repeat(4,minmax(0,1fr)); } }
+  @media (max-width: 820px) { .landing-maid-listing-grid { grid-template-columns: repeat(3,minmax(0,1fr)); } }
+  @media (max-width: 600px) {
+    .landing-maid-listing-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; }
+    .landing-maid-listing-card { min-height: 92px; gap: 9px; padding: 12px 10px; border-radius: 13px; }
+    .landing-maid-listing-icon { width: 27px; min-width: 27px; font-size: 21px; }
+    .landing-maid-listing-title { font-size: 13px; }
+    .landing-maid-listing-subtitle { font-size: 11px; }
+  }
+  @media (max-width: 1000px) {
+    .search-hero-layout { grid-template-columns: minmax(0,1fr) minmax(420px,.95fr); gap: 28px; padding: 0 28px; }
+    .search-hero-form-card .filter-label { width: 92px !important; flex-basis: 92px; }
+  }
+  @media (max-width: 820px) {
+    .search-hero-layout { grid-template-columns: 1fr; max-width: 680px; gap: 28px; }
+    .search-hero-intro > div { max-width: none !important; }
+    .search-hero-form-card { width: 100%; }
   }
   .search-hero-trust {
     display: flex;
@@ -714,27 +901,30 @@ const GLOBAL_STYLES = `
   .nationality-panel-title { margin: 0; color: var(--teal); font: 800 16px/1.2 'Inter', sans-serif; }
   .nationality-panel-link { color: var(--teal); font: 700 13px/1.3 'Inter', sans-serif; text-align: right; text-decoration: underline; }
   .nationality-preview-grid { position: relative; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 14px; padding: 14px 16px 16px; }
-  .nationality-preview { display: flex; width: 100%; min-width: 0; overflow: hidden; flex-direction: column; border: 1px solid var(--teal); border-radius: 0; background: #fff; color: var(--ink); text-align: left; text-decoration: none; font: inherit; transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease; }
+  .nationality-preview { display: flex; width: 100%; min-width: 0; overflow: hidden; flex-direction: column; border: 1px solid var(--teal); border-radius: 0; background: #fff; color: var(--ink); text-align: left; text-decoration: none; font: inherit; box-shadow: 0 5px 0 #0b4552, 0 9px 17px rgba(7,43,53,.17), inset 0 1px 0 rgba(255,255,255,.9); transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease, filter .18s ease; }
   .nationality-preview-main { display: block; width: 100%; padding: 0; border: 0; background: #fff; color: inherit; text-align: inherit; text-decoration: none; font: inherit; cursor: pointer; appearance: none; }
-  .nationality-preview-photo { width: 100%; overflow: hidden; border-bottom: 1px solid var(--amber); background: #f5f7f8; }
-  .nationality-preview-photo img { width: 100%; height: auto; object-fit: contain; object-position: center; display: block; }
+  .nationality-preview-photo { width: 100%; aspect-ratio: 4 / 5; overflow: hidden; border-bottom: 3px solid var(--amber); background: linear-gradient(135deg,#d9f4f1 0%,#fff2bf 100%); }
+  .nationality-preview-photo img { width: 100%; height: 100%; object-fit: contain; object-position: center; display: block; transition: transform .3s ease, filter .3s ease, opacity .2s ease; }
+  .nationality-preview:hover .nationality-preview-photo img { transform: scale(1.025); }
   /* Keep the guest blur in the UI too: Wrangler's local image-transform mock
      does not support the blur option used by /photo-preview. */
   .nationality-preview.is-locked .nationality-preview-photo img { filter: blur(8px); }
-  .nationality-preview-info { display: flex; min-height: 88px; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 8px 7px; text-align: center; }
+  .nationality-preview-info { display: flex; min-height: 98px; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 9px 7px; text-align: center; background: linear-gradient(135deg,#fff 0%,#f2fbfc 58%,#fff9e7 100%); }
   .nationality-preview-info p { width: 100%; overflow: hidden; margin: 0; color: var(--ink); font: 700 13px/1.35 'Inter', sans-serif; font-size: 13px !important; text-overflow: ellipsis; white-space: nowrap; }
-  .nationality-preview-info p:first-child { color: var(--teal); font-size: 14px !important; font-weight: 800; }
-  .nationality-preview-info p:nth-child(2) { color: var(--ink); font-weight: 700; }
-  .nationality-preview-info p:nth-child(3) { color: var(--teal-mid); font-weight: 700; }
+  .nationality-preview-info p:first-child { width: auto; max-width: 100%; padding: 4px 9px; border: 1px solid #e6b91e; background: linear-gradient(180deg,#fff0a8,#ffd84d); color: #604900; font-size: 14px !important; font-weight: 800; box-shadow: 0 2px 0 #c49a11, 0 3px 6px rgba(87,63,0,.16), inset 0 1px 0 rgba(255,255,255,.8); }
+  .nationality-preview-info p:nth-child(2) { padding: 3px 8px; color: #fff; font-weight: 700; background: linear-gradient(180deg,#23889a,#0e596a); box-shadow: 0 2px 0 #083e4b, inset 0 1px 0 rgba(255,255,255,.2); }
+  .nationality-preview-info p:nth-child(3) { color: var(--teal); font-weight: 800; }
   .nationality-preview-info p:nth-child(4) { color: var(--ink); font-size: 12px !important; font-weight: 700; }
-  .nationality-preview-actions { display: grid; min-height: 44px; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--amber); }
-  .nationality-preview-action { display: flex; min-width: 0; align-items: center; justify-content: center; border: 0; background: #fff; color: var(--teal); cursor: pointer; transition: background .18s ease, color .18s ease; }
-  .nationality-preview-action + .nationality-preview-action { border-left: 1px solid var(--border); }
-  .nationality-preview-action:hover, .nationality-preview-action:focus-visible { background: var(--amber-light); color: var(--teal-deep); outline-color: var(--amber-dark); }
-  .nationality-preview-action.is-saved { color: var(--amber-dark); }
-  .nationality-preview:hover { border-color: var(--amber-dark); box-shadow: 0 5px 16px rgba(14,78,94,.16); transform: translateY(-2px); }
+  .nationality-preview-actions { display: grid; min-height: 46px; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--amber); background: linear-gradient(180deg,#fff8df,#eaf6f7); }
+  .nationality-preview-action { display: flex; min-width: 0; align-items: center; justify-content: center; border: 0; background: linear-gradient(180deg,#fff,#eef2f7); color: #475569; cursor: pointer; transition: transform .15s ease, filter .15s ease, box-shadow .15s ease; box-shadow: inset -1px 0 rgba(71,85,105,.12), inset 0 1px 0 rgba(255,255,255,.95); }
+  .nationality-preview-action + .nationality-preview-action { border-left: 1px solid rgba(14,78,94,.18); background: linear-gradient(180deg,#d7f3f2,#9edbd9); color: #075160; box-shadow: inset 1px 0 rgba(14,78,94,.18), inset 0 1px 0 rgba(255,255,255,.85); }
+  .nationality-preview-action svg { filter: drop-shadow(0 2px 0 rgba(6,50,60,.28)) drop-shadow(0 3px 4px rgba(6,50,60,.2)); stroke-width: 2.7; }
+  .nationality-preview-action:hover, .nationality-preview-action:focus-visible { filter: brightness(1.06); transform: translateY(-2px); outline-color: var(--amber-dark); z-index: 1; }
+  .nationality-preview-action:active { transform: translateY(1px); }
+  .nationality-preview-action.is-saved { background: linear-gradient(180deg,#ffe4e9,#fda4b4); color: #be123c; box-shadow: inset -1px 0 rgba(190,18,60,.16), inset 0 1px 0 rgba(255,255,255,.8), 0 2px 0 rgba(190,18,60,.2); }
+  .nationality-preview:hover { border-color: var(--amber-dark); box-shadow: 0 8px 0 #0b4552, 0 15px 24px rgba(7,43,53,.22), inset 0 1px 0 rgba(255,255,255,.95); transform: translateY(-4px); filter: saturate(1.08); }
   .nationality-preview:hover .nationality-preview-photo { border-color: var(--teal-light); }
-  .nationality-preview:hover p:first-of-type { color: var(--teal); }
+  @media (prefers-reduced-motion: reduce) { .nationality-preview,.nationality-preview-photo img,.nationality-preview-action { transition:none; } }
   .nationality-guest-unlock {
     position: absolute; z-index: 3; top: 50%; left: 50%; width: min(360px, calc(100% - 30px));
     transform: translate(-50%, -50%); padding: 15px 18px; border-radius: 10px;
@@ -889,9 +1079,11 @@ const GLOBAL_STYLES = `
     .search-actions    { flex-direction: column !important; align-items: stretch !important; }
     .search-actions .btn-amber,
     .search-actions .btn-ghost-teal { width: 100%; justify-content: center; }
-    .search-hero-intro { grid-template-columns: 1fr; gap: 22px; }
     .search-hero-trust { justify-content: flex-start; }
     .search-hero-image { display: none; }
+    .search-hero-layout { padding: 0 18px; }
+    .search-hero-form-card .filter-label { width: auto !important; flex-basis: auto; }
+    .search-hero-stats { gap: 22px; }
   }
   @media (max-width: 600px) {
     .services-grid { grid-template-columns: 1fr !important; }
@@ -1032,10 +1224,10 @@ const getNationalityCode = (nationality?: string): string => {
   return "";
 };
 
-const FlagCircle = ({ code }: { code: string }) => {
+const FlagCircle = ({ code, size = 14 }: { code: string; size?: number }) => {
   if (!code) return null;
   return (
-    <span style={{ display:"inline-flex",alignItems:"center",justifyContent:"center",width:14,height:14,borderRadius:"50%",overflow:"hidden",border:"1px solid rgba(0,0,0,0.12)",background:"#e5e7eb",flexShrink:0,verticalAlign:"middle" }}>
+    <span style={{ display:"inline-flex",alignItems:"center",justifyContent:"center",width:size,height:size,borderRadius:"50%",overflow:"hidden",border:"1px solid rgba(0,0,0,0.12)",background:"#e5e7eb",flexShrink:0,verticalAlign:"middle" }}>
       <img src={`https://flagcdn.com/w40/${code.toLowerCase()}.png`} alt={code} style={{ width:"100%",height:"100%",objectFit:"cover",display:"block" }} />
     </span>
   );
@@ -1242,8 +1434,10 @@ const NationalityPreviewPanel = ({
 }) => {
   const [guestPromptAnchor, setGuestPromptAnchor] = useState<DOMRect | null>(null);
   const [shortlistRefs, setShortlistRefs] = useState(() => getSavedShortlistRefs());
+  const [poppingRef, setPoppingRef] = useState<string | null>(null);
   const guestCardRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const guestPromptTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const heartPopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const openGuestPrompt = (referenceCode: string) => {
     if (guestPromptTimer.current) clearTimeout(guestPromptTimer.current);
     const rect = guestCardRefs.current[referenceCode]?.getBoundingClientRect();
@@ -1256,6 +1450,7 @@ const NationalityPreviewPanel = ({
 
   useEffect(() => () => {
     if (guestPromptTimer.current) clearTimeout(guestPromptTimer.current);
+    if (heartPopTimer.current) clearTimeout(heartPopTimer.current);
   }, []);
   useEffect(() => subscribeToShortlistRefs(setShortlistRefs), []);
 
@@ -1323,7 +1518,12 @@ const NationalityPreviewPanel = ({
                 <button ref={(element) => { guestCardRefs.current[maid.referenceCode] = element; }} type="button" className="nationality-preview-main" onClick={() => openGuestPrompt(maid.referenceCode)} onMouseEnter={() => openGuestPrompt(maid.referenceCode)} onMouseLeave={closeGuestPrompt} onFocus={() => openGuestPrompt(maid.referenceCode)} onBlur={closeGuestPrompt} aria-label="Log in to view this helper's full profile">{cardContent}</button>
               )}
               <div className="nationality-preview-actions">
-                <button type="button" className={`nationality-preview-action${isShortlisted ? " is-saved" : ""}`} aria-label={isShortlisted ? "Remove from shortlist" : "Add to shortlist"} aria-pressed={isShortlisted} onClick={() => setShortlistRefs(toggleShortlistRef(maid.referenceCode))}><Heart size={22} fill={isShortlisted ? "currentColor" : "none"} /></button>
+                <button type="button" className={`nationality-preview-action${isShortlisted ? " is-saved" : ""}`} aria-label={isShortlisted ? "Remove from shortlist" : "Add to shortlist"} aria-pressed={isShortlisted} onClick={() => {
+                  setPoppingRef(maid.referenceCode);
+                  if (heartPopTimer.current) clearTimeout(heartPopTimer.current);
+                  heartPopTimer.current = setTimeout(() => setPoppingRef(null), 520);
+                  setShortlistRefs(toggleShortlistRef(maid.referenceCode));
+                }}><Heart className={poppingRef === maid.referenceCode ? "shortlist-heart-pop" : undefined} size={22} strokeWidth={2.8} fill={isShortlisted ? "#f43f5e" : "none"} color={isShortlisted ? "#be123c" : "#475569"} /></button>
                 <button type="button" className="nationality-preview-action" aria-label="Share maid profile" onClick={() => { void shareMaid(); }}><Share2 size={21} /></button>
               </div>
             </article>
@@ -1409,6 +1609,33 @@ const MAID_TYPES = [
   "New Maid", "Transfer Maid", "Ex-Singapore Maid", "Willing to work on off-days",
 ] as const;
 
+const LANDING_MAID_LISTINGS = [
+  { icon:"🆕", title:"Most recent maids", subtitle:"Added in the last 3 days", quick:"mostRecent3Days" },
+  { icon:"🗣️", title:"English speaking", subtitle:"Good communication", quick:"english" },
+  { icon:"🀄", title:"Understand Mandarin", subtitle:"Chinese households", quick:"mandarin" },
+  { icon:"💬", title:"Hokkien / Cantonese", subtitle:"Dialect speaking", quick:"hokkienCantonese" },
+  { icon:"✈️", title:"New maids", subtitle:"First time in Singapore", quick:"newMaid" },
+  { icon:"🔁", title:"Transfer maids", subtitle:"Already in Singapore", quick:"transferMaid" },
+  { flag:"sg", title:"Ex-Singapore maids", subtitle:"Worked in Singapore before", quick:"exSingapore" },
+  { flag:"ph", title:"Filipino maids", subtitle:"From the Philippines", quick:"filipino" },
+  { flag:"id", title:"Indonesian maids", subtitle:"From Indonesia", quick:"indonesian" },
+  { flag:"mm", title:"Myanmar maids", subtitle:"From Myanmar", quick:"myanmar" },
+  { flag:"in", title:"Indian maids", subtitle:"From India", quick:"indian" },
+  { icon:"🪷", title:"Punjabi maids", subtitle:"From Punjab, India", quick:"punjabi" },
+  { icon:"🏡", title:"Mizoram maids", subtitle:"From Mizoram, India", quick:"mizoram" },
+  { icon:"🌿", title:"Darjeeling maids", subtitle:"From Darjeeling, India", quick:"darjeeling" },
+  { flag:"lk", title:"Sri Lankan maids", subtitle:"From Sri Lanka", quick:"sriLankan" },
+  { flag:"kh", title:"Cambodian maids", subtitle:"From Cambodia", quick:"cambodian" },
+  { flag:"bd", title:"Bangladeshi maids", subtitle:"From Bangladesh", quick:"bangladeshi" },
+  { icon:"👵", title:"Elderly care", subtitle:"Experienced with elderly", quick:"elderlyCare" },
+  { icon:"👶", title:"Infant care", subtitle:"Experienced with babies", quick:"infantCare" },
+  { icon:"🧠", title:"Dementia care", subtitle:"Dementia and Alzheimer’s", quick:"dementiaCare" },
+  { icon:"🦽", title:"Stroke care", subtitle:"Care after a stroke", quick:"strokeCare" },
+  { icon:"🧩", title:"Special needs", subtitle:"Autism, Down syndrome", quick:"specialNeeds" },
+  { icon:"🩺", title:"Nursing care skills", subtitle:"Catheter, insulin, wounds", quick:"nursingCare" },
+  { icon:"⏱️", title:"Part-time maids", subtitle:"Hourly help at home", quick:"partTime" },
+] as const;
+
 const ITEMS_PER_PAGE = 12;
 // Versioned to discard browser-session data containing the former raw
 // /uploads/maids URLs. Public cards now receive blurred API previews only.
@@ -1434,6 +1661,7 @@ const LandingMaidPhoto = ({ maid, preview, isLoggedIn, token }: {
   const [loadedPhoto, setLoadedPhoto] = useState<{ token: string; url: string } | null>(null);
   const [failed, setFailed] = useState(false);
   const authenticatedPhoto = token && loadedPhoto?.token === token ? loadedPhoto.url : null;
+  const previewUrl = getMaidPhotoPreviewUrl(maid) || preview;
 
   useEffect(() => {
     if (!isLoggedIn || !token || !maid.referenceCode) {
@@ -1483,18 +1711,10 @@ const LandingMaidPhoto = ({ maid, preview, isLoggedIn, token }: {
     };
   }, [isLoggedIn, maid.agencyId, maid.referenceCode, token]);
 
-  if (!isLoggedIn) return <span ref={hostRef} style={{ display: "block", width: "100%", height: "100%" }}>
-    <img src={preview} alt={maid.fullName || "Maid profile"} loading="lazy" decoding="async" />
-  </span>;
-
-  return <span ref={hostRef} style={{ display: "block", width: "100%", height: "100%" }}>
-    {authenticatedPhoto
-      ? <img src={authenticatedPhoto} alt={maid.fullName || "Maid profile"} loading="eager" decoding="async" />
-      : <span
-          role={failed ? "img" : "status"}
-          aria-label={failed ? "Photo unavailable" : "Loading photo"}
-          style={{ display: "grid", width: "100%", height: "100%", placeItems: "center", background: "#eef2f1", color: "#63717b", fontSize: 12 }}
-        >{failed ? "Photo unavailable" : null}</span>}
+  return <span ref={hostRef} style={{ display: "block", width: "100%", height: "100%", position:"relative" }}>
+    {previewUrl && <img src={previewUrl} alt={maid.fullName || "Maid profile"} loading="lazy" decoding="async" fetchPriority="low" style={{ position:"absolute", inset:0, width:"100%", height:"100%", objectFit:"contain" }} />}
+    {isLoggedIn && authenticatedPhoto && <img src={authenticatedPhoto} alt={maid.fullName || "Maid profile"} loading="eager" decoding="async" style={{ position:"absolute", inset:0, width:"100%", height:"100%", objectFit:"contain" }} />}
+    {!previewUrl && !authenticatedPhoto && failed && <span role="img" aria-label="Photo unavailable" style={{ display:"grid", width:"100%", height:"100%", placeItems:"center", background:"#eef2f1", color:"#63717b", fontSize:12 }}>Photo unavailable</span>}
   </span>;
 };
 
@@ -1515,6 +1735,7 @@ const ClientLandingPage = ({ embedded = false }: ClientLandingPageProps) => {
   const [maidTypes, setMaidTypes] = useState<string[]>([]);
   const [nationality, setNationality] = useState("No Preference");
   const [language, setLanguage] = useState("No Preference");
+  const [willingOffDays, setWillingOffDays] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [showSocialRail, setShowSocialRail] = useState(true);
 
@@ -1653,6 +1874,7 @@ const ClientLandingPage = ({ embedded = false }: ClientLandingPageProps) => {
       if (language === "Hindi")                     draft.langHindi           = true;
       if (language === "Tamil")                     draft.langTamil           = true;
     }
+    if (willingOffDays) { params.set("offDays", "true"); draft.willingOffDays = true; }
     if (Object.keys(draft).length > 0) params.set("filters", JSON.stringify(draft));
     return params;
   };
@@ -1661,11 +1883,11 @@ const ClientLandingPage = ({ embedded = false }: ClientLandingPageProps) => {
     const query = buildParams().toString();
     navigate(`${maidSearchResultsHref}${query ? `?${query}` : ""}`);
   };
-  const handleRequestMaid = () => navigate(isLoggedIn ? "/client/requests" : "/enquiry2");
-  const clearFilters = () => {
-    setKeyword(""); setMaidTypes([]); setNationality("No Preference"); setLanguage("No Preference"); setCurrentPage(1);
+  const handleQuickSearch = (key: string, value: string) => {
+    const params = new URLSearchParams({ [key]: value });
+    navigate(`${maidSearchResultsHref}?${params.toString()}`);
   };
-  const hasFilters = keyword || maidTypes.length > 0 || nationality !== "No Preference" || language !== "No Preference";
+  const handleRequestMaid = () => navigate(isLoggedIn ? "/client/requests" : "/enquiry2");
 
   /* ── RENDER ── */
   return (
@@ -1802,46 +2024,52 @@ const ClientLandingPage = ({ embedded = false }: ClientLandingPageProps) => {
       {/* ─────────────────────────────────────────────────────────────────────
           SEARCH
       ───────────────────────────────────────────────────────────────────────── */}
-      <section id="search" className="search-hero" style={{ background: "linear-gradient(135deg, #061D26 0%, #0B3340 42%, #0E4E5E 76%, #176B7E 100%)", padding: "50px 0 66px", position:"relative", overflow:"hidden" }}>
+      <section id="search" className="search-hero" style={{ background: "linear-gradient(135deg, #061D26 0%, #0B3340 42%, #0E4E5E 76%, #176B7E 100%)", padding: "58px 0 68px", position:"relative", overflow:"hidden" }}>
         <div className="search-hero-motion-grid" aria-hidden="true" />
         <span className="search-hero-spark search-hero-spark--one" aria-hidden="true" />
         <span className="search-hero-spark search-hero-spark--two" aria-hidden="true" />
         <span className="search-hero-spark search-hero-spark--three" aria-hidden="true" />
-        <div style={{ maxWidth: 1280, margin: "0 auto", padding: "0 24px" }}>
-
+        <div className="search-hero-layout">
           <div className="search-hero-intro">
             <div style={{ maxWidth:620 }}>
               <span className="section-chip search-hero-chip" style={{ background:"#FCD34D",color:"#0B3340",marginBottom:12 }}>
-                <SlidersHorizontal size={10} /> Smart Maid Search
+                Maid Agency Singapore
               </span>
-              <h1 className="pf" style={{ margin:"0 0 10px",fontSize:"clamp(2rem,4vw,3.4rem)",lineHeight:1.06,color:"#fff",fontWeight:900,fontStyle:"italic",letterSpacing:"-.025em" }}>
-                <span className="search-hero-title-line search-hero-title-line--one" style={{ fontStyle:"normal" }}>Find a Helper</span><br />
-                <span className="search-hero-title-line search-hero-title-line--two" style={{ color:"#FCD34D" }}>You Can Trust,</span><br />
-                <span className="search-hero-title-line search-hero-title-line--three" style={{ fontStyle:"normal",fontSize:".72em",color:"rgba(255,255,255,.72)" }}>at a Price You'll Love.</span>
+              <h1 className="pf" style={{ margin:"0 0 10px",fontSize:"clamp(2rem,4vw,3.4rem)",lineHeight:1.02,color:"#fff",fontWeight:900,fontStyle:"normal",letterSpacing:"-.025em" }}>
+                <span className="search-hero-title-line search-hero-title-line--one">Find a Helper</span><br />
+                <span className="search-hero-title-line search-hero-title-line--two" style={{ color:"#FCD34D",fontStyle:"italic" }}>You Can Trust,</span><br />
+                <span className="search-hero-title-line search-hero-title-line--three" style={{ color:"#B8C8CC",fontSize:".7em" }}>at a Price You’ll Love.</span>
               </h1>
-              <p className="search-hero-description" style={{ margin:0,maxWidth:560,color:"rgba(255,255,255,.66)",fontSize:14,lineHeight:1.7 }}>
-                AT The Agency (formerly Rinzin Agency) matches Singapore families with verified North East Indian (NE Indian) and Indian Nepali maids from Darjeeling, Manipur, Sikkim, Mizoram, Arunachal Pradesh and Assam, alongside helpers from Nepal, Myanmar, Indonesia and the Philippines.
+              <p className="search-hero-description" style={{ margin:0,maxWidth:560,color:"rgba(255,255,255,.9)",fontSize:16,lineHeight:1.7 }}>
+                AT The Agency (formerly Rinzin Agency) matches Singapore families with verified North East Indian (NE Indian) and Indian Nepali maids from Darjeeling, Manipur, Sikkim, Mizoram, Arunachal Pradesh and Assam, alongside helpers from Myanmar, Indonesia and the Philippines.
               </p>
-              <div className="search-hero-trust" aria-label="Why families choose our helpers">
-                <span><Shield size={12} /> Verified profiles</span>
-                <span><BadgeCheck size={12} /> MOM approved</span>
-                <span><Users size={12} /> Personal matching</span>
+              <div className="search-hero-quick-links" aria-label="Browse popular maid types and nationalities">
+                {[
+                  ["Filipino", "nationality", "Filipino"],
+                  ["Indonesian", "nationality", "Indonesian"],
+                  ["Myanmar", "nationality", "Myanmar"],
+                  ["Indian", "nationality", "Indian"],
+                  ["Transfer maid", "type", "Transfer Maid"],
+                  ["Ex-Singapore maid", "type", "Ex-Singapore Maid"],
+                ].map(([label, key, value]) => (
+                  <button key={label} type="button" onClick={() => handleQuickSearch(key, value)}>
+                    {key === "nationality" && <FlagCircle code={getNationalityCode(value)} size={19} />}
+                    {label}
+                  </button>
+                ))}
               </div>
-            </div>
-            <div className="search-hero-image">
-              <img src={heroImage} alt="Professional domestic helper" width="900" height="491" fetchPriority="high" decoding="async" />
+              <div className="search-hero-stats">
+                <div><strong>{isLoading ? "…" : allPublicMaids.length.toLocaleString()}</strong><span>public maid profiles</span></div>
+                <div><strong>Since 2005</strong><span>trusted by Singapore families</span></div>
+              </div>
             </div>
           </div>
 
-          <div className="reveal search-card" style={{ maxWidth: 1120, margin: "0 auto" }}>
+          <div className="reveal search-card search-hero-form-card">
             {/* Card header */}
-            <div style={{
-              background: "linear-gradient(105deg, #0B3340 0%, #0E4E5E 55%, #1A6678 100%)",
-              padding: "16px 24px",
-              display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10,
-            }}>
-              <span style={{ display: "flex", alignItems: "center", gap: 10, color: "#fff", fontFamily: "'Inter',sans-serif", fontSize: 12, fontWeight: 700 }}>
-                <Search size={14} color="rgba(255,255,255,0.55)" /> Helper Search Filter
+            <div className="search-hero-form-heading">
+              <span>
+                <Search size={18} /> Maid Search
               </span>
             </div>
 
@@ -1849,11 +2077,11 @@ const ClientLandingPage = ({ embedded = false }: ClientLandingPageProps) => {
             <div className="search-body" style={{ padding: "26px 30px", display: "flex", flexDirection: "column", gap: 22 }}>
               {/* Keywords */}
               <div className="filter-row" style={{ display: "flex", alignItems: "center", gap: 16 }}>
-                <label className="filter-label" style={{ flexShrink: 0, fontFamily: "'Inter',sans-serif", fontSize: 10, fontWeight: 700, color: "#0E4E5E", width: 100, letterSpacing: "0.06em", textTransform: "uppercase" as const }}>Keywords</label>
+                <label className="filter-label" style={{ flexShrink: 0, fontFamily: "'Inter',sans-serif", fontSize: 10, fontWeight: 700, color: "#0E4E5E", width: 100, letterSpacing: "0.06em", textTransform: "uppercase" as const }}>Name or ref. code</label>
                 <div style={{ position: "relative", flex: 1 }}>
                   <input className="input-styled" value={keyword} onChange={e => setKeyword(e.target.value)}
                     onKeyDown={e => e.key === "Enter" && handleSearch()}
-                    placeholder="e.g. Filipino, baby sitter, elderly care…" />
+                    placeholder="e.g. Siti or maid reference code" />
                   {keyword ? (
                     <button onClick={() => setKeyword("")} style={{ position:"absolute",right:12,top:"50%",transform:"translateY(-50%)",background:"none",border:"none",cursor:"pointer",color:"#888",display:"flex",padding:2 }}>
                       <X size={14} />
@@ -1895,19 +2123,16 @@ const ClientLandingPage = ({ embedded = false }: ClientLandingPageProps) => {
                 </div>
               </div>
 
+              <label className="search-hero-offdays">
+                <input type="checkbox" checked={willingOffDays} onChange={e => setWillingOffDays(e.target.checked)} />
+                Willing to work on off-days
+              </label>
+
               {/* Actions */}
-              <div className="search-actions" style={{ display:"flex",flexWrap:"wrap",alignItems:"center",gap:12,paddingTop:16,borderTop:"1.5px solid var(--border)" }}>
-                <button type="button" onClick={handleRequestMaid} className="btn-amber">
-                  <ClipboardList size={14} /> Request a Maid
+              <div className="search-actions search-hero-form-actions" style={{ display:"flex",flexWrap:"wrap",alignItems:"center",gap:12,paddingTop:16,borderTop:"1.5px solid var(--border)" }}>
+                <button type="button" className="search-hero-submit" onClick={handleSearch}>
+                  <Search size={16} /> Search {allPublicMaids.length.toLocaleString()} maids
                 </button>
-                <button type="button" className="btn-ghost-teal" onClick={handleSearch}>
-                  <Search size={14} /> Search Maid Now
-                </button>
-                {hasFilters && (
-                  <button type="button" onClick={clearFilters} style={{ display:"inline-flex",alignItems:"center",gap:4,fontSize:12,color:"#6AAABB",textDecoration:"underline",background:"none",border:"none",cursor:"pointer" }}>
-                    <X size={13} /> Clear filters
-                  </button>
-                )}
               </div>
             </div>
           </div>
@@ -1917,7 +2142,8 @@ const ClientLandingPage = ({ embedded = false }: ClientLandingPageProps) => {
 
       {/* ── BROWSE BY NATIONALITY ── */}
       <section aria-labelledby="nationality-heading" style={{ background:"#fff",padding:"58px 0 64px",borderBottom:"1px solid var(--teal-pale)" }}>
-        <div style={{ maxWidth:1280,margin:"0 auto",padding:"0 24px" }}>
+        <div className="landing-browse-layout">
+          <div>
           <div className="reveal" style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-end",gap:18,marginBottom:24,flexWrap:"wrap" }}>
             <div>
               <span className="section-chip" style={{ background:"var(--teal-pale)",color:"var(--teal)",marginBottom:10 }}>Explore helpers</span>
@@ -1934,6 +2160,37 @@ const ClientLandingPage = ({ embedded = false }: ClientLandingPageProps) => {
                 <NationalityPreviewPanel key={section.nationality} {...section} isLoggedIn={isLoggedIn} authToken={authToken} />
               ))
             )}
+          </div>
+          </div>
+          <aside className="landing-agency-ads" aria-label="At The Agency advertisements">
+            <a className="landing-agency-ad landing-agency-ad--primary" href="/enquiry" aria-label="Contact At The Agency">
+              <img src={agencyBanner} alt="At The Agency — maid recruitment from India, Myanmar, Indonesia and the Philippines" width={747} height={2048} loading="lazy" decoding="async" />
+            </a>
+            <a className="landing-agency-ad landing-agency-ad--secondary" href="/enquiry" aria-label="Contact At The Agency about available maids">
+              <img src={agencyBannerSecond} alt="At The Agency — find a helper you can trust; available maids from India, Myanmar, Indonesia and the Philippines" width={856} height={1837} loading="lazy" decoding="async" />
+            </a>
+          </aside>
+        </div>
+      </section>
+
+      <section aria-labelledby="maid-listing-heading" style={{ background:"#fff",padding:"46px 0 54px" }}>
+        <div style={{ maxWidth:1480,margin:"0 auto",padding:"0 24px" }}>
+          <div style={{ marginBottom:22 }}>
+            <span style={{ color:"#f97316",fontSize:12,fontWeight:800,letterSpacing:".04em" }}>BROWSE</span>
+            <h2 id="maid-listing-heading" className="pf" style={{ margin:"6px 0 0",color:"#172b45",fontSize:"clamp(1.6rem,2.5vw,2rem)",fontStyle:"normal" }}>Maid listing</h2>
+          </div>
+          <div className="landing-maid-listing-grid">
+            {LANDING_MAID_LISTINGS.map((category) => (
+              <button key={category.quick} type="button" className="landing-maid-listing-card" onClick={() => handleQuickSearch("quick", category.quick)}>
+                <span className="landing-maid-listing-icon" aria-hidden="true">
+                  {"flag" in category ? <FlagCircle code={category.flag} size={29} /> : category.icon}
+                </span>
+                <span className="landing-maid-listing-copy">
+                  <span className="landing-maid-listing-title">{category.title}</span>
+                  <span className="landing-maid-listing-subtitle">{category.subtitle}</span>
+                </span>
+              </button>
+            ))}
           </div>
         </div>
       </section>
