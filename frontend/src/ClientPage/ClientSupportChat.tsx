@@ -8,6 +8,7 @@ import {
   MessageCircle,
   Download,
   FileText,
+  HelpCircle,
   Search,
   Send,
   Sparkles,
