@@ -5,6 +5,7 @@ import {
   Search, ShieldCheck, Sparkles, Trash2, Upload, Users, X,
 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
+import QRCode from "qrcode";
 import { toast } from "@/components/ui/sonner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -111,6 +112,7 @@ export default function ReferralLeadsPage() {
   const [error, setError] = useState("");
   const [automation, setAutomation] = useState<AutomationState>({ referral: null, agent1: null, broadcast: null });
   const [automationLoading, setAutomationLoading] = useState(true);
+  const [referralChatQr, setReferralChatQr] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -139,6 +141,11 @@ export default function ReferralLeadsPage() {
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { void loadAutomation(); }, [loadAutomation]);
+  useEffect(() => {
+    void QRCode.toDataURL("https://rinzinagency.com/referral-chat", { width: 240, margin: 2, color: { dark: "#073b49", light: "#ffffff" } })
+      .then(setReferralChatQr)
+      .catch(() => setReferralChatQr(""));
+  }, []);
 
   const importMatrix = async (matrix: unknown[][], defaultSource: string) => {
       if (matrix.length < 2) throw new Error("Add a header row and at least one contact.");
@@ -377,6 +384,11 @@ export default function ReferralLeadsPage() {
         </div>
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-black"><span className="inline-flex items-center gap-1.5"><CircleAlert className="h-3.5 w-3.5" />Webhook configuration is shown here; Make’s live scenario switch and run history are not available to the website.</span><button type="button" onClick={() => void loadAutomation()} className="inline-flex items-center gap-1.5 font-semibold underline decoration-emerald-500 underline-offset-4 hover:text-emerald-800" disabled={automationLoading}><RefreshCw className={`h-3.5 w-3.5 ${automationLoading ? "animate-spin" : ""}`} />Refresh connections</button></div>
       </header>
+
+      <section className="referral-enter flex flex-col gap-5 rounded-2xl border border-teal-200 bg-gradient-to-r from-teal-50 to-white p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-6">
+        <div className="flex items-start gap-3"><span className="rounded-xl bg-teal-800 p-2.5 text-white"><MessageCircle className="h-5 w-5" /></span><div><h2 className="font-bold text-black">Website referral chat</h2><p className="mt-1 max-w-2xl text-sm leading-6 text-black">Share this QR code or link. Referrals can chat with the website AI assistant and send their details directly to your agency leads.</p><p className="mt-2 break-all font-mono text-xs text-teal-900">https://rinzinagency.com/referral-chat</p><div className="mt-3 flex flex-wrap gap-2"><Button type="button" size="sm" onClick={() => { void navigator.clipboard.writeText("https://rinzinagency.com/referral-chat").then(() => toast.success("Website referral link copied.")).catch(() => toast.error("Could not copy the link. Please copy it from the text above.")); }} className="bg-teal-800 text-white hover:bg-teal-900"><Copy className="h-4 w-4"/>Copy link</Button><Button asChild size="sm" variant="outline" className="border-teal-300 bg-white text-black"><Link to="/referral-chat" target="_blank">Preview chat<ArrowRight className="h-4 w-4"/></Link></Button>{referralChatQr && <Button asChild size="sm" variant="outline" className="border-teal-300 bg-white text-black"><a href={referralChatQr} download="at-the-agency-referral-chat-qr.png"><ArrowDownToLine className="h-4 w-4"/>Download QR</a></Button>}</div></div></div>
+        {referralChatQr ? <a href={referralChatQr} download="at-the-agency-referral-chat-qr.png" className="mx-auto block w-fit rounded-xl border border-slate-200 bg-white p-2 shadow-sm sm:mx-0" aria-label="Download referral chat QR code"><img src={referralChatQr} alt="QR code linking to At The Agency website referral chat" width={144} height={144} className="h-36 w-36"/></a> : <div className="grid h-36 w-36 shrink-0 place-items-center rounded-xl border bg-white text-xs text-slate-500">Preparing QR…</div>}
+      </section>
 
       <AlertDialog open={clearImportsOpen} onOpenChange={(open) => { if (!clearingImports) setClearImportsOpen(open); }}>
         <AlertDialogContent className="w-[calc(100vw-2rem)] max-w-md rounded-2xl border border-rose-100 bg-white p-6 text-slate-900 shadow-2xl">

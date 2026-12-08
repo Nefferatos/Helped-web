@@ -360,7 +360,7 @@ export default function PublicAiReceptionist() {
 
   if (!mounted) return null;
   const path = location.pathname;
-  if (matchesRoute(path, "/agency") || matchesRoute(path, "/agencyadmin")) return null;
+  if (matchesRoute(path, "/agency") || matchesRoute(path, "/agencyadmin") || matchesRoute(path, "/referral-chat")) return null;
 
   const submit = async () => {
     const text = message.trim();

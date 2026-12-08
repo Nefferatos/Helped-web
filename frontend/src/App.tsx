@@ -79,6 +79,7 @@ const TelegramBroadcastPage = lazyRoute(() => import("@/pages/TelegramBroadcastP
 const WhatsAppBroadcastPage = lazyRoute(() => import("@/pages/WhatsAppBroadcastPage"));
 const ReferralLeadsPage = lazyRoute(() => import("@/pages/ReferralLeadsPage"));
 const ReferralChatsPage = lazyRoute(() => import("@/pages/ReferralChatsPage"));
+const PublicReferralChatPage = lazyRoute(() => import("@/pages/PublicReferralChatPage"));
 const PublicMaidApplicationPage = lazyRoute(() => import("@/pages/PublicMaidApplicationPage"));
 const PublicMaidApplicationStatusPage = lazyRoute(() => import("@/pages/PublicMaidApplicationStatusPage"));
 const ContractorAcknowledgementPage = lazyRoute(() => import("@/pages/ContractorAcknowledgementPage"));
@@ -369,6 +370,7 @@ const App = () => {
           <SeoMetadata />
           <Routes>
             <Route path="/contractor/acknowledge" element={withRouteLoader(<ContractorAcknowledgementPage />)} />
+            <Route path="/referral-chat" element={withRouteLoader(<PublicReferralChatPage />)} />
             <Route path="/employer-login" element={withRouteLoader(<ClientEmployerLogin />)} />
             <Route path="/auth/callback" element={withRouteLoader(<AuthCallback />)} />
             <Route path="/auth/tiktok/callback" element={withRouteLoader(<TikTokCallback />)} />
