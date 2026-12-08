@@ -75,8 +75,13 @@ a Telegram recipient.
 ## Current integration contract and known setup work
 
 - `/start` records the Telegram identity and consent and sends a welcome
-  message; `/stop` immediately revokes it. Referral Leads can create a
-  single-use, expiring deep link that records which referral invitation was
+  message; `/stop` immediately revokes it. Send `/referral` to start a guided
+  referral intake (referrer name and phone, referred maid name, optional phone,
+  nationality, note, and explicit permission to share the details). Confirmed
+  referrals are saved directly to Agency Portal → Referral Leads, with WhatsApp
+  marketing consent left unset. `/cancel` stops an in-progress intake. The bot
+  also recognizes common messages asking to refer a maid/helper. Referral Leads
+  can create a single-use, expiring deep link that records which referral invitation was
   used when the recipient starts the bot. This records invite usage only; it
   does not verify the Telegram user's identity or phone number and does not
   populate the verified ATS `applicant_id`.

@@ -78,6 +78,7 @@ const AgencyReportsPage = lazyRoute(() => import("@/pages/AgencyReportsPage"));
 const TelegramBroadcastPage = lazyRoute(() => import("@/pages/TelegramBroadcastPage"));
 const WhatsAppBroadcastPage = lazyRoute(() => import("@/pages/WhatsAppBroadcastPage"));
 const ReferralLeadsPage = lazyRoute(() => import("@/pages/ReferralLeadsPage"));
+const ReferralChatsPage = lazyRoute(() => import("@/pages/ReferralChatsPage"));
 const PublicMaidApplicationPage = lazyRoute(() => import("@/pages/PublicMaidApplicationPage"));
 const PublicMaidApplicationStatusPage = lazyRoute(() => import("@/pages/PublicMaidApplicationStatusPage"));
 const ContractorAcknowledgementPage = lazyRoute(() => import("@/pages/ContractorAcknowledgementPage"));
@@ -396,6 +397,7 @@ const App = () => {
               <Route path="telegram-broadcast" element={<TelegramBroadcastPage />} />
               <Route path="whatsapp-broadcast" element={<WhatsAppBroadcastPage />} />
               <Route path="referral-leads" element={<ReferralLeadsPage />} />
+              <Route path="referral-chats" element={<ReferralChatsPage />} />
               <Route path="ai-agents" element={<AiAgentsPage />} />
               <Route path="ai-command-center" element={<AiCommandCenterPage />} />
               <Route path="ai-hr-interviewer" element={<AiHrInterviewerPage />} />

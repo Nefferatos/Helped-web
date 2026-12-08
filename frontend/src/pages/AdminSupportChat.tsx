@@ -690,6 +690,7 @@ const AdminSupportChat = () => {
   const lastUnreadTotalRef = useRef(0);
   const conversationRefreshTimeoutRef = useRef<number | null>(null);
   const messagePollInFlightRef = useRef(false);
+  const conversationLoadInFlightRef = useRef(false);
   const admin = getStoredAgencyAdmin();
 
   const activeConversation = useMemo(
@@ -724,6 +725,8 @@ const AdminSupportChat = () => {
   }, [effectiveConversations, search, filter, sort, statusFilter]);
 
   const loadConversations = useCallback(async (silent = false) => {
+    if (conversationLoadInFlightRef.current) return;
+    conversationLoadInFlightRef.current = true;
     const abortCtrl = new AbortController();
     const timeoutId = window.setTimeout(() => abortCtrl.abort(), 12_000);
     try {
@@ -788,6 +791,7 @@ const AdminSupportChat = () => {
       }
     } finally {
       window.clearTimeout(timeoutId);
+      conversationLoadInFlightRef.current = false;
       if (!silent) setIsLoadingConversations(false);
     }
   }, [navigate, queryAgencyId, queryClientId, queryClientName, queryConversationType, queryEnquiryEmail, queryEnquiryMessage]);
@@ -954,10 +958,9 @@ const AdminSupportChat = () => {
     const refreshPresence = () => {
       if (document.visibilityState === "visible") void loadConversations(true);
     };
-    // Presence is considered active for 40 seconds by the API. A 20 second
-    // refresh keeps status current while avoiding an unnecessary full inbox
-    // reload every 10 seconds.
-    const interval = window.setInterval(refreshPresence, 20_000);
+    // Presence is considered active for 40 seconds. Keep this separate from
+    // message delivery and avoid a full inbox read on every short interval.
+    const interval = window.setInterval(refreshPresence, 30_000);
     document.addEventListener("visibilitychange", refreshPresence);
     return () => {
       window.clearInterval(interval);

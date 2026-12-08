@@ -407,6 +407,9 @@ create index if not exists helped_agency_admins_supabase_user_idx
   on public.helped_agency_admins (app_id, supabase_user_id);
 create index if not exists helped_clients_lookup_idx
   on public.helped_clients (app_id, email, supabase_user_id);
+create index if not exists helped_clients_supabase_user_idx
+  on public.helped_clients (app_id, supabase_user_id)
+  where supabase_user_id is not null;
 create index if not exists helped_client_sessions_client_idx
   on public.helped_client_sessions (app_id, client_id, created_at desc);
 create index if not exists helped_agency_admin_sessions_admin_idx

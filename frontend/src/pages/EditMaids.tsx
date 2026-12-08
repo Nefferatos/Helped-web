@@ -28,6 +28,8 @@ import { scanUploadedFile } from "@/lib/fileScan";
 import { exportMaidProfilesToPdf } from "@/lib/maidExport";
 
 type ViewMode = "menu" | "public" | "hidden";
+type ManageMaidsReturnState = { view: ViewMode; search: string; page: number };
+const MANAGE_MAIDS_RETURN_STATE_KEY = "agency-manage-maids-return-state";
 type VisibilityTarget =
   | { maid: MaidProfile; makePublic: boolean }
   | { bulk: true; makePublic: boolean };
@@ -715,8 +717,29 @@ const EditMaids = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const locationState = (location.state ?? null) as EditMaidsLocationState;
-  const [view, setView] = useState<ViewMode>("menu");
-  const [search, setSearch] = useState("");
+  const [returnState] = useState<ManageMaidsReturnState | null>(() => {
+    try {
+      if (locationState?.saveTaskId) {
+        sessionStorage.removeItem(MANAGE_MAIDS_RETURN_STATE_KEY);
+        return null;
+      }
+      const raw = sessionStorage.getItem(MANAGE_MAIDS_RETURN_STATE_KEY);
+      sessionStorage.removeItem(MANAGE_MAIDS_RETURN_STATE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<ManageMaidsReturnState>;
+      if (!["menu", "public", "hidden"].includes(String(parsed.view))) return null;
+      return {
+        view: parsed.view as ViewMode,
+        search: typeof parsed.search === "string" ? parsed.search : "",
+        page: Number.isInteger(parsed.page) && Number(parsed.page) > 0 ? Number(parsed.page) : 1,
+      };
+    } catch {
+      return null;
+    }
+  });
+  const restoredListStateRef = useRef(Boolean(returnState));
+  const [view, setView] = useState<ViewMode>(() => returnState?.view ?? "menu");
+  const [search, setSearch] = useState(() => returnState?.search ?? "");
   const [maids, setMaids] = useState<MaidProfile[]>([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [totalMaids, setTotalMaids] = useState(0);
@@ -730,7 +753,7 @@ const EditMaids = () => {
     active: false, total: 0, currentIndex: 0, currentFileName: "",
     completed: 0, failed: 0, stage: "",
   });
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(() => returnState?.page ?? 1);
   const [isMovingMaidToTop, setIsMovingMaidToTop] = useState(false);
   const [isSavingMaidOrder, setIsSavingMaidOrder] = useState(false);
   const [draggedMaidRef, setDraggedMaidRef] = useState<string | null>(null);
@@ -885,8 +908,8 @@ const EditMaids = () => {
   }, []);
 
   useEffect(() => {
-    if (location.state?.fromView) setView(location.state.fromView);
-  }, [location.state]);
+    if (location.state?.fromView && !returnState) setView(location.state.fromView);
+  }, [location.state, returnState]);
 
   useEffect(() => {
     const taskId = locationState?.saveTaskId;
@@ -1115,6 +1138,10 @@ const EditMaids = () => {
   }, [applyMaidPage, debouncedSearch, hydrateMissingMaidDetails, listRefreshKey, loadMaidPage, page, visibility]);
 
   useEffect(() => {
+    if (restoredListStateRef.current) {
+      restoredListStateRef.current = false;
+      return;
+    }
     setPage(1);
     setSelected(new Set());
     setVisibilitySelected(new Set());
@@ -1123,7 +1150,11 @@ const EditMaids = () => {
 
   const totalPages = Math.max(1, Math.ceil(totalMaids / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
-  const paginatedMaids = maids;
+  // The API normally returns only the requested server page. If a cached or
+  // legacy response contains the full collection, still render only this page.
+  const paginatedMaids = maids.length > PAGE_SIZE
+    ? maids.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
+    : maids;
 
   const dropMaidOn = async (targetReferenceCode: string, droppedReferenceCode?: string) => {
     const sourceReferenceCode = droppedReferenceCode || draggedMaidRefRef.current || draggedMaidRef;
@@ -2296,7 +2327,13 @@ const EditMaids = () => {
           </div>
           <Button
             type="button"
-            onClick={() => navigate(adminPath("/add-maid"))}
+            onClick={() => {
+              const returnTo = `${location.pathname}${location.search}`;
+              try {
+                sessionStorage.setItem(MANAGE_MAIDS_RETURN_STATE_KEY, JSON.stringify({ view, search, page }));
+              } catch { /* Keep navigation available if storage is blocked. */ }
+              navigate(adminPath("/add-maid"), { state: { returnTo } });
+            }}
             className="editmaids-white-text h-10 bg-emerald-600 text-white hover:bg-emerald-700"
           >
             <UserPlus className="mr-2 h-4 w-4" />
@@ -2476,7 +2513,7 @@ const EditMaids = () => {
 
         {/* Grid */}
         {isLoading ? (
-          <div className="mx-auto grid max-w-[800px] grid-cols-2 gap-x-5 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+          <div className="mx-auto grid w-full grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
             {Array.from({ length: PAGE_SIZE }).map((_, i) => (
               <div key={i} className="animate-pulse bg-white text-center">
                 <div className="mx-auto aspect-[3/4] w-full max-w-[120px] bg-slate-100" />
@@ -2497,7 +2534,7 @@ const EditMaids = () => {
             <p className="mt-1.5 text-xs text-slate-400">Try a different search or adjust filters.</p>
           </div>
         ) : (
-          <div className="mx-auto grid max-w-[800px] grid-cols-2 gap-x-5 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+          <div className="mx-auto grid w-full grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
             {paginatedMaids.map((maid, i) => {
               const age = getMaidAge(maid);
               const maritalStatus = getMaidMaritalStatus(maid);

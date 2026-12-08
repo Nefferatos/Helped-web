@@ -134,18 +134,21 @@ const ClientPortalNavbar = () => {
   useEffect(() => {
     let active = true;
     let intervalId: number | undefined;
+    let loading = false;
 
     const loadNotifications = async () => {
+      if (loading || document.visibilityState !== "visible") return;
+      loading = true;
       try {
         const summary = await fetchClientUnreadChatCount();
         if (!active) return;
         setUnreadChatCount(summary.unreadCount);
         setChatNotifications(summary.notifications);
       } catch {
-        if (!active) return;
-        setUnreadChatCount(0);
-        setChatNotifications([]);
+        // Keep the last good badge and notification list during a transient
+        // network failure; a temporary Supabase issue is not an empty inbox.
       } finally {
+        loading = false;
         if (active) setNotificationsLoading(false);
       }
     };

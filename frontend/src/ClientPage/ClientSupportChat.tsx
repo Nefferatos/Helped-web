@@ -4,9 +4,7 @@ import {
   CalendarDays,
   ChevronDown,
   ChevronLeft,
-  CheckCircle,
   CreditCard,
-  HelpCircle,
   MessageCircle,
   Download,
   FileText,
@@ -42,8 +40,6 @@ import { getBotReply } from "@/hooks/useChatbot";
 import "./ClientTheme.css";
 
 type TopicOption = AgencyChatbotTopicOption;
-const GUIDE_STORAGE_PREFIX = "sc_guide_seen";
-const seenGuideKeys = new Set<string>();
 
 const TOPIC_ICON_MAP = {
   "message-circle": MessageCircle,
@@ -179,40 +175,8 @@ const sanitizeConversationPreview = (message: string) => {
 const getConversationBadgeLabel = (conversation: ClientConversation) =>
   conversation.conversationType === "agency" ? "Agency chat" : "Support";
 
-// ─── Guide steps ──────────────────────────────────────────────────────────────
 
-const GUIDE_STEPS = [
-  {
-    emoji: "👋",
-    title: "Welcome to Agency Chat!",
-    body: "This is where you can send messages to the agency team. They'll reply here — just like chatting on Facebook Messenger.",
-  },
-  {
-    emoji: "📋",
-    title: "Pick a topic first",
-    body: 'Tap "What can we help you with?" at the top, then choose the topic that matches your question — like Billing, Schedule, or Placement Status. This helps the team respond faster.',
-  },
-  {
-    emoji: "⚡",
-    title: "Quick buttons save time",
-    body: "After choosing a topic, you'll see shortcut buttons appear. Just tap one to send a message instantly — no typing needed!",
-  },
-  {
-    emoji: "💬",
-    title: "Or just type your message",
-    body: "Prefer to type? Go ahead! Type in the box at the bottom and press the green Send button (or press Enter on your keyboard).",
-  },
-  {
-    emoji: "🤖",
-    title: "The bot replies right away",
-    body: "You'll get an instant reply from our Support Bot. It will note your message and let the team know. A real person will follow up with you shortly.",
-  },
-  {
-    emoji: "✅",
-    title: "You're all set!",
-    body: "That's all there is to it. If you ever get stuck, just type your question and the bot will guide you. You can reopen this guide anytime using the ? button.",
-  },
-];
+
 
 // ─── CSS ──────────────────────────────────────────────────────────────────────
 
@@ -253,15 +217,6 @@ const CSS = `
 }
 .sc-nav-title { font-size:16px; font-weight:800; color:var(--sc-text); letter-spacing:-.02em; }
 .sc-nav-unread { font-size:11px; color:var(--sc-green); font-weight:600; margin-top:1px; }
-.sc-nav-right { display:flex; align-items:center; gap:10px; }
-.sc-help-btn {
-  width:34px; height:34px; border-radius:50%;
-  border:1.5px solid var(--sc-green-border);
-  background:var(--sc-green-light); color:#0a5c40;
-  display:flex; align-items:center; justify-content:center;
-  cursor:pointer; flex-shrink:0; transition:background .15s;
-}
-.sc-help-btn:hover { background:#d0f5e7; }
 
 /* ── Offline banner ── */
 .sc-banner {
@@ -575,59 +530,6 @@ const CSS = `
 .sc-send-btn:not(:disabled):active { transform:scale(0.94); }
 .sc-send-btn:disabled { background:#d1d5db; box-shadow:none; cursor:not-allowed; }
 .sc-compose-hint { font-size:11px; color:var(--sc-text3); margin-top:5px; padding-left:2px; }
-
-/* ── Guide modal ── */
-.sc-guide-backdrop {
-  position:fixed; inset:0; background:rgba(0,0,0,.60); z-index:200;
-  display:flex; align-items:flex-end; justify-content:center;
-  padding:0; animation:sc-guide-fade .22s ease; backdrop-filter:blur(3px);
-}
-@media (min-width:520px) { .sc-guide-backdrop { align-items:center; padding:20px; } }
-@keyframes sc-guide-fade { from{opacity:0} to{opacity:1} }
-.sc-guide-sheet {
-  background:var(--sc-surface); border-radius:24px 24px 0 0;
-  width:100%; max-width:468px; overflow:hidden;
-  display:flex; flex-direction:column;
-  border:1px solid rgba(255,255,255,.35); box-shadow:0 24px 70px rgba(15,23,42,.30);
-  animation:sc-guide-up .32s cubic-bezier(.34,1.46,.64,1);
-}
-@media (min-width:520px) { .sc-guide-sheet { border-radius:22px; animation:sc-guide-pop .28s cubic-bezier(.34,1.46,.64,1); } }
-@keyframes sc-guide-up { from{transform:translateY(60px);opacity:0} to{transform:translateY(0);opacity:1} }
-@keyframes sc-guide-pop { from{transform:scale(.92);opacity:0} to{transform:scale(1);opacity:1} }
-.sc-guide-accent { height:5px; background:linear-gradient(90deg,#0f8a64 0%,#28c48b 52%,#a7f3d0 100%); flex-shrink:0; }
-.sc-guide-inner { padding:30px; display:flex; flex-direction:column; position:relative; }
-.sc-guide-close {
-  position:absolute; top:16px; right:16px; width:34px; height:34px;
-  border-radius:10px; border:1px solid #edf0ee; background:#f8faf9; color:#000;
-  display:flex; align-items:center; justify-content:center; cursor:pointer; transition:background .15s;
-}
-.sc-guide-close:hover { background:#edf7f1; color:#0f8a64; }
-.sc-guide-heading { display:flex; align-items:center; gap:15px; padding-right:44px; }
-.sc-guide-emoji-ring {
-  width:58px; height:58px; border-radius:17px; flex-shrink:0;
-  background:linear-gradient(135deg,#d9faeb,#bbf1d8);
-  display:flex; align-items:center; justify-content:center;
-  border:1px solid #c7f3dd; box-shadow:0 8px 20px rgba(22,169,123,.15);
-}
-.sc-guide-emoji { font-size:29px; line-height:1; display:block; }
-.sc-guide-kicker { margin:0 0 4px; color:#0f8a64; font-size:10px; font-weight:800; letter-spacing:.12em; text-transform:uppercase; }
-.sc-guide-title { font-size:21px; font-weight:800; color:var(--sc-text); margin:0; letter-spacing:-.025em; line-height:1.2; }
-.sc-guide-body { font-size:14px; color:#000; line-height:1.7; margin:22px 0 24px; min-height:72px; }
-.sc-guide-progress-wrap { margin-bottom:24px; padding:14px; border:1px solid #e9efec; border-radius:14px; background:#f9fcfa; }
-.sc-guide-progress-track { height:6px; background:#e8efeb; border-radius:99px; overflow:hidden; }
-.sc-guide-progress-fill { height:100%; background:linear-gradient(90deg,#27c48a,#16a97b); border-radius:99px; transition:width .35s cubic-bezier(.4,0,.2,1); }
-.sc-guide-progress-meta { display:flex; justify-content:space-between; margin-top:9px; font-size:11px; color:#000; font-weight:700; }
-.sc-guide-actions { display:flex; gap:12px; }
-.sc-guide-btn-skip { flex:1; padding:13px; border-radius:11px; border:1px solid #dce5e0; background:#fff; font-size:14px; font-weight:700; color:#000; cursor:pointer; transition:background .12s,border-color .12s; }
-.sc-guide-btn-skip:hover { background:#f6f8f7; border-color:#d1d5db; }
-.sc-guide-btn-next { flex:2; padding:13px; border-radius:11px; border:none; background:linear-gradient(135deg,#20b982,#0f956b); color:#fff; font-size:14px; font-weight:800; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:7px; box-shadow:0 4px 12px rgba(22,169,123,.25); transition:transform .12s,box-shadow .12s; }
-.sc-guide-btn-next:hover { transform:translateY(-1px); box-shadow:0 4px 14px rgba(22,169,123,.40); }
-.sc-guide-btn-next:active { transform:translateY(0); }
-.sc-guide-btn-done { flex:1; padding:13px; border-radius:11px; border:none; background:linear-gradient(135deg,#20b982,#0f956b); color:#fff; font-size:14px; font-weight:800; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:7px; box-shadow:0 4px 12px rgba(22,169,123,.25); transition:transform .12s,box-shadow .12s; }
-.sc-guide-btn-done:hover { transform:translateY(-1px); box-shadow:0 4px 14px rgba(22,169,123,.40); }
-.sc-guide-btn-done:active { transform:translateY(0); }
-
-/* ── Responsive ── */
 @media (max-width:768px) {
   .sc { height:calc(100dvh - 59px); }
   .sc-sidebar { position:absolute; top:0; left:0; bottom:0; width:82%; max-width:300px; transform:translateX(-100%); z-index:25; }
@@ -643,67 +545,6 @@ const CSS = `
 }
 `;
 
-// ─── Guide modal component ────────────────────────────────────────────────────
-
-function GuideModal({ onDismiss }: { onDismiss: () => void }) {
-  const [step, setStep] = useState(0);
-  const current = GUIDE_STEPS[step];
-  const isLast = step === GUIDE_STEPS.length - 1;
-  const progress = Math.round(((step + 1) / GUIDE_STEPS.length) * 100);
-
-  return (
-    <div className="sc-guide-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onDismiss(); }}>
-      <div className="sc-guide-sheet" role="dialog" aria-modal="true" aria-labelledby="support-guide-title">
-        <div className="sc-guide-accent" />
-        <div className="sc-guide-inner">
-          <button className="sc-guide-close" onClick={onDismiss} aria-label="Close guide">
-            <X size={15} />
-          </button>
-
-          <div className="sc-guide-heading">
-            <div className="sc-guide-emoji-ring" aria-hidden="true">
-              <span className="sc-guide-emoji">{current.emoji}</span>
-            </div>
-            <div>
-              <p className="sc-guide-kicker">Support chat · Quick guide</p>
-              <h2 id="support-guide-title" className="sc-guide-title">{current.title}</h2>
-            </div>
-          </div>
-          <div className="sc-guide-body">{current.body}</div>
-
-          <div className="sc-guide-progress-wrap">
-            <div className="sc-guide-progress-track">
-              <div className="sc-guide-progress-fill" style={{ width: `${progress}%` }} />
-            </div>
-            <div className="sc-guide-progress-meta">
-              <span>Step {step + 1} of {GUIDE_STEPS.length}</span>
-              <span>{progress}%</span>
-            </div>
-          </div>
-
-          <div className="sc-guide-actions">
-            {!isLast ? (
-              <>
-                <button className="sc-guide-btn-skip" onClick={onDismiss}>
-                  Skip
-                </button>
-                <button className="sc-guide-btn-next" onClick={() => setStep((s) => s + 1)}>
-                  Next →
-                </button>
-              </>
-            ) : (
-              <button className="sc-guide-btn-done" onClick={onDismiss} style={{ flex: 1 }}>
-                <CheckCircle size={17} /> Got it, let's start!
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ─── Sub-components ───────────────────────────────────────────────────────────
 
 function TopicPicker({
   topics,
@@ -863,7 +704,6 @@ const ClientSupportChat = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const client = getStoredClient();
-  const guideStorageKey = `${GUIDE_STORAGE_PREFIX}:${client?.id ?? "guest"}`;
   const [conversations, setConversations] = useState<ClientConversation[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -878,38 +718,9 @@ const ClientSupportChat = () => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [selectedTopic, setSelectedTopic] = useState<TopicOption | null>(null);
   const [isBotTyping, setIsBotTyping] = useState(false);
-  const [chatbotConfig, setChatbotConfig] = useState<AgencyChatbotConfig>(DEFAULT_CONFIG);
+  const [chatbotConfig] = useState<AgencyChatbotConfig>(DEFAULT_CONFIG);
 
-  // Show the guide automatically once per signed-in client. Record it immediately
-  // so a remount, refresh, or navigation cannot show the automatic popup again.
-  const [showGuide, setShowGuide] = useState(() => {
-    let hasSeenGuide = seenGuideKeys.has(guideStorageKey);
-    try {
-      hasSeenGuide = hasSeenGuide || Boolean(
-        localStorage.getItem(guideStorageKey) || sessionStorage.getItem(guideStorageKey),
-      );
-    } catch {
-      // The in-memory record still prevents repeat popups in restricted browsers.
-    }
-    if (!hasSeenGuide) {
-      seenGuideKeys.add(guideStorageKey);
-      try {
-        localStorage.setItem(guideStorageKey, "1");
-        sessionStorage.setItem(guideStorageKey, "1");
-      } catch { /* ignore unavailable storage */ }
-    }
-    return !hasSeenGuide;
-  });
-
-  const dismissGuide = () => {
-    seenGuideKeys.add(guideStorageKey);
-    try {
-      localStorage.setItem(guideStorageKey, "1");
-      sessionStorage.setItem(guideStorageKey, "1");
-    } catch { /* ignore unavailable storage */ }
-    setShowGuide(false);
-  };
-
+  // Keep message fetching scoped to the active conversation.
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const attachmentInputRef = useRef<HTMLInputElement | null>(null);
@@ -920,9 +731,15 @@ const ClientSupportChat = () => {
   const justPrependedRef = useRef(false);
   // Track IDs of messages we've already added optimistically so SSE doesn't double-add them
   const optimisticIdsRef = useRef<Set<number>>(new Set());
+  const messagesRequestRef = useRef<{ key: string; controller: AbortController } | null>(null);
 
   const selectedType: ConversationType = "agency";
-  const selectedAgencyId = selectedType === "agency" ? Number(searchParams.get("agencyId")) : undefined;
+  const requestedAgencyId = searchParams.get("agencyId");
+  const parsedAgencyId = requestedAgencyId ? Number(requestedAgencyId) : undefined;
+  const selectedAgencyId = selectedType === "agency" && Number.isFinite(parsedAgencyId) && (parsedAgencyId ?? 0) > 0
+    ? parsedAgencyId
+    : undefined;
+  const requestedAgencyName = searchParams.get("agencyName")?.trim();
 
   // Pre-fill an agency message when arriving from a maid profile action.
   useEffect(() => {
@@ -945,12 +762,22 @@ const ClientSupportChat = () => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const requestedAgencyConversation: ClientConversation | null = selectedAgencyId
+    ? {
+        ...defaultConversation,
+        key: `agency:${selectedAgencyId}`,
+        agencyId: selectedAgencyId,
+        agencyName: requestedAgencyName || "Agency",
+        title: normalizeAgencyDisplayName(requestedAgencyName) || "Agency chat",
+        description: "Send a message directly to this maid's agency.",
+      }
+    : null;
   const activeConv =
     conversations.find(
       (conversation) =>
         conversation.conversationType === selectedType &&
         conversation.agencyId === selectedAgencyId,
-    ) ?? conversations[0] ?? defaultConversation;
+    ) ?? requestedAgencyConversation ?? conversations[0] ?? defaultConversation;
 
   useEffect(() => {
     activeConvRef.current = activeConv;
@@ -984,26 +811,6 @@ const ClientSupportChat = () => {
     );
   }, [conversations, search]);
 
-  const loadChatbotConfig = useCallback(async () => {
-    try {
-      const response = await clientFetch(`/api/chats/client/config?${qs}`);
-      const data = (await response.json().catch(() => ({}))) as { config?: AgencyChatbotConfig };
-      if (response.ok && data.config) {
-        setChatbotConfig({
-          ...DEFAULT_CONFIG,
-          ...data.config,
-          topicOptions: data.config.topicOptions?.length ? data.config.topicOptions : DEFAULT_CONFIG.topicOptions,
-          suggestionChips: data.config.suggestionChips?.length ? data.config.suggestionChips : DEFAULT_CONFIG.suggestionChips,
-          responseRules: data.config.responseRules ?? [],
-        });
-        return;
-      }
-      setChatbotConfig(DEFAULT_CONFIG);
-    } catch {
-      setChatbotConfig(DEFAULT_CONFIG);
-    }
-  }, [qs]);
-
   const loadConversations = useCallback(async (silent = false) => {
     try {
       const response = await clientFetch("/api/chats/client/conversations");
@@ -1025,7 +832,7 @@ const ClientSupportChat = () => {
         (conversation) =>
           conversation.conversationType === "agency" && conversation.agencyId === selectedAgencyId,
       );
-      if (!hasSelectedConversation && agencyConversations[0]) {
+      if (selectedAgencyId === undefined && !hasSelectedConversation && agencyConversations[0]) {
         const params = new URLSearchParams();
         params.set("type", "agency");
         params.set("agencyId", String(agencyConversations[0].agencyId));
@@ -1042,11 +849,14 @@ const ClientSupportChat = () => {
   const CLIENT_MSG_PAGE_SIZE = 50;
 
   const loadMessages = useCallback(async (silent = false) => {
+    if (messagesRequestRef.current?.key === qs) return;
+    messagesRequestRef.current?.controller.abort();
     // Reset pagination on each fresh load (conversation switch or refresh)
     setHasMoreOlder(false);
     justPrependedRef.current = false;
     isNearBottomRef.current = true;
     const abortCtrl = new AbortController();
+    messagesRequestRef.current = { key: qs, controller: abortCtrl };
     const timeoutId = window.setTimeout(() => abortCtrl.abort(), 12_000);
     try {
       if (!silent) setIsLoading(true);
@@ -1077,6 +887,7 @@ const ClientSupportChat = () => {
         setMessages(sorted);
       }
     } catch (error) {
+      if (abortCtrl.signal.aborted) return;
       const message = (error as { name?: string }).name === "AbortError"
         ? "Server is not responding. Please try again."
         : error instanceof Error ? error.message : "Failed to load chat";
@@ -1084,7 +895,10 @@ const ClientSupportChat = () => {
       if (!silent) toast.error(message);
     } finally {
       window.clearTimeout(timeoutId);
-      if (!silent) setIsLoading(false);
+      if (messagesRequestRef.current?.controller === abortCtrl) {
+        messagesRequestRef.current = null;
+        if (!silent) setIsLoading(false);
+      }
     }
   }, [activeConv.agencyId, qs]);
 
@@ -1130,9 +944,9 @@ const ClientSupportChat = () => {
     }
   }, [hasMoreOlder, isLoadingOlder, loadOlderMessages]);
 
-  useEffect(() => {
-    void loadChatbotConfig();
-  }, [loadChatbotConfig]);
+  // This screen is the employer's official agency inbox. The support chatbot
+  // configuration is not used here; avoid an extra config request on every
+  // entry or conversation change.
 
   useEffect(() => {
     let cancelled = false;
@@ -1142,7 +956,7 @@ const ClientSupportChat = () => {
         if (!cancelled) navigate("/employer-login");
         return;
       }
-      await syncClientProfileFromSession();
+      void syncClientProfileFromSession();
       lastSigRef.current = "";
       if (!cancelled) {
         void loadConversations(false);
@@ -1416,8 +1230,6 @@ const ClientSupportChat = () => {
     <div className="sc">
       <style>{CSS}</style>
 
-      {/* Guide modal — shown on first visit, re-openable via ? button */}
-      {showGuide && <GuideModal onDismiss={dismissGuide} />}
 
       <nav className="sc-nav">
         <div className="sc-nav-brand">
@@ -1430,17 +1242,6 @@ const ClientSupportChat = () => {
               </div>
             )}
           </div>
-        </div>
-        <div className="sc-nav-right">
-          {/* ? button — always visible so users can reopen the guide anytime */}
-          <button
-            className="sc-help-btn"
-            onClick={() => setShowGuide(true)}
-            aria-label="Open help guide"
-            title="How to use this chat"
-          >
-            <HelpCircle size={16} />
-          </button>
         </div>
       </nav>
 

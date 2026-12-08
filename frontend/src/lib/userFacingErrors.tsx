@@ -45,6 +45,26 @@ export const getUserFacingError = (error: unknown): UserFacingErrorMessage => {
   const rawMessage = textFromUnknown(error).trim();
   const normalized = rawMessage.toLowerCase();
 
+  if (normalized.includes("no shared broadcast draft")) {
+    return {
+      kind: "notFound",
+      title: "No shared draft found",
+      description: "Open the other broadcast page in this browser, choose Share draft, then return here and load it.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  if (normalized.includes("could not save the shared draft")) {
+    return {
+      kind: "general",
+      title: "Draft could not be shared",
+      description: "This draft is shared through this browser's local storage. Check browser storage settings and try again.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
   if (normalized.includes("this import allows up to 10 pdfs")) {
     return {
       kind: "validation",

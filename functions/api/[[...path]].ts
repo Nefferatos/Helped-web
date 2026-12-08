@@ -2572,6 +2572,28 @@ const listMaidsFromSupabaseNormalized = async (
   throw new Error("Supabase maid list failed after retries");
 };
 
+const listAdminMaidPageFromSupabaseNormalized = async (
+  config: SupabaseAppDataConfig,
+  options: { search?: string; visibility?: string; agencyId?: number; offset: number; limit: number },
+) => {
+  const result = await callSupabaseRpc<{ total?: number; maids?: MaidRecord[] }>(
+    config,
+    "list_helped_admin_maid_profiles",
+    {
+      p_app_id: config.rowId,
+      p_agency_id: options.agencyId ?? null,
+      p_visibility: options.visibility ?? "public",
+      p_search: options.search ?? null,
+      p_limit: options.limit,
+      p_offset: options.offset,
+    },
+  );
+  return {
+    maids: (result?.maids ?? []).map((maid) => normalizeMaid(maid)),
+    total: Number(result?.total ?? 0),
+  };
+};
+
 // The public catalogue only needs biodata for cards; binary photo/video data
 // is fetched from dedicated preview endpoints. Fetching all JSONB media in the
 // catalogue query caused very large responses and 100s PostgREST timeouts.
@@ -3616,6 +3638,22 @@ const loadAgencyAdminSessionsFromSupabaseNormalized = async (
   );
 };
 
+// Resolve a normalized agency session by its indexed token instead of loading
+// every active device session on each API request. This keeps authentication
+// latency stable as an agency adds more staff and devices.
+const loadAgencyAdminSessionFromSupabaseNormalized = async (
+  config: SupabaseAppDataConfig,
+  token: string,
+) => {
+  const rows = await fetchSupabaseTableRows<{ payload?: AgencyAdminSessionRecord }>(
+    config,
+    "helped_agency_admin_sessions",
+    { select: "payload", filters: { app_id: config.rowId, token }, limit: 1 },
+  );
+  const session = rows[0]?.payload;
+  return session ? mergeAgencyAdminSessions([session])[0] ?? null : null;
+};
+
 const loadAgencyAdminAuthFromSupabaseNormalized = async (
   config: SupabaseAppDataConfig,
 ) => {
@@ -3641,10 +3679,6 @@ const saveAgencyAdminSessionsToSupabaseNormalized = async (
   config: SupabaseAppDataConfig,
   sessions: AgencyAdminSessionRecord[],
 ) => {
-  await deleteSupabaseTableRows(config, "helped_agency_admin_sessions", {
-    app_id: config.rowId,
-  });
-
   const normalizedSessions = mergeAgencyAdminSessions(sessions);
   if (normalizedSessions.length === 0) {
     return;
@@ -3662,6 +3696,29 @@ const saveAgencyAdminSessionsToSupabaseNormalized = async (
     })),
     "app_id,token",
   );
+};
+
+const saveAgencyAdminSessionToSupabaseNormalized = async (
+  config: SupabaseAppDataConfig,
+  session: AgencyAdminSessionRecord,
+) => {
+  await upsertSupabaseTableRows(config, "helped_agency_admin_sessions", [{
+    app_id: config.rowId,
+    token: session.token,
+    admin_id: session.adminId,
+    created_at: session.createdAt,
+    payload: session,
+  }], "app_id,token");
+};
+
+const deleteAgencyAdminSessionFromSupabaseNormalized = async (
+  config: SupabaseAppDataConfig,
+  token: string,
+) => {
+  await deleteSupabaseTableRows(config, "helped_agency_admin_sessions", {
+    app_id: config.rowId,
+    token,
+  });
 };
 
 const saveAgencyAdminAuthToSupabaseNormalized = async (
@@ -3977,12 +4034,31 @@ const loadAgencyAdminAuthData = async (env: Bindings) => {
 // subsequent requests within the same isolate pay ~1 ms.
 const SESSIONS_CACHE_TTL_MS = 30_000;
 let _sessionsCache: { sessions: AgencyAdminSessionRecord[]; ts: number } | null = null;
+const SESSION_TOKEN_CACHE_TTL_MS = 15_000;
+const _sessionTokenCache = new Map<string, { session: AgencyAdminSessionRecord | null; ts: number }>();
 const getSessionsCache = (): AgencyAdminSessionRecord[] | null => {
   if (!_sessionsCache || Date.now() - _sessionsCache.ts > SESSIONS_CACHE_TTL_MS) { _sessionsCache = null; return null; }
   return _sessionsCache.sessions;
 };
 const putSessionsCache = (sessions: AgencyAdminSessionRecord[]) => { _sessionsCache = { sessions, ts: Date.now() }; };
 const bustSessionsCache = () => { _sessionsCache = null; };
+const getCachedAgencyAdminSession = (token: string) => {
+  const cached = _sessionTokenCache.get(token);
+  if (!cached) return undefined;
+  if (Date.now() - cached.ts > SESSION_TOKEN_CACHE_TTL_MS) {
+    _sessionTokenCache.delete(token);
+    return undefined;
+  }
+  return cached.session;
+};
+const cacheAgencyAdminSession = (token: string, session: AgencyAdminSessionRecord | null) => {
+  if (_sessionTokenCache.size > 500) {
+    const cutoff = Date.now() - SESSION_TOKEN_CACHE_TTL_MS;
+    for (const [key, value] of _sessionTokenCache) if (value.ts < cutoff) _sessionTokenCache.delete(key);
+  }
+  _sessionTokenCache.set(token, { session, ts: Date.now() });
+};
+const bustAgencyAdminSessionTokenCache = (token: string) => { _sessionTokenCache.delete(token); };
 
 const loadAgencyAdminSessions = async (
   env: Bindings,
@@ -4050,7 +4126,11 @@ const createAgencyAdminSession = async (
   };
 
   const supabase = getSupabaseAppDataConfig(env);
-  if (supabase && !isNormalizedSupabaseEnabled(env)) {
+  if (supabase && isNormalizedSupabaseEnabled(env)) {
+    bustSessionsCache();
+    await saveAgencyAdminSessionToSupabaseNormalized(supabase, session);
+    cacheAgencyAdminSession(session.token, session);
+  } else if (supabase) {
     bustSessionsCache();
     await saveAgencyAdminSessionToSupabase(supabase, session);
   } else {
@@ -4085,7 +4165,11 @@ const saveAgencyAdminChangesWithSession = async (
       );
     }
   }
-  if (supabase && !isNormalizedSupabaseEnabled(env)) {
+  if (supabase && isNormalizedSupabaseEnabled(env)) {
+    bustSessionsCache();
+    await saveAgencyAdminSessionToSupabaseNormalized(supabase, session);
+    cacheAgencyAdminSession(session.token, session);
+  } else if (supabase) {
     bustSessionsCache();
     await saveAgencyAdminSessionToSupabase(supabase, session);
   } else {
@@ -4096,7 +4180,13 @@ const saveAgencyAdminChangesWithSession = async (
 
 const deleteAgencyAdminSession = async (env: Bindings, token: string) => {
   const supabase = getSupabaseAppDataConfig(env);
-  if (supabase && !isNormalizedSupabaseEnabled(env)) {
+  bustAgencyAdminSessionTokenCache(token);
+  if (supabase && isNormalizedSupabaseEnabled(env)) {
+    bustSessionsCache();
+    await deleteAgencyAdminSessionFromSupabaseNormalized(supabase, token);
+    return;
+  }
+  if (supabase) {
     bustSessionsCache();
     const legacySessions = await loadAgencyAdminSessionsFromSupabaseLegacy(supabase);
     await Promise.all([
@@ -4420,18 +4510,30 @@ const requireAgencyAdminAuth = async (c: any, next: () => Promise<void>) => {
       return;
     }
 
-    const sessions = await loadAgencyAdminSessions(c.env);
-    let session = sessions.find((item) => item.token === token);
-    // Another Worker isolate may still have a short-lived cache from before
-    // this device logged in. Check the token's dedicated row before treating a
-    // newly created, valid device session as expired.
-    if (!session) {
-      const supabase = getSupabaseAppDataConfig(c.env);
-      if (supabase) {
-        session = (isNormalizedSupabaseEnabled(c.env)
-          ? await loadAgencyAdminSessionCreatedAfterNormalizedCutover(supabase, token)
-          : await loadAgencyAdminSessionFromSupabase(supabase, token)) ?? undefined;
+    const supabase = getSupabaseAppDataConfig(c.env);
+    let session = getCachedAgencyAdminSession(token);
+    if (session === undefined) {
+      if (supabase && isNormalizedSupabaseEnabled(c.env)) {
+        // Normalized sessions have a unique (app_id, token) lookup. Avoid
+        // scanning every session from every device for each protected API.
+        session = await loadAgencyAdminSessionFromSupabaseNormalized(supabase, token) ?? undefined;
+        // During cutover only, honor a newer token still held in the legacy
+        // session store while keeping older revoked sessions revoked.
+        if (!session) session = await loadAgencyAdminSessionCreatedAfterNormalizedCutover(supabase, token) ?? undefined;
+      } else if (supabase) {
+        // New legacy-mode logins also have a dedicated token row. Prefer that
+        // indexed lookup; scan the older shared session array only for tokens
+        // created before dedicated rows were introduced.
+        session = await loadAgencyAdminSessionFromSupabase(supabase, token) ?? undefined;
+        if (!session) {
+          const sessions = await loadAgencyAdminSessions(c.env);
+          session = sessions.find((item) => item.token === token);
+        }
+      } else {
+        const sessions = await loadAgencyAdminSessions(c.env);
+        session = sessions.find((item) => item.token === token);
       }
+      cacheAgencyAdminSession(token, session ?? null);
     }
     if (session) {
       const admin = session.admin
@@ -4501,7 +4603,10 @@ const requireAgencyAdminAuth = async (c: any, next: () => Promise<void>) => {
     await next();
   } catch (error) {
     console.error("requireAgencyAdminAuth error:", error);
-    return c.json({ error: "Unauthorized" }, 401);
+    // Database/network errors are not proof that a valid session is invalid.
+    // Keep transient storage failures retryable and avoid signing staff out on
+    // one device while another device continues to hold a valid session.
+    return c.json({ error: "Agency session verification is temporarily unavailable. Please retry." }, 503);
   }
 };
 
@@ -6696,8 +6801,21 @@ const resolveMaidReadActor = async (
   const token = parseAuthorizationToken(request);
   if (!token) return { actor: null, authData: null };
 
-  const sessions = await loadAgencyAdminSessions(env);
-  const session = sessions.find((item) => item.token === token);
+  const supabase = getSupabaseAppDataConfig(env);
+  let session = getCachedAgencyAdminSession(token);
+  if (session === undefined) {
+    if (supabase && isNormalizedSupabaseEnabled(env)) {
+      // Maid catalogue reads only need to know whether this token is an
+      // agency-admin session. Resolve that exact indexed token instead of
+      // downloading every active device session, and never fall back to the
+      // multi-megabyte app_data document for an unknown/client token.
+      session = await loadAgencyAdminSessionFromSupabaseNormalized(supabase, token);
+      cacheAgencyAdminSession(token, session);
+    } else {
+      const sessions = await loadAgencyAdminSessions(env);
+      session = sessions.find((item) => item.token === token) ?? null;
+    }
+  }
   if (session?.admin) {
     const admin = {
       id: session.admin.id,
@@ -6711,6 +6829,13 @@ const resolveMaidReadActor = async (
       createdAt: session.admin.createdAt,
     } satisfies AgencyAdminRecord;
     return { actor: { type: "admin", admin }, authData: null };
+  }
+
+  // A non-admin token can only see public profiles on these read routes. The
+  // public projection is sufficient; loading app_data just to distinguish an
+  // employer token from an invalid token caused avoidable statement timeouts.
+  if (supabase && isNormalizedSupabaseEnabled(env)) {
+    return { actor: null, authData: null };
   }
 
   const authData = await loadData(env);
@@ -8809,12 +8934,17 @@ app.get(
   safeApi(async (c) => {
     const config = getSupabaseAppDataConfig(c.env);
     if (config) {
-      const fastSummary = await tryCallSupabaseRpc<Record<string, number>>(
+      const fastSummary = await tryCallSupabaseRpc<
+        Record<string, unknown> & { maidReferenceCodes?: string[] }
+      >(
         config,
         "get_helped_company_profile_summary",
         { p_app_id: config.rowId },
       );
-      if (fastSummary) return c.json(fastSummary);
+      if (fastSummary) {
+        const { maidReferenceCodes: _maidReferenceCodes, ...summary } = fastSummary;
+        return c.json(summary);
+      }
     }
 
     // Compatibility fallback for databases before the compact summary RPC.
@@ -8847,6 +8977,39 @@ app.get(
 app.get(
   "/api/company/summary",
   safeApi(async (c) => {
+    const config = getSupabaseAppDataConfig(c.env);
+    if (config && isNormalizedSupabaseEnabled(c.env)) {
+      const fastSummary = await tryCallSupabaseRpc<
+        Record<string, unknown> & { maidReferenceCodes?: string[] }
+      >(
+        config,
+        "get_helped_company_profile_summary",
+        { p_app_id: config.rowId },
+      );
+      if (fastSummary) {
+        const whatsappMetrics = await getWhatsAppMetricsForAgency(
+          c.env,
+          (fastSummary.maidReferenceCodes ?? []).map((referenceCode) => ({
+            referenceCode,
+          })),
+        );
+        const { maidReferenceCodes: _maidReferenceCodes, ...summary } = fastSummary;
+        return c.json({
+          ...summary,
+          whatsappMessagesSent: whatsappMetrics.messagesSent,
+          whatsappMessagesDelivered: whatsappMetrics.messagesDelivered,
+          whatsappMessagesRead: whatsappMetrics.messagesRead,
+          whatsappResponseRate: whatsappMetrics.responseRate,
+          whatsappAverageResponseTimeMinutes:
+            whatsappMetrics.averageResponseTimeMinutes,
+          whatsappActiveConversations: whatsappMetrics.activeConversations,
+          whatsappPendingReplies: whatsappMetrics.pendingReplies,
+          whatsappInterviewConfirmations: whatsappMetrics.interviewConfirmations,
+          whatsappDocumentSubmissionRate: whatsappMetrics.documentSubmissionRate,
+        });
+      }
+    }
+
     // Every counter is derived from the live app-data blob here, never from a
     // precomputed table. The old fast path trusted public.helped_query_maids /
     // helped_query_enquiries, which are rebuilt out-of-band by a DB trigger, so a
@@ -9329,12 +9492,14 @@ app.get(
     // Resolve client sessions too, so authenticated employers remain restricted
     // to public maid profiles and use the separate authenticated photo route.
     let isAdminRequest = false;
+    let adminAgencyId: number | undefined;
     let authData: AppData | null = null;
     if (parseAuthorizationToken(c.req.raw)) {
       const resolved = await resolveMaidReadActor(c.env, c.req.raw);
       authData = resolved.authData;
       const actor = resolved.actor;
       isAdminRequest = actor?.type === "admin";
+      adminAgencyId = actor?.type === "admin" ? Number(actor.agencyId) || 1 : undefined;
     }
     const visibility = isAdminRequest ? c.req.query("visibility") : "public"
     const noPhotos = c.req.query("noPhotos") === "1" || c.req.query("noPhotos") === "true"
@@ -9355,6 +9520,7 @@ app.get(
       try {
         // Deduplicate before slicing so repeated profiles cannot skew any caller's pages.
         const normalizedStorage = isNormalizedSupabaseEnabled(c.env);
+        const adminPageFastPath = normalizedStorage && isAdminRequest && noPhotos && limit != null;
         const result = normalizedStorage && visibility === "public"
           ? await listPublicMaidsFromSupabaseNormalized(supabase, {
               search,
@@ -9364,6 +9530,14 @@ app.get(
               // Cap the broad fetch while keeping all current production rows.
               limit: 5000,
             })
+          : adminPageFastPath
+            ? await listAdminMaidPageFromSupabaseNormalized(supabase, {
+                search,
+                visibility,
+                agencyId: adminAgencyId,
+                offset: effectiveOffset,
+                limit: Math.min(limit!, 100),
+              })
           : normalizedStorage
             ? await listMaidsFromSupabaseNormalized(supabase, {
               search,
@@ -9384,10 +9558,12 @@ app.get(
             })
         // The public-catalogue RPC already applies saved card placement and
         // newest-first ordering in Postgres; avoid a second order-table roundtrip.
-        const listedMaids = normalizedStorage && visibility === "public"
+        const listedMaids = adminPageFastPath || normalizedStorage && visibility === "public"
           ? dedupeMaidProfiles(result.maids)
           : dedupeMaidProfiles(await orderMaidsBySavedPlacement(supabase, result.maids));
-        const pageMaids = limit != null
+        const pageMaids = adminPageFastPath
+          ? listedMaids
+          : limit != null
           ? listedMaids.slice(effectiveOffset, effectiveOffset + limit)
           : listedMaids;
         const responseMaids = isAdminRequest
@@ -9400,12 +9576,15 @@ app.get(
         const maids = stripPhotos(responseMaids);
         return c.json({
           maids,
-          total: listedMaids.length,
+          total: adminPageFastPath ? result.total : listedMaids.length,
           page: page ?? 1,
           pageSize: limit ?? maids.length,
         })
       } catch (error) {
         console.warn("Fast maid list path failed; falling back to app data", error)
+        if (isNormalizedSupabaseEnabled(c.env)) {
+          return c.json({ error: "Maid list is temporarily unavailable. Please retry shortly." }, 503);
+        }
       }
     }
 
@@ -9866,6 +10045,9 @@ app.post(
         return c.json({ photos });
       } catch (error) {
         console.warn("Fast maid photos-batch failed; falling back to app data", error);
+        if (isNormalizedSupabaseEnabled(c.env)) {
+          return c.json({ error: "Maid photos are temporarily unavailable. Please retry shortly." }, 503);
+        }
       }
     }
     const data = await loadData(c.env, { readOnly: true });
@@ -9924,6 +10106,9 @@ app.get(
         });
       } catch (error) {
         console.warn("Fast maid lookup path failed; falling back to app data", error);
+        if (isNormalizedSupabaseEnabled(c.env)) {
+          return c.json({ error: "Maid profile is temporarily unavailable. Please retry shortly." }, 503);
+        }
       }
     }
 
@@ -11802,7 +11987,21 @@ app.get("/api/enquiries", requireAgencyAdminAuth, async (c) => {
   return c.json({ enquiries: paged, total, page, pageSize });
 });
 
-app.get("/api/enquiries/unread-count", async (c) => {
+app.get("/api/enquiries/unread-count", requireAgencyAdminAuth, async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const config = getSupabaseAppDataConfig(c.env);
+  if (admin && config && isNormalizedSupabaseEnabled(c.env)) {
+    const counts = await tryCallSupabaseRpc<{ unreadEnquiries?: number }>(
+      config,
+      "get_helped_admin_unread_counts",
+      { p_app_id: config.rowId, p_agency_id: admin.agencyId },
+    );
+    if (counts) {
+      const unreadCount = Number(counts.unreadEnquiries) || 0;
+      return c.json({ unreadCount, count: unreadCount });
+    }
+    return c.json({ error: "Enquiry notifications are temporarily unavailable." }, 503);
+  }
   const data = await loadData(c.env, { readOnly: true });
   const unreadCount = data.enquiries.filter((e) => !e.viewedAt).length;
   return c.json({
@@ -12425,7 +12624,21 @@ app.post(
   }),
 );
 
-app.get("/api/requests/unread-count", async (c) => {
+app.get("/api/requests/unread-count", requireAgencyAdminAuth, async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const config = getSupabaseAppDataConfig(c.env);
+  if (admin && config && isNormalizedSupabaseEnabled(c.env)) {
+    const counts = await tryCallSupabaseRpc<{ unreadRequests?: number }>(
+      config,
+      "get_helped_admin_unread_counts",
+      { p_app_id: config.rowId, p_agency_id: admin.agencyId },
+    );
+    if (counts) {
+      const unreadCount = Number(counts.unreadRequests) || 0;
+      return c.json({ unreadCount, count: unreadCount });
+    }
+    return c.json({ error: "Request notifications are temporarily unavailable." }, 503);
+  }
   const data = await loadData(c.env, { readOnly: true });
   const pendingRequests =
     data.requests.filter((item) => item.status === "pending").length +
@@ -12469,6 +12682,47 @@ type PlacementBoardRow = {
   updated_at?: string;
 };
 type ClientPlacementRow = PlacementBoardRow & { agency_id: number; employer_id?: string | null; created_at?: string };
+
+type ClientEmployerLinkRow = {
+  record_id: number;
+  agency_id: number | null;
+  payload: EmployerRecord;
+};
+
+const loadClientEmployerRecords = async (
+  config: SupabaseAppDataConfig,
+  client: ClientRecord,
+): Promise<EmployerRecord[]> => {
+  const email = normalizeEmail(client.email);
+  const supabaseUserId = toTrimmedString(client.supabaseUserId);
+  if (!email && !supabaseUserId) return [];
+  const queries: Promise<ClientEmployerLinkRow[]>[] = [];
+  if (email) queries.push(fetchSupabaseTableRows<ClientEmployerLinkRow>(config, "helped_query_employers", {
+    select: "record_id,agency_id,payload",
+    filters: { app_id: config.rowId },
+    filterExpressions: { "payload->employer->>email": `eq.${email}`, agency_id: "gt.0" },
+    limit: 1000,
+  }));
+  if (supabaseUserId) queries.push(fetchSupabaseTableRows<ClientEmployerLinkRow>(config, "helped_query_employers", {
+    select: "record_id,agency_id,payload",
+    filters: { app_id: config.rowId },
+    filterExpressions: { "payload->employer->>supabaseUserId": `eq.${supabaseUserId}`, agency_id: "gt.0" },
+    limit: 1000,
+  }));
+  const rows = (await Promise.all(queries)).flat();
+  const unique = new Map<number, EmployerRecord>();
+  for (const row of rows) {
+    const record = row.payload;
+    const employer = record?.employer && typeof record.employer === "object"
+      ? record.employer as Record<string, unknown>
+      : {};
+    const matchesUid = Boolean(supabaseUserId && toTrimmedString(employer.supabaseUserId) === supabaseUserId);
+    const matchesEmail = Boolean(email && normalizeEmail(toTrimmedString(employer.email)) === email);
+    if (!matchesUid && !matchesEmail) continue;
+    unique.set(row.record_id, { ...record, id: row.record_id, agencyId: row.agency_id ?? record.agencyId ?? 1 });
+  }
+  return [...unique.values()];
+};
 
 type PlacementMilestoneEventRow = {
   entity_id: string;
@@ -12933,15 +13187,7 @@ const getClientPlacementForEmployer = async (
   if (!config) return { config: null, placement: null };
   const email = normalizeEmail(client.email);
   if (!email) return { config, placement: null };
-  const data = await loadData(env, { readOnly: true });
-  const supabaseUserId = toTrimmedString(client.supabaseUserId);
-  const matchedEmployers = data.employers.filter((record) => {
-    const employer = record.employer && typeof record.employer === "object" ? record.employer as Record<string, unknown> : {};
-    return (record.agencyId ?? 1) > 0 && (
-      Boolean(supabaseUserId && toTrimmedString(employer.supabaseUserId) === supabaseUserId) ||
-      normalizeEmail(toTrimmedString(employer.email)) === email
-    );
-  });
+  const matchedEmployers = await loadClientEmployerRecords(config, client);
   for (const employer of matchedEmployers) {
     const placements = await fetchSupabaseTableRows<ClientPlacementRow>(config, "placements", {
       select: "id,agency_id,maid_reference_code,employer_id,status,updated_at,created_at",
@@ -12959,15 +13205,7 @@ app.get("/api/client/placements", requireClientAuth, safeApi(async (c) => {
   if (!config) return c.json({ error: "Placement documents are not available right now" }, 503);
   const email = normalizeEmail(client.email);
   if (!email) return c.json({ placements: [], accountLinked: false });
-  const data = await loadData(c.env, { readOnly: true });
-  const supabaseUserId = toTrimmedString(client.supabaseUserId);
-  const employers = data.employers.filter((record) => {
-    const employer = record.employer && typeof record.employer === "object" ? record.employer as Record<string, unknown> : {};
-    return (record.agencyId ?? 1) > 0 && (
-      Boolean(supabaseUserId && toTrimmedString(employer.supabaseUserId) === supabaseUserId) ||
-      normalizeEmail(toTrimmedString(employer.email)) === email
-    );
-  });
+  const employers = await loadClientEmployerRecords(config, client);
   // Query placements once per agency rather than once per employer record.
   const employerIdsByAgency = new Map<number, number[]>();
   for (const employer of employers) {
@@ -14161,10 +14399,16 @@ app.get("/api/operations-board/employers", requireAgencyAdminAuth, canReviewAgen
   return c.json({ employers });
 }));
 
+const OPERATIONS_SUMMARY_CACHE_TTL_MS = 5_000;
+const operationsSummaryCache = new Map<number, { expiresAt: number; value: Record<string, unknown> }>();
+
 app.get("/api/operations-board/summary", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
   const config = getSupabaseAppDataConfig(c.env);
   if (!config) return c.json({ error: "Operations Center requires Supabase storage" }, 503);
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const cachedSummary = operationsSummaryCache.get(admin.agencyId);
+  if (cachedSummary && cachedSummary.expiresAt > Date.now()) return c.json(cachedSummary.value);
+  if (cachedSummary) operationsSummaryCache.delete(admin.agencyId);
   const currentIso = now();
   const next72Hours = new Date(Date.now() + 72 * 60 * 60_000).toISOString();
   // Keep each source independent: a missing/permission-blocked checklist table
@@ -14178,13 +14422,29 @@ app.get("/api/operations-board/summary", requireAgencyAdminAuth, canReviewAgency
       });
       if (fastCounts) return fastCounts;
 
-      // Keep compatibility with databases where the optional count RPC has
-      // not been installed yet. The RPC avoids downloading this full blob.
-      const data = await loadData(c.env, { readOnly: true });
+      // Compatibility path for deployments that have not installed the fast
+      // count RPC yet. Read only indexed summary columns from the normalized
+      // query tables; loading app_data here would download maid photos and
+      // other large media just to count three dashboard totals.
+      const [applicants, employers, enquiries] = await Promise.all([
+        fetchAllSupabaseTableRows<{ source: string | null }>(config, "helped_query_ats_applications", {
+          select: "source", filters: { app_id: config.rowId, agency_id: admin.agencyId },
+        }),
+        fetchAllSupabaseTableRows<{ agency_id: number | null }>(config, "helped_query_employers", {
+          select: "agency_id", filters: { app_id: config.rowId },
+        }),
+        fetchAllSupabaseTableRows<{ payload?: Record<string, unknown> }>(config, "helped_query_enquiries", {
+          select: "payload", filters: { app_id: config.rowId },
+        }),
+      ]);
       return {
-        totalApplicants: data.ats.applications.filter((item) => item.agencyId === admin.agencyId).length,
-        totalEmployers: data.employers.filter((item) => (item.agencyId ?? 1) === admin.agencyId).length,
-        newInquiries: data.enquiries.filter((item) => (item.agencyId ?? 1) === admin.agencyId && (!item.status || item.status === "new")).length,
+        totalApplicants: applicants.filter((item) => item.source !== "synced_from_maid").length,
+        totalEmployers: employers.filter((item) => (item.agency_id ?? 1) === admin.agencyId).length,
+        newInquiries: enquiries.filter(({ payload = {} }) => {
+          const rawAgencyId = payload.agencyId;
+          const enquiryAgencyId = rawAgencyId == null || rawAgencyId === "" ? 1 : Number(rawAgencyId);
+          return enquiryAgencyId === admin.agencyId && (!payload.status || payload.status === "new");
+        }).length,
       } satisfies CoreCounts;
     })(),
     fetchSupabaseTableRows<{ task_key: string; status: string; due_at: string | null }>(config, "deployment_tasks", {
@@ -14228,7 +14488,7 @@ app.get("/api/operations-board/summary", requireAgencyAdminAuth, canReviewAgency
   const unfinished = (taskKey: string) => taskRows.filter((task) => task.task_key === taskKey && !["VERIFIED", "NOT_APPLICABLE"].includes(task.status));
   const openTasks = taskRows.filter((task) => !["VERIFIED", "NOT_APPLICABLE"].includes(task.status));
   const hasKey = (pattern: RegExp) => openTasks.filter((task) => pattern.test(task.task_key));
-  return c.json({
+  const summary = {
     generatedAt: currentIso,
     unavailable,
     totalApplicants: coreCounts?.totalApplicants ?? null,
@@ -14247,7 +14507,15 @@ app.get("/api/operations-board/summary", requireAgencyAdminAuth, canReviewAgency
     completedHandovers: tasks ? taskRows.filter((task) => task.task_key === "employer_handover" && task.status === "VERIFIED").length : null,
     overdueTasks: tasks ? openTasks.filter((task) => task.due_at && Date.parse(task.due_at) < Date.parse(currentIso)).length : null,
     openChecklistTasks: tasks ? openTasks.length : null,
-  });
+  };
+  // Short-lived and agency-scoped to smooth dashboard reloads and keep a
+  // group of staff devices from repeating the same read burst continuously.
+  if (operationsSummaryCache.size > 200) {
+    const nowMs = Date.now();
+    for (const [agencyId, entry] of operationsSummaryCache) if (entry.expiresAt <= nowMs) operationsSummaryCache.delete(agencyId);
+  }
+  operationsSummaryCache.set(admin.agencyId, { value: summary, expiresAt: Date.now() + OPERATIONS_SUMMARY_CACHE_TTL_MS });
+  return c.json(summary);
 }));
 
 app.get("/api/operations-board/make-deliveries", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
@@ -22479,7 +22747,7 @@ const WHATSAPP_METRICS_MAX_STORES = 200;
 
 const getWhatsAppMetricsForAgency = async (
   env: Bindings,
-  maids: MaidRecord[],
+  maids: Array<Pick<MaidRecord, "referenceCode">>,
 ): Promise<WhatsAppDashboardMetrics> => {
   const kv = env.APP_DATA;
   if (!kv) return EMPTY_WHATSAPP_METRICS;
@@ -23477,9 +23745,9 @@ app.patch("/api/direct-sales/:id/reject", requireAgencyAdminAuth, async (c) => {
 /* ─── Chat fast-path + presence helpers ──────────────────────────────────
  * Reads come from the indexed public.helped_query_chat_messages table via
  * dedicated RPCs (see supabase/20260604_chat_fastpath_presence.sql) instead
- * of loading the whole app-data blob. Every RPC call uses tryCallSupabaseRpc
- * so the endpoints fall back to the legacy loadData path if the migration has
- * not been applied yet. Message writes + mark-read still flow through
+ * of loading the whole app-data blob. Legacy storage retains a compatibility
+ * fallback; normalized storage retries/returns an error instead of rescanning
+ * the full app-data blob. Message writes + mark-read still flow through
  * loadData/saveData (the blob is the source of truth; saving rebuilds the
  * query cache). Plain-text sends use append_helped_chat_message when its
  * migration is installed; attachments and older deployments retain the blob
@@ -23617,52 +23885,13 @@ const markAdminConversationRead = async (
 ) => {
   const config = getSupabaseAppDataConfig(env);
   if (config && isNormalizedSupabaseEnabled(env)) {
-    const scope: Record<string, string | number | boolean> = {
-      app_id: config.rowId,
-      client_id: clientId,
-      sender_role: "client",
-      conversation_type: conversationType,
-    };
-    const agencyScope = conversationType === "agency" && Number.isInteger(agencyId)
-      ? { agency_id: agencyId as number }
-      : {};
-    const filterExpressions = conversationType === "agency" && !Number.isInteger(agencyId)
-      ? { agency_id: "is.null" }
-      : {};
-
-    // The inbox RPC reads the query mirror, while message retrieval can read
-    // the normalized table. Keep both payloads in sync so unread counts clear
-    // immediately and stay cleared on subsequent loads.
-    for (const tableName of ["helped_chat_messages", "helped_query_chat_messages"]) {
-      const rows = await fetchSupabaseTableRows<{
-        record_id: number;
-        payload: ChatMessageRecord;
-      }>(config, tableName, {
-        select: "record_id,payload",
-        filters: { ...scope, ...agencyScope },
-        filterExpressions: {
-          ...filterExpressions,
-          or: "(payload->>readByAgency.eq.false,payload->>readByAgency.is.null)",
-        },
-        limit: 250,
-      });
-
-      for (const row of rows) {
-        const params = new URLSearchParams({ app_id: `eq.${config.rowId}`, record_id: `eq.${row.record_id}` });
-        const response = await fetch(`${config.baseUrl}/rest/v1/${encodeURIComponent(tableName)}?${params}`, {
-          method: "PATCH",
-          headers: supabaseHeaders(config, {
-            "content-type": "application/json",
-            prefer: "return=minimal",
-          }),
-          body: JSON.stringify({ payload: { ...row.payload, readByAgency: true } }),
-          signal: AbortSignal.timeout(8_000),
-        });
-        if (!response.ok) {
-          throw new Error(`Supabase chat read update failed for ${tableName} (${response.status}): ${await readSupabaseError(response)}`);
-        }
-      }
-    }
+    await callSupabaseRpc(config, "mark_helped_chat_conversation_read", {
+      p_app_id: config.rowId,
+      p_client_id: clientId,
+      p_conversation_type: conversationType,
+      p_agency_id: agencyId ?? null,
+      p_reader_role: "agency",
+    });
     bustAppDataCache();
     return;
   }
@@ -23691,6 +23920,18 @@ const markClientConversationRead = async (
   conversationType: "support" | "agency",
   agencyId?: number,
 ) => {
+  const config = getSupabaseAppDataConfig(env);
+  if (config && isNormalizedSupabaseEnabled(env)) {
+    await callSupabaseRpc(config, "mark_helped_chat_conversation_read", {
+      p_app_id: config.rowId,
+      p_client_id: clientId,
+      p_conversation_type: conversationType,
+      p_agency_id: agencyId ?? null,
+      p_reader_role: "client",
+    });
+    bustAppDataCache();
+    return;
+  }
   const data = await loadData(env);
   let changed = false;
   data.chatMessages = data.chatMessages.map((message) => {
@@ -23889,8 +24130,8 @@ const getSupportConversationMetadata = (
     .map((message) => message.conversationMeta!)
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0];
 
-// New messages after a cursor id (drives SSE loops). Uses the indexed RPC and
-// falls back to a full blob scan only when the migration is not yet applied.
+// New messages after a cursor id (drives client SSE loops). Normalized storage
+// never falls back to scanning the full app_data document on an RPC error.
 const loadChatMessagesAfter = async (
   env: Bindings,
   config: SupabaseAppDataConfig | null,
@@ -23910,6 +24151,12 @@ const loadChatMessagesAfter = async (
       },
     );
     if (fast) return fast;
+    // Do not turn a transient RPC/database failure into a read of the entire
+    // app_data document. Normalized deployments have the indexed chat mirror;
+    // returning an empty stream tick lets the next SSE tick retry safely.
+    if (isNormalizedSupabaseEnabled(env)) {
+      throw new Error("The normalized chat reader is temporarily unavailable");
+    }
   }
 
   const data = await loadData(env, { readOnly: true });
@@ -23925,6 +24172,39 @@ const loadChatMessagesAfter = async (
     .sort((left, right) => left.id - right.id);
 };
 
+// Agency event streams are tenant scoped. The old all-agency RPC returned up
+// to 200 rows to every agency device on every idle poll, then the browser
+// discarded messages belonging to other agencies. Read only this agency's
+// indexed rows (plus legacy support messages) instead.
+const loadAgencyChatMessagesAfter = async (
+  env: Bindings,
+  config: SupabaseAppDataConfig | null,
+  afterId: number,
+  agencyId: number,
+): Promise<ChatMessageRecord[]> => {
+  if (!config || !isNormalizedSupabaseEnabled(env)) {
+    return loadChatMessagesAfter(env, config, afterId, { agencyId });
+  }
+  const [agencyRows, supportRows] = await Promise.all([
+    fetchSupabaseTableRows<{ record_id: number; payload: ChatMessageRecord }>(config, "helped_query_chat_messages", {
+      select: "record_id,payload",
+      filters: { app_id: config.rowId, agency_id: agencyId, conversation_type: "agency" },
+      filterExpressions: { record_id: `gt.${afterId}` },
+      orderBy: "record_id.asc", limit: 200,
+    }),
+    fetchSupabaseTableRows<{ record_id: number; payload: ChatMessageRecord }>(config, "helped_query_chat_messages", {
+      select: "record_id,payload",
+      filters: { app_id: config.rowId, conversation_type: "support" },
+      filterExpressions: { record_id: `gt.${afterId}` },
+      orderBy: "record_id.asc", limit: 200,
+    }),
+  ]);
+  return [...agencyRows, ...supportRows]
+    .map((row) => row.payload)
+    .filter((message) => Number.isSafeInteger(message?.id) && message.id > afterId)
+    .sort((left, right) => left.id - right.id);
+};
+
 const loadChatLastId = async (
   env: Bindings,
   clientId?: number,
@@ -23937,6 +24217,15 @@ const loadChatLastId = async (
       { p_app_id: config.rowId, p_client_id: clientId ?? null },
     );
     if (fast && typeof fast.lastId === "number") return fast.lastId;
+    if (isNormalizedSupabaseEnabled(env)) {
+      const rows = await fetchSupabaseTableRows<{ record_id: number }>(config, "helped_query_chat_messages", {
+        select: "record_id",
+        filters: clientId == null ? { app_id: config.rowId } : { app_id: config.rowId, client_id: clientId },
+        orderBy: "record_id.desc",
+        limit: 1,
+      });
+      return Number(rows[0]?.record_id) || 0;
+    }
   }
 
   const data = await loadData(env, { readOnly: true });
@@ -23998,6 +24287,9 @@ app.get("/api/chats/client/conversations", requireClientAuth, async (c) => {
           presence,
         ),
       });
+    }
+    if (isNormalizedSupabaseEnabled(c.env)) {
+      return c.json({ error: "Chat is temporarily unavailable. Please retry shortly." }, 503);
     }
   }
 
@@ -24101,6 +24393,12 @@ app.get("/api/chats/client/summary", requireClientAuth, async (c) => {
       }
     } catch (error) {
       console.warn("Fast client chat summary failed; using compatibility path", error);
+      if (isNormalizedSupabaseEnabled(c.env)) {
+        return c.json({ error: "Chat notifications are temporarily unavailable." }, 503);
+      }
+    }
+    if (isNormalizedSupabaseEnabled(c.env)) {
+      return c.json({ error: "Chat notifications are temporarily unavailable." }, 503);
     }
   }
 
@@ -24169,6 +24467,9 @@ app.get("/api/chats/client", requireClientAuth, async (c) => {
         }
       }
       return c.json({ client: toSafeClient(client), messages: responseMessages });
+    }
+    if (isNormalizedSupabaseEnabled(c.env)) {
+      return c.json({ error: "Chat is temporarily unavailable. Please retry shortly." }, 503);
     }
   }
 
@@ -24430,27 +24731,33 @@ app.post("/api/chats/client/offline", requireClientAuth, async (c) => {
 });
 
 app.get("/api/chats/admin", requireAgencyAdminAuth, async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const config = getSupabaseAppDataConfig(c.env);
   let presence: ChatPresenceSnapshot;
   if (config) {
     const [fast, loadedPresence] = await Promise.all([
       tryCallSupabaseRpc<Array<{ clientId: number; conversationType: "support" | "agency"; agencyId?: number; [key: string]: unknown }>>(
         config,
-        "list_helped_chat_admin_conversations",
-        { p_app_id: config.rowId },
+        "list_helped_chat_admin_conversations_for_agency",
+        { p_app_id: config.rowId, p_agency_id: admin.agencyId },
       ),
       loadChatPresence(c.env),
     ]);
     presence = loadedPresence;
     if (fast) {
       return c.json({
-        conversations: fast.filter((conv) => conv.conversationType === "agency").map((conv) => {
+        conversations: fast.filter((conv) =>
+          conv.conversationType === "agency" && Number(conv.agencyId) === admin.agencyId,
+        ).map((conv) => {
           return {
             ...conv,
             clientOnline: presence.clients.includes(Number(conv.clientId)),
           };
         }),
       });
+    }
+    if (isNormalizedSupabaseEnabled(c.env)) {
+      return c.json({ error: "Chat is temporarily unavailable. Please retry shortly." }, 503);
     }
   } else {
     presence = await loadChatPresence(c.env);
@@ -24527,11 +24834,56 @@ app.get("/api/chats/admin", requireAgencyAdminAuth, async (c) => {
 
 app.get("/api/chats/admin/summary", requireAgencyAdminAuth, async (c) => {
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
-  // Derived from the live app-data blob for the same reason as
-  // /api/company/summary: the Supabase RPC reads a precomputed query table that
-  // can lag behind writes, so this sidebar badge and the dashboard's "Unread
-  // Chats" card could show different numbers. Both now use the same blob and the
-  // same filter, so they can no longer disagree.
+  const config = getSupabaseAppDataConfig(c.env);
+  if (config && isNormalizedSupabaseEnabled(c.env)) {
+    try {
+      const [conversations, agencyRows] = await Promise.all([
+        tryCallSupabaseRpc<Array<{ clientId: number; conversationType: "support" | "agency"; agencyId?: number; unreadCount?: number; clientName?: string; clientEmail?: string; agencyName?: string }>>(
+          config,
+          "list_helped_chat_admin_conversations_for_agency",
+          { p_app_id: config.rowId, p_agency_id: admin.agencyId },
+        ),
+        fetchSupabaseTableRows<{ record_id: number; agency_id: number | null; conversation_type: "support" | "agency"; created_at: string; payload: ChatMessageRecord }>(config, "helped_query_chat_messages", {
+          select: "record_id,agency_id,conversation_type,created_at,payload",
+          filters: { app_id: config.rowId, agency_id: admin.agencyId, conversation_type: "agency", sender_role: "client" },
+          filterExpressions: { or: "(payload->>readByAgency.eq.false,payload->>readByAgency.is.null)" },
+          orderBy: "record_id.desc", limit: 6,
+        }),
+      ]);
+      if (conversations) {
+        const unreadCount = conversations.reduce((total, conversation) => total + Math.max(0, Number(conversation.unreadCount) || 0), 0);
+        const conversationByClient = new Map(conversations.map((conversation) => [Number(conversation.clientId), conversation]));
+        const notifications = agencyRows
+          .sort((left, right) => right.record_id - left.record_id)
+          .slice(0, 6)
+          .map(({ record_id, agency_id, conversation_type, created_at, payload }) => {
+            const conversation = conversationByClient.get(payload.clientId);
+            return {
+              id: payload.id ?? record_id,
+              conversationId: payload.id ?? record_id,
+              messageId: payload.id ?? record_id,
+              clientId: payload.clientId,
+              agencyId: agency_id ?? admin.agencyId,
+              recipientType: "admin" as const,
+              recipientId: admin.id,
+              title: conversation?.clientName || "Client",
+              clientName: conversation?.clientName || "Client",
+              clientEmail: conversation?.clientEmail || "",
+              body: payload.message || "Sent an attachment",
+              createdAt: payload.createdAt || created_at,
+              conversationType: conversation_type,
+              agencyName: payload.agencyName || "",
+            };
+          });
+        return c.json({ unreadCount, notifications });
+      }
+    } catch (error) {
+      console.warn("Fast agency chat summary failed", errMsg(error));
+      return c.json({ error: "Chat notifications are temporarily unavailable." }, 503);
+    }
+    return c.json({ error: "Chat notifications are temporarily unavailable." }, 503);
+  }
+
   const data = await loadData(c.env, { readOnly: true });
   const unreadMessages = data.chatMessages.filter(
     (message) =>
@@ -24584,6 +24936,7 @@ app.get("/api/chats/admin/stream", requireAgencyAdminAuth, async (c) => {
   }
 
   const config = getSupabaseAppDataConfig(c.env);
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const startedAt = Date.now();
   return createSseResponse(c.req.raw, async (controller) => {
     let lastId = afterId;
@@ -24592,7 +24945,15 @@ app.get("/api/chats/admin/stream", requireAgencyAdminAuth, async (c) => {
     writeSseEvent(controller, "ready", { ok: true });
 
     while (!c.req.raw.signal.aborted && Date.now() - startedAt < 60_000) {
-      const nextMessages = await loadChatMessagesAfter(c.env, config, lastId);
+      let nextMessages: ChatMessageRecord[] = [];
+      try {
+        nextMessages = await loadAgencyChatMessagesAfter(c.env, config, lastId, admin.agencyId);
+      } catch (error) {
+        console.warn("Agency chat stream read failed", errMsg(error));
+        idleTicks++;
+        await sleep(Math.min(10_000, 1500 + idleTicks * 500));
+        continue;
+      }
 
       for (const message of nextMessages) {
         writeSseEvent(controller, "message", { message });
@@ -24607,7 +24968,7 @@ app.get("/api/chats/admin/stream", requireAgencyAdminAuth, async (c) => {
         lastHeartbeat = nowTime;
       }
 
-      await sleep(nextMessages.length > 0 ? 600 : idleTicks > 8 ? 2500 : 1200);
+      await sleep(nextMessages.length > 0 ? 600 : idleTicks > 8 ? 6000 : 2500);
     }
   });
 });
@@ -24707,6 +25068,9 @@ app.get("/api/chats/admin/:clientId", requireAgencyAdminAuth, async (c) => {
         }
       }
       return c.json({ messages: responseMessages });
+    }
+    if (isNormalizedSupabaseEnabled(c.env)) {
+      return c.json({ error: "Chat is temporarily unavailable. Please retry shortly." }, 503);
     }
   }
 
@@ -24955,7 +25319,7 @@ app.get("/api/chats/client/stream", requireClientAuth, async (c) => {
 
       // Keep incoming messages near-real-time while backing off idle polls.
       // This reduces Supabase reads for many simultaneously open employer chats.
-      await sleep(nextMessages.length > 0 ? 600 : idleTicks > 8 ? 5000 : 2500);
+      await sleep(nextMessages.length > 0 ? 600 : idleTicks > 8 ? 8000 : 3500);
     }
   });
 });
@@ -27097,13 +27461,15 @@ app.get("/api/ats/applications/unread-count", requireAgencyAdminAuth, canReviewA
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const config = getSupabaseAppDataConfig(c.env);
   if (config && isNormalizedSupabaseEnabled(c.env)) {
-    const rows = await fetchAllSupabaseTableRows<{ payload: AtsApplicationRecord }>(config, "helped_ats_applications", {
-      select: "payload",
-      filters: { app_id: config.rowId, agency_id: admin.agencyId },
-      filterExpressions: { source: "neq.synced_from_maid" },
-      signal: AbortSignal.timeout(12_000),
-    });
-    return c.json({ unreadCount: rows.filter((row) => row.payload && row.payload.source !== "synced_from_maid" && !row.payload.viewedAt).length });
+    const counts = await tryCallSupabaseRpc<{ unreadApplicants?: number }>(
+      config,
+      "get_helped_admin_unread_counts",
+      { p_app_id: config.rowId, p_agency_id: admin.agencyId },
+    );
+    if (!counts) {
+      return c.json({ error: "Applicant notifications are temporarily unavailable." }, 503);
+    }
+    return c.json({ unreadCount: Number(counts.unreadApplicants) || 0 });
   }
   const data = await loadData(c.env, { readOnly: true });
   const applications = data.ats?.applications ?? [];
@@ -28576,6 +28942,149 @@ const telegramDbRequest = async (env: Bindings, path: string, init?: RequestInit
   });
 };
 
+type TelegramReferralStage = "referrer_name" | "referrer_phone" | "referred_name" | "referred_phone" | "nationality" | "relationship" | "consent" | "saving" | "done";
+type TelegramReferralDraft = {
+  stage: TelegramReferralStage;
+  referrerName?: string;
+  referrerPhone?: string;
+  referredName?: string;
+  referredPhone?: string;
+  nationality?: string;
+  relationship?: string;
+  lastMessageId?: string;
+  lastResponse?: string;
+  lead?: AtsReferralLeadRecord;
+};
+const telegramReferralDraftKey = (agencyId: number, chatId: string) => `telegram-referral-draft:${agencyId}:${chatId}`;
+const telegramReferralIntent = (text: string) => /^\/referral(?:@\w+)?(?:\s|$)/i.test(text)
+  || /\b(?:refer(?:ral)?|recommend)\b.{0,35}\b(?:maid|helper|friend|someone|person|candidate)\b|\b(?:maid|helper|friend|someone|person|candidate)\b.{0,35}\b(?:refer(?:ral)?|recommend)\b/i.test(text);
+const sendTelegramReferralPrompt = async (env: Bindings, chatId: string, message: string) => {
+  const token = env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!token) throw new Error("Telegram bot is not configured");
+  const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: chatId, text: message }), signal: AbortSignal.timeout(8000),
+  });
+  const result = await response.json() as { ok?: boolean; description?: string };
+  if (!response.ok || !result.ok) throw new Error(result.description || "Telegram could not send the referral prompt");
+};
+const handleTelegramReferralMessage = async (
+  env: Bindings,
+  agencyId: number,
+  chatId: string,
+  messageId: string,
+  text: string,
+): Promise<{ handled: boolean; reply?: string }> => {
+  const store = env.APP_DATA;
+  const key = telegramReferralDraftKey(agencyId, chatId);
+  const command = text.match(/^\/(referral|cancel)(?:@\w+)?(?:\s|$)/i)?.[1]?.toLowerCase();
+  const rawDraft = store ? await store.get(key) : null;
+  let draft: TelegramReferralDraft | null = null;
+  try { draft = rawDraft ? JSON.parse(rawDraft) as TelegramReferralDraft : null; } catch { draft = null; }
+
+  if (command === "cancel") {
+    if (store) await store.delete(key);
+    return { handled: true, reply: "Referral cancelled. Nothing was added. Send /referral whenever you want to start again." };
+  }
+  if (command === "referral" || (!draft && telegramReferralIntent(text))) {
+    if (!store) return { handled: true, reply: "Referral intake is temporarily unavailable. Please contact the agency directly." };
+    const response = "I can help submit a maid referral to At The Agency. You can send /cancel at any time.\n\nFirst, what is your full name?";
+    await store.put(key, JSON.stringify({ stage: "referrer_name", lastMessageId: messageId, lastResponse: response } satisfies TelegramReferralDraft), { expirationTtl: 86400 });
+    return { handled: true, reply: response };
+  }
+  if (!draft) return { handled: false };
+  if (draft.stage === "saving" && draft.lead) {
+    await saveAtsReferralLeadRecords(env, agencyId, [draft.lead]);
+    const response = "Thanks — the referral has been received by the agency team for review. It has been added to Referral Leads. No WhatsApp marketing consent has been recorded.";
+    if (store) await store.put(key, JSON.stringify({ stage: "done", lastMessageId: draft.lastMessageId, lastResponse: response } satisfies TelegramReferralDraft), { expirationTtl: 86400 });
+    return { handled: true, reply: response };
+  }
+  if (draft.lastMessageId === messageId && draft.lastResponse) return { handled: true, reply: draft.lastResponse };
+  if (draft.stage === "done") {
+    if (store) await store.delete(key);
+    return { handled: false };
+  }
+  if (/^\/stop(?:@\w+)?(?:\s|$)/i.test(text)) {
+    if (store) await store.delete(key);
+    return { handled: false };
+  }
+
+  let response = "";
+  const answer = text.trim();
+  switch (draft.stage) {
+    case "referrer_name":
+      if (!answer || answer.length > 160) return { handled: true, reply: "Please enter your name (up to 160 characters), or send /cancel." };
+      draft.referrerName = answer;
+      draft.stage = "referrer_phone";
+      response = "What is your phone number, including country code?";
+      break;
+    case "referrer_phone": {
+      const normalized = canonicalReferralPhone(answer);
+      if (!normalized) return { handled: true, reply: "Please enter a valid phone number with 8–15 digits, including country code." };
+      draft.referrerPhone = normalized;
+      draft.stage = "referred_name";
+      response = "What is the full name of the maid you are referring?";
+      break;
+    }
+    case "referred_name":
+      if (!answer || answer.length > 160) return { handled: true, reply: "Please enter the referred person's name (up to 160 characters)." };
+      draft.referredName = answer;
+      draft.stage = "referred_phone";
+      response = "What is their phone number? Send Skip if you do not have it.";
+      break;
+    case "referred_phone":
+      if (!/^skip$/i.test(answer)) {
+        const normalized = canonicalReferralPhone(answer);
+        if (!normalized) return { handled: true, reply: "Please enter a valid phone number with 8–15 digits, or send Skip." };
+        draft.referredPhone = normalized;
+      }
+      draft.stage = "nationality";
+      response = "What is their nationality or country of origin?";
+      break;
+    case "nationality":
+      if (!answer || answer.length > 100) return { handled: true, reply: "Please enter their nationality or country (up to 100 characters)." };
+      draft.nationality = answer;
+      draft.stage = "relationship";
+      response = "How do you know them, or is there anything useful for the agency to know? Send Skip if you have no note.";
+      break;
+    case "relationship":
+      draft.relationship = /^skip$/i.test(answer) ? "" : answer.slice(0, 500);
+      draft.stage = "consent";
+      response = "Before I submit this, please confirm: do you have this person's permission to share their name and any phone number provided with At The Agency for this referral? Reply YES or NO.";
+      break;
+    case "consent": {
+      if (/^(?:no|n|nope)$/i.test(answer)) {
+        if (store) await store.delete(key);
+        return { handled: true, reply: "I have not submitted the referral because permission was not confirmed. Nothing was added to Referral Leads." };
+      }
+      if (!/^(?:yes|y|i agree|agree)$/i.test(answer)) return { handled: true, reply: "Please reply YES to confirm permission to share the details, or NO to cancel." };
+      const timestamp = now();
+      const lead: AtsReferralLeadRecord = {
+        id: crypto.randomUUID(), agencyId, name: draft.referredName || "", phone: draft.referredPhone || "",
+        country: draft.nationality || "", source: "Telegram chatbot referral", preferredLanguage: "", campaignId: "",
+        whatsappConsentAt: null, whatsappConsentWithdrawnAt: null, whatsappConsentSource: "", shareContactConsentAt: timestamp,
+        referrerName: draft.referrerName || "", referrerPhone: draft.referrerPhone || "",
+        notes: (draft.relationship || "").slice(0, 1000), interestStatus: "new", leadClassification: "referral",
+        leadHunterStatus: "not_configured", eligibleForNextStep: false, staffReviewRequired: true,
+        lastDeliveryStatus: "not_sent", lastMessageAt: null, createdAt: timestamp, updatedAt: timestamp,
+      };
+      draft.stage = "saving";
+      draft.lead = lead;
+      draft.lastMessageId = messageId;
+      if (store) await store.put(key, JSON.stringify(draft), { expirationTtl: 86400 });
+      await saveAtsReferralLeadRecords(env, agencyId, [lead]);
+      draft.stage = "done";
+      draft.lastResponse = "Thanks — the referral has been received by the agency team for review. It has been added to Referral Leads. No WhatsApp marketing consent has been recorded.";
+      if (store) await store.put(key, JSON.stringify(draft), { expirationTtl: 86400 });
+      return { handled: true, reply: draft.lastResponse };
+    }
+  }
+  draft.lastMessageId = messageId;
+  draft.lastResponse = response;
+  if (store) await store.put(key, JSON.stringify(draft), { expirationTtl: 86400 });
+  return { handled: true, reply: response };
+};
+
 const telegramBotInfo = async (env: Bindings) => {
   const token = env.TELEGRAM_BOT_TOKEN?.trim();
   if (!token) return null;
@@ -28874,9 +29383,10 @@ app.post("/api/telegram/webhook", async (c) => {
         await saveAtsReferralLeadRecords(c.env, agencyId, [invitedLead]);
       }
       const token = c.env.TELEGRAM_BOT_TOKEN?.trim();
-      if (token) await fetch(`https://api.telegram.org/bot${token}/sendMessage`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), text: "Welcome to Rinzin Agency applicant support. You can ask recruitment questions here. Send /stop at any time to unsubscribe from Telegram messages." }), signal: AbortSignal.timeout(8000) });
+      if (token) await fetch(`https://api.telegram.org/bot${token}/sendMessage`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), text: "Welcome to Rinzin Agency applicant support. You can ask recruitment questions here, or send /referral to refer a maid to the agency. Send /stop at any time to unsubscribe from Telegram messages." }), signal: AbortSignal.timeout(8000) });
     } else if (/^\/stop(?:\s|$)/i.test(text)) {
       await telegramDbRequest(c.env, `telegram_subscribers?agency_id=eq.${agencyId}&telegram_chat_id=eq.${chat.id}`, { method: "PATCH", body: JSON.stringify({ ...identity, subscription_status: "unsubscribed", consent_status: "revoked", unsubscribed_at: now() }) });
+      if (c.env.APP_DATA) await c.env.APP_DATA.delete(telegramReferralDraftKey(agencyId, String(chat.id)));
       const token = c.env.TELEGRAM_BOT_TOKEN?.trim();
       if (token) await fetch(`https://api.telegram.org/bot${token}/sendMessage`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: String(chat.id), text: "You are unsubscribed. We will not send further automated Telegram messages. Message /start if you choose to subscribe again." }), signal: AbortSignal.timeout(8000) });
     } else {
@@ -28890,7 +29400,15 @@ app.post("/api/telegram/webhook", async (c) => {
     const conversation = conversations[0];
     if (conversation && text && !/^\/(start|stop)(?:\s|$)/i.test(text)) {
       await telegramDbRequest(c.env, "telegram_messages", { method: "POST", body: JSON.stringify({ conversation_id: conversation.id, sender_type: "applicant", message_text: text, telegram_message_id: message?.message_id ? String(message.message_id) : null }) });
-      if (consentActive && conversation.conversation_status !== "human" && c.env.MAKE_TELEGRAM_CHATBOT_WEBHOOK_URL?.trim()) {
+      const referralResult = await handleTelegramReferralMessage(c.env, agencyId, String(chat.id), String(message?.message_id || ""), text);
+      if (referralResult.handled && referralResult.reply) {
+        await sendTelegramReferralPrompt(c.env, String(chat.id), referralResult.reply);
+        const loggedReply = await telegramDbRequest(c.env, "telegram_messages", {
+          method: "POST",
+          body: JSON.stringify({ conversation_id: conversation.id, sender_type: "ai", message_text: referralResult.reply }),
+        });
+        if (!loggedReply.ok) console.warn("Telegram referral reply was sent but could not be added to conversation history");
+      } else if (consentActive && conversation.conversation_status !== "human" && c.env.MAKE_TELEGRAM_CHATBOT_WEBHOOK_URL?.trim()) {
         const aiResponse = await fetch(c.env.MAKE_TELEGRAM_CHATBOT_WEBHOOK_URL.trim(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scenario: "telegram_chatbot", agencyId, conversationId: conversation.id, chatId: String(chat.id), telegramUserId: String(sender.id), message: text, languageCode: sender.language_code || null }), signal: AbortSignal.timeout(15000) });
         if (!aiResponse.ok) throw new Error(`Make chatbot webhook responded ${aiResponse.status}`);
       }

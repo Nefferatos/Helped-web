@@ -2,7 +2,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Star, ChevronRight, User, Briefcase, Clock, FileText, Globe, Lock, CheckCircle, Upload, Loader2,
+  Star, ChevronRight, ArrowLeft, User, Briefcase, Clock, FileText, Globe, Lock, CheckCircle, Upload, Loader2,
   Check, RotateCcw, Camera, Sparkles, X, Plus,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,8 @@ import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
 import { fetchAtsApplication, type AtsApplicationListItem } from "@/lib/ats";
 import { defaultMaidProfile, getDialCodePrefillForNationality, type MaidProfile } from "@/lib/maids";
 import { startMaidSaveTask } from "@/lib/maidSaveProgress";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { adminPath } from "@/lib/routes";
 import { compressImage, compressImageFile, getImageSizeInMB } from "@/lib/imageCompression";
 import { createMaidPhotoVariants } from "@/lib/maidPhotoVariants";
 
@@ -862,6 +863,24 @@ const stripPassportFrame = async (dataUrl: string): Promise<string> => {
 
 const AddMaid = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const returnTo = (location.state as { returnTo?: unknown } | null)?.returnTo;
+  const openedFromMaidList = typeof returnTo === "string"
+    && returnTo.split("?")[0] === adminPath("/edit-maids");
+  const handleBackToMaidList = () => {
+    if (openedFromMaidList && typeof returnTo === "string") {
+      navigate(returnTo);
+      return;
+    }
+    // A direct link may have no in-app page to return to. Prefer the previous
+    // SPA entry when one exists; otherwise use the agency maid list.
+    const historyIndex = window.history.state?.idx;
+    if (typeof historyIndex === "number" && historyIndex > 0) {
+      navigate(-1);
+      return;
+    }
+    navigate(adminPath("/edit-maids"));
+  };
   const [searchParams] = useSearchParams();
   const excelInputRef = useRef<HTMLInputElement | null>(null);
   const atsPrefillStartedRef = useRef(false);
@@ -1377,6 +1396,17 @@ const AddMaid = () => {
         <div className="mb-8">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
+              {openedFromMaidList && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleBackToMaidList}
+                  className="mb-3 h-9 border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                >
+                  <ArrowLeft className="mr-2 h-4 w-4" />
+                  Back to maid list
+                </Button>
+              )}
               <div className="flex items-center gap-2 text-sm text-slate-500 mb-2">
                 <span>Agency Admin</span>
                 <ChevronRight className="h-3 w-3" />

@@ -1617,7 +1617,8 @@ type MaidSearchPageProps = { basePath?:string; loginPath?:string; embedded?:bool
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 const MAID_TYPES = ["New Maid", "Transfer Maid", "Ex-Singapore Maid"] as const;
-const PAGE_SIZE = 18;
+// Six cards per row on wide screens; 12 results keep each search page to two rows.
+const PAGE_SIZE = 12;
 const INDIAN_SUBCATEGORY_KEYS = new Set(["mizoram", "darjeeling", "manipur", "punjabi"]);
 
 const NATIONALITY_LINKS = [

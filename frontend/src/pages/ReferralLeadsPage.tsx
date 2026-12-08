@@ -22,6 +22,9 @@ type ReferralLead = {
   country: string;
   source: string;
   preferredLanguage: string;
+  referrerName?: string;
+  referrerPhone?: string;
+  notes?: string;
   telegramJoined?: boolean;
   telegramStartedAt?: string | null;
   telegramInviteExpiresAt?: string | null;
@@ -319,7 +322,7 @@ export default function ReferralLeadsPage() {
 
   const summary = data?.summary;
   const workflowSteps = [
-    { title: "Referral intake", detail: "Website form saves each referral to this list.", status: "Connected", ready: true, icon: Users },
+    { title: "Referral intake", detail: "Website form and Telegram /referral submissions save to this list after contact-sharing permission is confirmed.", status: "Connected", ready: true, icon: Users },
     { title: "Agent 1 triage", detail: automation.agent1 === null ? "Connection status unavailable." : automation.agent1 ? "Make webhook configured; scenario run state is not checked here." : "Configure the Agent 1 Make webhook to classify website referrals.", status: automationLoading ? "Checking" : automation.agent1 === null ? "Unknown" : automation.agent1 ? "Webhook ready" : "Needs setup", ready: automation.agent1 === true, icon: Sparkles },
     { title: "Telegram broadcast", detail: automation.broadcast === null ? "Connection status unavailable." : automation.broadcast ? "Only applicants who started the Telegram bot can receive broadcasts." : "Configure the Telegram Make webhook before sending.", status: automationLoading ? "Checking" : automation.broadcast === null ? "Unknown" : automation.broadcast ? "Webhook ready" : "Needs setup", ready: automation.broadcast === true, icon: MessageCircle },
   ];
@@ -435,7 +438,7 @@ export default function ReferralLeadsPage() {
                 <thead className="bg-slate-50 text-xs font-bold uppercase tracking-wide text-black"><tr><th className="px-4 py-3">Contact</th><th className="px-4 py-3">Location</th><th className="px-4 py-3">Source & triage</th><th className="px-4 py-3">Telegram</th><th className="px-4 py-3">Interest</th><th className="px-4 py-3">Last message</th></tr></thead>
                 <tbody>
                   {visibleLeads.map((lead, index) => <tr key={lead.id} className="referral-row border-t border-slate-200 align-top transition-colors hover:bg-emerald-50/40" style={{ animationDelay: `${Math.min(index, 8) * 35}ms` }}>
-                    <td className="px-4 py-4"><p className="font-bold text-black">{lead.name}</p><p className="mt-1 font-mono text-xs text-black">{lead.phone || "No phone"}</p>{lead.possibleDuplicateOf && <p className="mt-2 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-1 text-xs font-semibold text-black"><CircleAlert className="h-3 w-3" />Possible duplicate · review {lead.possibleDuplicateOf}</p>}</td>
+                    <td className="px-4 py-4"><p className="font-bold text-black">{lead.name}</p><p className="mt-1 font-mono text-xs text-black">{lead.phone || "No phone"}</p>{lead.referrerName && <p className="mt-2 text-xs text-black">Referred by <strong>{lead.referrerName}</strong>{lead.referrerPhone ? ` · ${lead.referrerPhone}` : ""}</p>}{lead.notes && <p className="mt-1 max-w-64 whitespace-normal text-xs text-black">Note: {lead.notes}</p>}{lead.possibleDuplicateOf && <p className="mt-2 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-1 text-xs font-semibold text-black"><CircleAlert className="h-3 w-3" />Possible duplicate · review {lead.possibleDuplicateOf}</p>}</td>
                     <td className="px-4 py-4"><p className="font-medium text-black">{lead.country || "Unknown"}</p><p className="mt-1 text-xs text-black">{lead.preferredLanguage || "Language not recorded"}</p></td>
                     <td className="px-4 py-4"><p className="max-w-48 truncate font-medium text-black" title={lead.source}>{lead.source || "Unspecified"}</p><p className="mt-1 text-xs text-black">Added {formatDate(lead.createdAt)}</p><span className={`mt-2 inline-flex rounded-full px-2 py-1 text-xs font-bold ${lead.leadHunterStatus === "classified" ? "bg-emerald-100" : lead.leadHunterStatus === "failed" ? "bg-rose-100" : "bg-slate-100"}`}><Sparkles className="mr-1 h-3 w-3" />{lead.leadHunterStatus === "classified" ? `Agent 1 · ${(lead.leadClassification ?? "unknown").replace(/_/g, " ")}` : lead.leadHunterStatus === "failed" ? "Agent 1 · needs retry" : "Agent 1 · not configured"}</span></td>
                     <td className="px-4 py-4">

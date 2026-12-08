@@ -203,6 +203,16 @@ const navItems = [
     badgeKey: null,
   },
   {
+    label: "Referral Chats",
+    path: adminPath("/referral-chats"),
+    icon: MessageCircle,
+    iconBg: "linear-gradient(145deg, #67E8F9, #0891B2)",
+    iconShadow: "0 4px 0 #0E7490, 0 6px 12px rgba(8,145,178,0.35)",
+    iconShadowActive: "0 2px 0 #0E7490, 0 3px 8px rgba(8,145,178,0.3)",
+    iconColor: "#fff",
+    badgeKey: null,
+  },
+  {
     label: "Telegram Broadcast",
     path: adminPath("/telegram-broadcast"),
     icon: Send,
@@ -1126,25 +1136,23 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
       try {
         const currentAgencyId = agencyAdminRef.current?.agencyId;
         const cached = readAdminNotificationCache(currentAgencyId);
-        let summaryData: {
-          unreadAgencyChats?: number;
-          enquiries?: number;
-          unreadEnquiries?: number;
-          totalEnquiries?: number;
-          pendingRequests?: number;
-          error?: string;
-        } | null = null;
         let companyLogo = cached?.agencyLogoUrl ?? agencyLogoUrlRef.current;
         // Use current state (not cache) as fallback – this ensures that an
         // already-acknowledged count stays at 0 even if the cache is stale.
         let unreadChats = badgeCountsRef.current.unreadChats;
+        let unreadEnquiries = badgeCountsRef.current.unreadEnquiries;
         let unreadApplicants = badgeCountsRef.current.unreadApplicants;
+        let unreadRequests = badgeCountsRef.current.unreadRequests;
         let dedicatedNotifications: SupportNotification[] = chatNotificationsRef.current;
 
         if (!isAddMaidRoute) {
-          const [chatResult, summaryResult, companyResult, applicantsResult] = await Promise.allSettled([
+          const [chatResult, enquiriesResult, requestsResult, companyResult, applicantsResult] = await Promise.allSettled([
             fetchAdminUnreadChatCount(),
-            fetch("/api/company/profile-summary", {
+            fetch("/api/enquiries/unread-count", {
+              headers: authHeaders,
+              cache: "no-store",
+            }),
+            fetch("/api/requests/unread-count", {
               headers: authHeaders,
               cache: "no-store",
             }),
@@ -1163,15 +1171,14 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
             dedicatedNotifications = chatResult.value.notifications;
           }
 
-          if (summaryResult.status === "fulfilled") {
-            summaryData = (await summaryResult.value.json().catch(() => ({}))) as {
-              unreadAgencyChats?: number;
-              enquiries?: number;
-              unreadEnquiries?: number;
-              totalEnquiries?: number;
-              pendingRequests?: number;
-              error?: string;
-            };
+          if (enquiriesResult.status === "fulfilled" && enquiriesResult.value.ok) {
+            const enquiryData = (await enquiriesResult.value.json().catch(() => ({}))) as { unreadCount?: number };
+            if (typeof enquiryData.unreadCount === "number") unreadEnquiries = enquiryData.unreadCount;
+          }
+
+          if (requestsResult.status === "fulfilled" && requestsResult.value.ok) {
+            const requestData = (await requestsResult.value.json().catch(() => ({}))) as { unreadCount?: number };
+            if (typeof requestData.unreadCount === "number") unreadRequests = requestData.unreadCount;
           }
 
           if (
@@ -1199,19 +1206,14 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
         // it (the backend is the source of truth).  When an API call failed we
         // keep the *current* React state – which was already acknowledged –
         // rather than falling back to the (potentially stale) cache.
-        const current = badgeCountsRef.current;
         const nextBadgeCounts = {
           unreadChats,
           // The bell counts work that still needs a human, so it reads the
           // unread value. `enquiries` is the legacy name for that same number;
           // `totalEnquiries` is the dashboard tile and must never feed a badge.
-          unreadEnquiries:
-            summaryData?.unreadEnquiries ??
-            summaryData?.enquiries ??
-            (summaryData === null ? current.unreadEnquiries : 0),
+          unreadEnquiries,
           unreadApplicants,
-          unreadRequests:
-            summaryData?.pendingRequests ?? (summaryData === null ? current.unreadRequests : 0),
+          unreadRequests,
         };
 
         setBadgeCounts(nextBadgeCounts);
