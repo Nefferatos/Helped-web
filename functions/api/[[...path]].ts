@@ -29921,9 +29921,32 @@ app.post("/api/whatsapp-broadcast/campaigns", requireAgencyAdminAuth, safeApi(as
   }
   return c.json({ campaign }, 201);
 }));
+app.delete("/api/whatsapp-broadcast/campaigns/:id", requireAgencyAdminAuth, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const id = c.req.param("id");
+  const existing = await (await whatsappMarketingDb(c.env, `whatsapp_marketing_campaigns?select=id,campaign_status&id=eq.${encodeURIComponent(id)}&agency_id=eq.${admin.agencyId}&limit=1`)).json() as Array<{ id: string; campaign_status: string }>;
+  const campaign = existing[0];
+  if (!campaign) return c.json({ error: "Campaign not found." }, 404);
+  if (["queued", "sending", "paused"].includes(campaign.campaign_status)) {
+    const cancelled = await (await whatsappMarketingDb(c.env, `whatsapp_marketing_campaigns?id=eq.${encodeURIComponent(id)}&agency_id=eq.${admin.agencyId}&campaign_status=eq.${campaign.campaign_status}`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ campaign_status: "cancelled", updated_at: now() }) })).json() as unknown[];
+    if (!cancelled.length) return c.json({ error: "Campaign changed before it could be stopped. Refresh and try again." }, 409);
+  } else if (!["draft", "completed", "cancelled", "failed"].includes(campaign.campaign_status)) return c.json({ error: "This campaign cannot be deleted in its current state." }, 409);
+  const deleted = await (await whatsappMarketingDb(c.env, `whatsapp_marketing_campaigns?id=eq.${encodeURIComponent(id)}&agency_id=eq.${admin.agencyId}&campaign_status=in.(draft,completed,cancelled,failed)`, { method: "DELETE", headers: { Prefer: "return=representation" } })).json() as unknown[];
+  return deleted.length ? c.json({ deleted: true }) : c.json({ error: "Campaign changed before it could be deleted. Refresh and try again." }, 409);
+}));
 app.patch("/api/whatsapp-broadcast/campaigns/:id", requireAgencyAdminAuth, safeApi(async (c) => {
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const body = await parseBody<any>(c.req.raw), status = String(body?.campaign_status ?? "");
+  if (body?.campaign_name !== undefined || body?.message_content !== undefined) {
+    const name = String(body?.campaign_name ?? "").trim().slice(0, 160), message = String(body?.message_content ?? "").trim();
+    if (!name || !message || message.length > 4096) return c.json({ error: "Campaign name and a message of 1–4,096 characters are required." }, 400);
+    const mediaType = body?.mediaType === "image" || body?.mediaType === "video" ? body.mediaType : null;
+    const mediaDescriptor = mediaType ? await getWhatsAppMediaDescriptor(c.env, body.mediaUrl, admin.agencyId, mediaType) : null;
+    if (mediaType && !mediaDescriptor) return c.json({ error: "The uploaded image/video is unavailable. Upload it again and retry." }, 400);
+    if (mediaType && message.length > 1024) return c.json({ error: "WhatsApp image/video captions must be no longer than 1,024 characters." }, 400);
+    const rows = await (await whatsappMarketingDb(c.env, `whatsapp_marketing_campaigns?id=eq.${c.req.param("id")}&agency_id=eq.${admin.agencyId}&campaign_status=eq.draft`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ campaign_name: name, description: String(body.description ?? "").slice(0, 1000), message_content: message, media_type: mediaType, media_url: mediaType ? String(body.mediaUrl) : null, media_mime_type: mediaDescriptor?.mimeType ?? null, media_file_name: mediaDescriptor?.fileName ?? null, updated_at: now() }) })).json() as Array<Record<string, any>>;
+    return rows.length ? c.json({ campaign: rows[0] }) : c.json({ error: "Draft not found or no longer editable." }, 409);
+  }
   if (!["paused", "sending", "cancelled"].includes(status)) return c.json({ error: "Unsupported campaign transition." }, 400);
   const result = await (await whatsappMarketingDb(c.env, `whatsapp_marketing_campaigns?id=eq.${c.req.param("id")}&agency_id=eq.${admin.agencyId}&campaign_status=in.(scheduled,sending,paused,queued)`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ campaign_status: status, updated_at: now(), ...(status === "sending" ? { started_at: now() } : {}) }) })).json() as unknown[];
   return result.length ? c.json({ campaign: result[0] }) : c.json({ error: "Campaign not found or already finished." }, 409);
