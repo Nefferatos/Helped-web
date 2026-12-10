@@ -193,6 +193,7 @@ interface ClientRecord {
     otherRequirements?: string;
     emailAlerts?: boolean;
     alertFrequency?: string;
+    lastMaidAlertAt?: string;
   };
   createdAt: string;
 }
@@ -7705,6 +7706,42 @@ app.get("/api/knowledge/search", requireAgencyAdminAuth, async (c) => {
   const agencyId = Number(c.get("agencyAdmin")?.agencyId ?? 1);
   try { return c.json({ snippets: await retrieveAgencyKnowledge(config, agencyId, text, c.env.AI, c.env.KNOWLEDGE_EMBEDDING_MODEL?.trim() || DEFAULT_KNOWLEDGE_EMBEDDING_MODEL) }); }
   catch (error) { return c.json({ error: error instanceof Error ? error.message : "Knowledge retrieval failed" }, 503); }
+});
+
+app.post("/api/knowledge/telegram-search", async (c) => {
+  const secret = c.env.TELEGRAM_AUTOMATION_SECRET?.trim();
+  if (!secret || c.req.header("x-telegram-automation-secret") !== secret) return c.json({ error: "Unauthorized" }, 401);
+  const body = await parseBody<{ conversationId?: string; q?: string }>(c.req.raw);
+  const conversationId = body?.conversationId?.trim() || "";
+  const text = body?.q?.trim() || "";
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(conversationId) || !text || text.length > 2000) {
+    return c.json({ error: "conversationId and q (up to 2,000 characters) are required" }, 400);
+  }
+
+  const config = knowledgeConfig(c);
+  if (!config) return c.json({ error: "Knowledge storage is not configured" }, 503);
+  try {
+    const conversationResponse = await telegramDbRequest(c.env, `telegram_conversations?id=eq.${encodeURIComponent(conversationId)}&select=agency_id,conversation_status&limit=1`);
+    if (!conversationResponse.ok) return c.json({ error: "Could not load Telegram conversation" }, 503);
+    const rows = await conversationResponse.json() as Array<{ agency_id: number; conversation_status: string }>;
+    const conversation = rows[0];
+    if (!conversation || conversation.conversation_status === "closed") return c.json({ error: "Telegram conversation not found" }, 404);
+    const agencyId = Number(conversation.agency_id);
+    if (!Number.isSafeInteger(agencyId) || agencyId <= 0) return c.json({ error: "Telegram conversation has an invalid agency" }, 409);
+
+    const snippets = await retrieveAgencyKnowledge(
+      config,
+      agencyId,
+      text,
+      c.env.AI,
+      c.env.KNOWLEDGE_EMBEDDING_MODEL?.trim() || DEFAULT_KNOWLEDGE_EMBEDDING_MODEL,
+      "applicant",
+    );
+    return c.json({ snippets: snippets.map(({ title, category, content, similarity, sourceKey }) => ({ title, category, content, similarity, sourceKey })) });
+  } catch (error) {
+    console.error("Telegram knowledge retrieval failed", errMsg(error));
+    return c.json({ error: "Could not search approved applicant knowledge" }, 503);
+  }
 });
 
 app.get("/api/knowledge/documents", requireAgencyAdminAuth, async (c) => {
@@ -22548,6 +22585,100 @@ app.get("/api/client-auth/me", requireClientAuth, async (c) => {
   return c.json({ client: toSafeClient(c.get("client")) });
 });
 
+app.delete("/api/client-auth/me", requireClientAuth, async (c) => {
+  const confirmation = await parseBody<{ confirmation?: string }>(c.req.raw);
+  if (confirmation?.confirmation !== "DELETE") return c.json({ error: "Type DELETE to confirm account removal" }, 400);
+  const authenticatedClient = c.get("client") as ClientRecord;
+  const data = await loadData(c.env);
+  const client = data.clients.find((item) => item.id === authenticatedClient.id);
+  if (!client) return c.json({ error: "Employer account not found" }, 404);
+  const originalData = cloneJson(data);
+  const normalizedConfig = getSupabaseAppDataConfig(c.env);
+  if (client.supabaseUserId && !normalizedConfig) return c.json({ error: "Account deletion is temporarily unavailable" }, 503);
+
+  const email = normalizeEmail(client.email);
+  const ownedRequests = data.requests.filter((item) => item.clientId === client.id);
+  const ownedRequestIds = new Set(ownedRequests.map((item) => item.id));
+  const ownedConversations = data.requestConversations.filter((item) => item.clientId === client.id || ownedRequestIds.has(item.requestId));
+  const ownedConversationIds = new Set(ownedConversations.map((item) => item.id));
+  const removedChatAttachments = data.chatMessages
+    .filter((item) => item.clientId === client.id)
+    .flatMap((item) => item.attachments ?? []);
+
+  data.clients = data.clients.filter((item) => item.id !== client.id);
+  data.clientSessions = data.clientSessions.filter((item) => item.clientId !== client.id);
+  data.requests = data.requests.filter((item) => item.clientId !== client.id);
+  data.requestConversations = data.requestConversations.filter((item) => !ownedConversationIds.has(item.id));
+  data.requestMessages = data.requestMessages.filter((item) => ownedConversationIds.has(item.conversationId));
+  data.chatMessages = data.chatMessages.filter((item) => item.clientId !== client.id);
+  data.directSales = data.directSales.filter((item) => item.clientId !== client.id);
+  data.agencyReviews = data.agencyReviews.filter((item) => item.clientId !== client.id);
+  if (email) data.enquiries = data.enquiries.filter((item) => normalizeEmail(item.email) !== email);
+
+  try {
+    await saveData(c.env, data);
+
+    if (normalizedConfig) {
+      const deleteRows = async (table: string, params: URLSearchParams) => {
+        const response = await fetch(`${normalizedConfig.baseUrl}/rest/v1/${encodeURIComponent(table)}?${params.toString()}`, {
+          method: "DELETE",
+          headers: supabaseHeaders(normalizedConfig, { prefer: "return=minimal" }),
+          signal: AbortSignal.timeout(12_000),
+        });
+        if (!response.ok) throw new Error(`Could not remove account data from ${table} (${response.status})`);
+      };
+      const appFilter = () => new URLSearchParams({ app_id: `eq.${normalizedConfig.rowId}` });
+      const conversationsResponse = await fetch(`${normalizedConfig.baseUrl}/rest/v1/helped_query_request_conversations?${new URLSearchParams({ app_id: `eq.${normalizedConfig.rowId}`, client_id: `eq.${client.id}`, select: "conversation_id" })}`, {
+        headers: supabaseHeaders(normalizedConfig, { accept: "application/json" }), signal: AbortSignal.timeout(12_000),
+      });
+      if (!conversationsResponse.ok) throw new Error(`Could not load account request conversations (${conversationsResponse.status})`);
+      const normalizedConversations = await conversationsResponse.json() as Array<{ conversation_id: string }>;
+      const conversationIds = [...new Set([...ownedConversationIds, ...normalizedConversations.map((item) => item.conversation_id)])];
+      if (conversationIds.length) {
+        const messageFilter = appFilter();
+        messageFilter.set("conversation_id", `in.(${conversationIds.join(",")})`);
+        await deleteRows("helped_query_request_messages", messageFilter);
+      }
+      for (const table of ["helped_query_request_conversations", "helped_query_requests", "helped_query_chat_messages", "helped_query_direct_sales"]) {
+        const params = appFilter();
+        params.set("client_id", `eq.${client.id}`);
+        await deleteRows(table, params);
+      }
+      if (email) {
+        const params = appFilter();
+        params.set("email", `eq.${email}`);
+        await deleteRows("helped_query_enquiries", params);
+      }
+
+      if (client.supabaseUserId) {
+        const authDelete = await fetch(`${normalizedConfig.baseUrl}/auth/v1/admin/users/${encodeURIComponent(client.supabaseUserId)}`, {
+          method: "DELETE",
+          headers: { apikey: normalizedConfig.serviceRoleKey, authorization: `Bearer ${normalizedConfig.serviceRoleKey}`, accept: "application/json" },
+          signal: AbortSignal.timeout(12_000),
+        });
+        if (!authDelete.ok && authDelete.status !== 404) throw new Error(`Could not remove the Supabase sign-in (${authDelete.status})`);
+      }
+    }
+  } catch (error) {
+    try { await saveData(c.env, originalData); }
+    catch (rollbackError) { console.error("Client account deletion rollback failed", errMsg(rollbackError)); }
+    console.error("Client account deletion failed", errMsg(error));
+    return c.json({ error: "Account data could not be fully removed. Your account was not deleted; please retry or contact support." }, 503);
+  }
+
+  const storage = getChatAttachmentStorageConfig(c.env);
+  if (storage && removedChatAttachments.length) {
+    await Promise.all(removedChatAttachments.map(async (attachment) => {
+      const objectPath = attachment.storagePath.split("/").map(encodeURIComponent).join("/");
+      const response = await fetch(`${storage.baseUrl}/storage/v1/object/${encodeURIComponent(storage.bucket)}/${objectPath}`, {
+        method: "DELETE", headers: supabaseStorageHeaders(storage), signal: AbortSignal.timeout(10_000),
+      }).catch(() => null);
+      if (!response?.ok && response?.status !== 404) console.warn("Client chat attachment cleanup failed", attachment.storagePath);
+    }));
+  }
+  return c.json({ deleted: true, retainedBusinessRecords: true });
+});
+
 app.get("/api/client-auth/preferences", requireClientAuth, async (c) => {
   return c.json({ preferences: (c.get("client") as ClientRecord).maidPreferences ?? {} });
 });
@@ -22555,7 +22686,7 @@ app.get("/api/client-auth/preferences", requireClientAuth, async (c) => {
 app.put("/api/client-auth/preferences", requireClientAuth, async (c) => {
   const body = await parseBody<ClientRecord["maidPreferences"]>(c.req.raw);
   if (!body || typeof body !== "object") return c.json({ error: "Invalid maid preferences" }, 400);
-  const preferences = {
+  const preferences: NonNullable<ClientRecord["maidPreferences"]> = {
     maidType: String(body.maidType ?? "Any").slice(0, 40),
     nationality: String(body.nationality ?? "Any").slice(0, 80),
     ageGroup: String(body.ageGroup ?? "Any").slice(0, 40),
@@ -22568,9 +22699,10 @@ app.put("/api/client-auth/preferences", requireClientAuth, async (c) => {
   const data = await loadData(c.env);
   const index = data.clients.findIndex((item) => item.id === client.id);
   if (index < 0) return c.json({ error: "Employer account not found" }, 404);
+  preferences.lastMaidAlertAt = data.clients[index].maidPreferences?.lastMaidAlertAt;
   data.clients[index] = { ...data.clients[index], maidPreferences: preferences };
   await saveData(c.env, data);
-  return c.json({ preferences });
+  return c.json({ preferences, alertDeliveryConfigured: Boolean(c.env.RESEND_API_KEY?.trim() && isValidResendFrom(c.env.RESEND_FROM)) });
 });
 
 app.put("/api/client-auth/me", requireClientAuth, async (c) => {
@@ -30827,6 +30959,90 @@ const runDueScheduledBroadcasts = async (env: Bindings) => {
   }
 };
 
+const normalizeAlertFacet = (value: unknown) => String(value ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "").trim();
+const maidMatchesAlertFacet = (requested: string | undefined, actual: unknown) => {
+  const wanted = normalizeAlertFacet(requested);
+  if (!wanted || wanted === "any") return true;
+  const actualValue = normalizeAlertFacet(actual);
+  return Boolean(actualValue) && (actualValue.includes(wanted) || wanted.includes(actualValue));
+};
+
+const maidMatchesClientAlert = (maid: MaidRecord, preferences: NonNullable<ClientRecord["maidPreferences"]>) => {
+  if (!maidMatchesAlertFacet(preferences.maidType, maid.type)) return false;
+  if (!maidMatchesAlertFacet(preferences.nationality, maid.nationality)) return false;
+  const ageMatch = preferences.ageGroup?.match(/\d+/g)?.map(Number) ?? [];
+  if (ageMatch.length) {
+    const age = calculateAgeFromDate(maid.dateOfBirth);
+    if (age == null) return false;
+    const minimum = ageMatch[0];
+    const maximum = ageMatch.length > 1 ? ageMatch[1] : null;
+    if (age < minimum || (maximum != null && age > maximum)) return false;
+  }
+  if (preferences.language && normalizeAlertFacet(preferences.language) !== "any") {
+    const languageNeedle = normalizeAlertFacet(preferences.language);
+    const languages = Object.entries(maid.languageSkills ?? {}).flatMap(([name, level]) => [name, String(level ?? "")]);
+    if (!languages.some((value) => normalizeAlertFacet(value).includes(languageNeedle))) return false;
+  }
+  return true;
+};
+
+const maidAlertCustomRelevance = (maid: MaidRecord, note: string | undefined) => {
+  const terms = [...new Set((note ?? "").toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? [])]
+    .filter((term) => !new Set(["with", "that", "this", "from", "have", "years", "experience", "maid", "helper", "family", "children", "start", "looking", "need", "want"]).has(term));
+  if (!terms.length) return 0;
+  const searchable = JSON.stringify({ skills: maid.skillsPreferences, workAreas: maid.workAreas, languages: maid.languageSkills, introduction: maid.introduction?.publicIntro }).toLowerCase();
+  return terms.filter((term) => searchable.includes(term)).length / terms.length;
+};
+
+const escapeEmailHtml = (value: string) => value.replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
+
+const runScheduledMaidMatchAlerts = async (env: Bindings) => {
+  if (!env.RESEND_API_KEY?.trim() || !isValidResendFrom(env.RESEND_FROM)) {
+    console.warn("Maid match alerts skipped: configure RESEND_API_KEY and a verified RESEND_FROM address");
+    return;
+  }
+  const data = await loadData(env);
+  const nowMs = Date.now();
+  const siteUrl = (env.APP_PUBLIC_URL?.trim() || "https://rinzinagency.com").replace(/\/$/, "");
+  const publicMaids = data.maids.filter(isAvailableMaid);
+  let changed = false;
+  let sent = 0;
+  for (const client of data.clients) {
+    const preferences = client.maidPreferences;
+    if (!preferences?.emailAlerts || !isEmailLike(client.email) || client.emailVerified === false) continue;
+    const cadenceMs = preferences.alertFrequency === "Weekly" ? 7 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
+    const lastSentMs = preferences.lastMaidAlertAt ? Date.parse(preferences.lastMaidAlertAt) : NaN;
+    if (Number.isFinite(lastSentMs) && nowMs - lastSentMs < cadenceMs) continue;
+    const matching = publicMaids
+      .filter((maid) => maidMatchesClientAlert(maid, preferences))
+      .filter((maid) => !Number.isFinite(lastSentMs) || Date.parse(maid.updatedAt || maid.createdAt) > lastSentMs)
+      .sort((left, right) => maidAlertCustomRelevance(right, preferences.otherRequirements) - maidAlertCustomRelevance(left, preferences.otherRequirements) || Date.parse(right.updatedAt || right.createdAt) - Date.parse(left.updatedAt || left.createdAt))
+      .slice(0, 5);
+    if (!matching.length) continue;
+
+    const greetingName = toTrimmedString(client.name).split(/\s+/)[0] || "there";
+    const links = matching.map((maid) => `${siteUrl}/maids/${encodeURIComponent(maid.referenceCode)}`);
+    const text = [
+      `Hello ${greetingName},`,
+      "",
+      `We found ${matching.length} newly listed public helper profile${matching.length === 1 ? "" : "s"} matching your saved maid requirements:`,
+      ...matching.map((maid, index) => `${index + 1}. ${maid.fullName} — ${maid.nationality}, ${maid.type}\n${links[index]}`),
+      "",
+      `View all available profiles: ${siteUrl}/client/maids`,
+      `Manage or turn off these alerts in your Employer Portal: ${siteUrl}/client/dashboard#requirements`,
+    ].join("\n");
+    const html = `<p>Hello ${escapeEmailHtml(greetingName)},</p><p>We found ${matching.length} newly listed public helper profile${matching.length === 1 ? "" : "s"} matching your saved maid requirements:</p><ul>${matching.map((maid, index) => `<li><a href="${escapeEmailHtml(links[index])}">${escapeEmailHtml(maid.fullName)}</a> — ${escapeEmailHtml(maid.nationality)}, ${escapeEmailHtml(maid.type)}</li>`).join("")}</ul><p><a href="${escapeEmailHtml(siteUrl)}/client/maids">View all available profiles</a></p><p>Manage or turn off these alerts in your <a href="${escapeEmailHtml(siteUrl)}/client/dashboard#requirements">Employer Portal</a>.</p>`;
+    const periodSlot = Math.floor((nowMs - (Number.isFinite(lastSentMs) ? lastSentMs : 0)) / cadenceMs);
+    const result = await sendEmailViaResend(env, client.email, "New maid profiles match your requirements", text, `maid-match-alert:${client.id}:${preferences.alertFrequency || "Daily"}:${periodSlot}`, html);
+    if (!result.ok) continue;
+    preferences.lastMaidAlertAt = new Date(nowMs).toISOString();
+    changed = true;
+    sent += 1;
+  }
+  if (changed) await saveData(env, data);
+  if (sent) console.info(`Sent ${sent} maid match alert email(s)`);
+};
+
 export default {
   async scheduled(
     controller: ScheduledController,
@@ -30852,6 +31068,9 @@ export default {
       }));
       executionContext.waitUntil(dispatchPendingMakeWebhookOutbox(env).catch((error) => {
         console.error("Scheduled Make webhook outbox delivery failed", errMsg(error));
+      }));
+      executionContext.waitUntil(runScheduledMaidMatchAlerts(env).catch((error) => {
+        console.error("Scheduled maid match alerts failed", errMsg(error));
       }));
     }
 

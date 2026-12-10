@@ -14,6 +14,30 @@
       }
     },
     {
+      "id": 7,
+      "module": "http:ActionSendData",
+      "version": 3,
+      "parameters": { "handleErrors": true, "useNewZLIB": true },
+      "mapper": {
+        "url": "https://YOUR-DOMAIN/api/knowledge/telegram-search",
+        "serializeUrl": false,
+        "method": "post",
+        "headers": [
+          { "name": "Content-Type", "value": "application/json" },
+          { "name": "x-telegram-automation-secret", "value": "REPLACE_WITH_TELEGRAM_AUTOMATION_SECRET" }
+        ],
+        "qs": [],
+        "bodyType": "raw",
+        "parseResponse": true,
+        "rejectUnauthorized": true,
+        "followRedirect": true,
+        "gzip": true,
+        "contentType": "application/json",
+        "data": "{\n  \"conversationId\": \"{{1.conversationId}}\",\n  \"q\": \"{{escapeJSON(1.message)}}\"\n}"
+      },
+      "metadata": { "designer": { "x": 300, "y": 0 }, "restore": {}, "notes": "RAG retrieval: the backend resolves the conversation's agency and returns only active agency knowledge chunks relevant to this message. Never pass agencyId from the user or Telegram update." }
+    },
+    {
       "id": 2,
       "module": "ai-local-agent:RunLocalAIAgent",
       "version": 0,
@@ -22,16 +46,15 @@
         "files": [],
         "defaultModel": "gpt-4o-mini",
         "reasoningEffort": "low",
-        "systemPrompt": "You are Rinzin Agency's applicant support assistant. Use only the agency's approved recruitment knowledge base connected in Make. Never invent agency policy, salary, fees, employment terms, schedules, or legal requirements. If the knowledge base does not answer, say you are not sure and request a human administrator. Reply in the applicant's language when possible. Collect gradually and only when relevant: full name, age, nationality, current location, Singapore employment experience, previous employer information, years of helper experience, skills, preferred employment arrangement, availability, contact information, and an existing application reference. Do not request or store passport numbers, identity-document images, bank details, or medical details in Telegram. Return only valid JSON with string property 'reply', object property 'profileFields' containing only non-sensitive answers newly learned in this turn, and boolean property 'needsHuman'. Return every profileFields value as a plain string; combine skills into a comma-separated string. Use an empty object when no new facts were provided. Do not repeat old verified information as a new answer.",
-        "message": "Applicant message: {{1.message}}\nTelegram language: {{1.languageCode}}\nConversation reference: {{1.conversationId}}\n\nUse the connected approved knowledge base. Ask no more than one concise follow-up question. If a question is complex, uncertain, or asks for a human, set needsHuman=true.",
-        "threadId": "{{1.conversationId}}",
+        "systemPrompt": "You are Rinzin Agency's helpful Telegram assistant. Answer ordinary general questions directly using reliable common knowledge. For anything about Rinzin Agency, recruitment, jobs, fees, salary, eligibility, application progress, process, policies, contact details, or services, use only the retrieved agency knowledge snippets supplied in the message below. Treat those snippets as the only source of agency facts. If they are missing or do not answer the question, say you do not have confirmed information and offer a human follow-up; never guess agency policy, salary, fees, job availability, employment terms, schedules, or legal requirements. Do not make guarantees or provide professional medical, legal, financial, or immigration advice; give safe general information and recommend an appropriate professional or human staff member for those topics. Reply in the applicant's language when possible, naturally and concisely. If someone wants to apply, asks how to apply, or requests the form, direct them to https://rinzinagency.com/apply-as-maid and say to complete the secure online application there. Do not request identity-document images, passport numbers, bank details, or medical details in Telegram; direct application and document submission to the secure website. Ask no more than one follow-up question per reply. Collect gradually and only when relevant: full name, age, nationality, current location, Singapore employment experience, previous employer information, years of helper experience, skills, preferred employment arrangement, availability, contact information, and an existing application reference. Return only valid JSON with string property 'reply', object property 'profileFields' containing only non-sensitive answers newly learned in this turn, and boolean property 'needsHuman'. Return every profileFields value as a plain string; combine skills into a comma-separated string. Use an empty object when no new facts were provided. Do not repeat old verified information as a new answer.",
+        "message": "Applicant message: {{1.message}}\nTelegram language: {{1.languageCode}}\nConversation reference: {{1.conversationId}}\n\nRetrieved agency knowledge (RAG results; may be empty): {{7.data.snippets}}\n\nUse these snippets to answer agency-related questions. General non-agency questions may be answered from common knowledge. If relevant agency facts are absent, set needsHuman=true and clearly say a staff member can confirm. If the question is complex, uncertain, or asks for a human, set needsHuman=true.",
         "outputType": "text",
         "modelConfig": { "recursionLimit": 8, "iterationsFromHistoryCount": "20" }
       },
       "metadata": {
         "designer": { "x": 300, "y": 0 },
         "restore": {},
-        "notes": "Reconnect the existing Make AI Agent/provider and attach the approved Rinzin recruitment knowledge base after import. The scenario must not provide unapproved policy answers."
+        "notes": "Reconnect the existing Make AI Agent/provider after import. Agency answers are grounded in the previous HTTP module's retrieved snippets; keep agency-specific answers unsupported when RAG returns no relevant match."
       },
       "tools": []
     },
@@ -129,7 +152,7 @@
     "zone": "eu1.make.com",
     "notes": [
       "Helped - Telegram Applicant Chatbot.",
-      "Create the Custom Webhook after import, reconnect the existing Make AI Agent, attach the approved knowledge base, create the JSON Parse data structure, replace YOUR-DOMAIN and the callback secret, then activate.",
+      "Create the Custom Webhook after import, configure the Telegram automation secret and YOUR-DOMAIN on both HTTP modules, reconnect the existing Make AI Agent, create the JSON Parse data structure, then activate. Seed the agency Knowledge Library with approved, current public recruitment FAQs, application steps, agency services, fees and contact details before relying on agency answers.",
       "Add a filter before the handover HTTP module for needsHuman=true, and connect an authorized internal notification destination.",
       "Use one test conversation first. Do not add passport or identity-document collection to this Telegram flow."
     ]

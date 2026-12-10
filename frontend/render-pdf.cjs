@@ -1,0 +1,4 @@
+﻿const fs = require('fs');
+const { createCanvas, DOMMatrix, ImageData, Path2D } = require('@napi-rs/canvas');
+global.DOMMatrix=DOMMatrix;global.ImageData=ImageData;global.Path2D=Path2D;
+(async()=>{const pdfjs=await import('pdfjs-dist/legacy/build/pdf.mjs');const src=process.argv[2],out=process.argv[3];const data=new Uint8Array(fs.readFileSync(src));const doc=await pdfjs.getDocument({data, useSystemFonts:true}).promise;fs.mkdirSync(out,{recursive:true});for(let n=1;n<=doc.numPages;n++){const p=await doc.getPage(n);const v=p.getViewport({scale:1.25});const c=createCanvas(v.width,v.height);await p.render({canvasContext:c.getContext('2d'),viewport:v}).promise;fs.writeFileSync(`${out}/page-${n}.png`,c.toBuffer('image/png'));} console.log('pages',doc.numPages)})().catch(e=>{console.error(e);process.exit(1)});

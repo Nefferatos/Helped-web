@@ -243,6 +243,9 @@ export const toPublicMaidProfile = (maid: PublicMaidInput) => {
     status: safeString(maid, "status"),
     type: safeString(maid, "type"),
     nationality: safeString(maid, "nationality"),
+    // The public profile displays the exact saved date of birth. Keep it as a
+    // date string; age remains a separately derived display value.
+    dateOfBirth: safeString(maid, "dateOfBirth"),
     age: calculateAge(maid.dateOfBirth),
     height: safeMeasurement(maid.height, "cm"),
     weight: safeMeasurement(maid.weight, "kg"),

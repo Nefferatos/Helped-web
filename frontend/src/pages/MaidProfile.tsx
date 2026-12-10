@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
-import { FileDown, Check, AlertTriangle, Star, Search, RotateCcw, Camera, Sparkles, X, Plus } from "lucide-react";
+import { Eye, Check, AlertTriangle, Star, Search, RotateCcw, Camera, Sparkles, X, Plus } from "lucide-react";
 import { MaidProfile, formatDate } from "@/lib/maids";
 import { toast } from "@/components/ui/sonner";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { adminPath } from "@/lib/routes";
-import { exportMaidProfileToPdf } from "@/lib/maidExport";
+import { openMaidProfilePdfPreview } from "@/lib/maidExport";
 import SendMaidToClientDialog from "@/components/SendMaidToClientDialog";
 
 type LocationState = { fromView?: "public" | "hidden"; maid?: MaidProfile };
@@ -266,7 +266,7 @@ const getYouTubeEmbedUrl = (value?: string) => {
   return null;
 };
 
-const fileToDataUrl = (file: File) =>
+const fileToDataUrl = (file: Blob) =>
   new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("Failed to read image file"));
@@ -281,9 +281,39 @@ const fileToDataUrl = (file: File) =>
 const EMPTY_SLOT = "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=";
 const isEmptySlot = (value?: string) => !value || value === EMPTY_SLOT;
 
+const prepareMaidPhotosForPdf = async (maid: MaidProfile): Promise<MaidProfile> => {
+  const photos = Array.isArray(maid.photoDataUrls) && maid.photoDataUrls.length > 0
+    ? maid.photoDataUrls
+    : maid.photoDataUrl
+      ? [maid.photoDataUrl]
+      : [];
+  const pdfPhotos = await Promise.all(photos.slice(0, 2).map(async (photo) => {
+    if (isEmptySlot(photo)) return "";
+    if (photo.startsWith("data:")) return photo;
+    try {
+      const response = await fetch(photo, {
+        headers: getAgencyAdminAuthHeaders(),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) return photo;
+      return await fileToDataUrl(await response.blob());
+    } catch {
+      // Keep rendering the biodata when a protected photo endpoint is slow;
+      // the PDF renderer will use its existing image timeout/fallback.
+      return photo;
+    }
+  }));
+
+  return {
+    ...maid,
+    photoDataUrl: pdfPhotos[0] ?? "",
+    photoDataUrls: pdfPhotos,
+  };
+};
+
 const SectionHeader = ({ children }: { children: React.ReactNode }) => (
-  <div className="border-b bg-muted/30 px-4 py-2">
-    <p className="text-sm font-bold uppercase tracking-widest text-black">{children}</p>
+  <div className="border-b border-slate-100 bg-slate-50 px-5 py-3">
+    <p className="text-sm font-bold uppercase tracking-widest text-slate-700">{children}</p>
   </div>
 );
 
@@ -315,7 +345,7 @@ const StarDisplay = ({ evaluation }: { evaluation?: string }) => {
     <div className="flex flex-col items-center gap-1">
       <div className="flex items-center gap-0.5">
         {Array.from({ length: 5 }, (_, i) => (
-          <Star key={i} className={`h-5 w-5 ${i < rating ? "fill-primary text-primary" : "text-muted-foreground/30"}`} />
+          <Star key={i} className={`h-5 w-5 ${i < rating ? "fill-yellow-400 text-yellow-500" : "text-muted-foreground/30"}`} />
         ))}
       </div>
       {note && <span className="text-sm text-black leading-tight text-center">{note}</span>}
@@ -343,7 +373,7 @@ const LanguageRating = ({ level }: { level?: string }) => {
   return (
     <div className="flex items-center gap-0.5" title={String(level)}>
       {Array.from({ length: 5 }, (_, i) => (
-        <Star key={i} className={`h-4 w-4 ${i < rating ? "fill-primary text-primary" : "text-muted-foreground/30"}`} />
+        <Star key={i} className={`h-4 w-4 ${i < rating ? "fill-yellow-400 text-yellow-500" : "text-muted-foreground/30"}`} />
       ))}
     </div>
   );
@@ -556,8 +586,9 @@ const MaidProfilePage = () => {
 
   const handleExportPdf = async () => {
     try {
-      await exportMaidProfileToPdf(maid);
-      toast.success("PDF downloaded");
+      const exportMaid = await prepareMaidPhotosForPdf(maid);
+      await openMaidProfilePdfPreview(exportMaid);
+      toast.success("PDF preview opened");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Export failed");
     }
@@ -888,23 +919,17 @@ const MaidProfilePage = () => {
       </div>
 
       {/* ══════════════════════════════════════════════
-          BOND PAPER WRAPPER
+          PROFILE CONTENT
       ══════════════════════════════════════════════ */}
       <div
-        className="bg-white mx-auto px-8 py-6"
+        className="mx-auto w-full rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:p-7 [&_.text-sm]:text-base [&_.text-xs]:text-base"
         style={{
-          border: "1px solid #c8c4b8",
-          boxShadow:
-            "0 1px 0 #e8e4dc, 0 2px 0 #d8d4cc, 0 3px 0 #c8c4bc, " +
-            "2px 4px 12px rgba(0,0,0,0.18), 4px 8px 24px rgba(0,0,0,0.09)",
-          backgroundColor: "#fefefe",
-          backgroundImage:
-            "repeating-linear-gradient(to bottom, transparent, transparent 27px, rgba(0,0,80,0.03) 27px, rgba(0,0,80,0.03) 28px)",
+          boxShadow: "0 8px 28px rgba(15, 23, 42, 0.06)",
           maxWidth: "100%",
         }}
       >
         {/* ── Top Navigation Bar ── */}
-        <div className="mb-5 pb-2 border-b-2 border-gray-300">
+        <div className="mb-6 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
           <div className="flex flex-wrap items-center gap-y-1.5 md:flex-nowrap md:gap-y-0">
             <button
               type="button"
@@ -933,11 +958,11 @@ const MaidProfilePage = () => {
           </div>
         </div>
 
-        {/* ── Main Top Row: Video | Agency | Photos+PDF ── */}
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-[1fr_230px_auto] mb-6 items-start">
-
-          {/* Left: Video Box */}
-          <div className="relative min-h-[210px] overflow-hidden rounded border-2 border-gray-400 bg-gray-50">
+        {/* ── Profile media and contact ── */}
+        <div className="mb-6 grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1.6fr)_minmax(300px,1fr)]">
+          <div className="space-y-4">
+          {/* Video */}
+          <div className={`relative overflow-hidden rounded-xl border border-slate-200 bg-slate-50 ${youtubeEmbedUrl || maid.videoDataUrl ? "aspect-video shadow-sm" : ""}`}>
             {youtubeEmbedUrl ? (
               <iframe className="absolute inset-0 h-full w-full" src={youtubeEmbedUrl} title="YouTube video"
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
@@ -945,13 +970,13 @@ const MaidProfilePage = () => {
             ) : maid.videoDataUrl ? (
               <video controls className="absolute inset-0 h-full w-full object-cover" src={maid.videoDataUrl} />
             ) : (
-              <div className="flex min-h-[210px] flex-col items-start justify-center p-5 gap-3">
-                <p className="text-sm text-black leading-relaxed">
+              <div className="flex flex-col items-start gap-3 p-4">
+                <p className="text-base text-black leading-relaxed">
                   It appears that you do not have a video on-line for this maid. You can upload a video file to accompany this maid.
                 </p>
                 <button
                   onClick={() => setIsVideoModalOpen(true)}
-                  className="text-blue-700 underline text-sm font-medium hover:text-blue-900 transition-colors"
+                  className="text-blue-700 underline text-base font-medium hover:text-blue-900 transition-colors"
                 >
                   Click here to upload the video file for this maid.
                 </button>
@@ -959,38 +984,26 @@ const MaidProfilePage = () => {
             )}
           </div>
 
-          {/* Middle: Agency Info */}
-          <div className="rounded border-2 border-gray-400 bg-white p-4 space-y-1">
-            <p className="text-base font-bold text-black leading-snug">To contact her agency,</p>
-            <p className="text-sm font-bold text-black leading-snug">
+          {/* Agency contact */}
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <p className="mb-2 text-base font-bold text-slate-900 leading-snug">Agency contact</p>
+            <p className="text-sm font-semibold text-slate-800 leading-snug">
               {String(agencyContact.companyName || "At The Agency (formerly Rinzin Agency Pte. Ltd)")}
             </p>
-            <p className="text-sm text-black">(License No.: {String(agencyContact.licenseNo || "25C3114")}),</p>
-            <p className="text-sm text-black">
+            <p className="text-sm text-slate-600">License No.: {String(agencyContact.licenseNo || "25C3114")}</p>
+            <p className="mt-2 text-sm text-slate-700">
               Please call <span className="font-bold">{String(agencyContact.contactPerson || "Bala/Ricky")}</span>
             </p>
-            <p className="text-sm text-black">
-              at <span className="font-bold text-blue-700 text-base">{String(agencyContact.phone || "+65 8073 0757")}</span>
+            <p className="text-sm text-slate-700">
+              <a href={`tel:${String(agencyContact.phone || "+65 8073 0757").replace(/[^+\d]/g, "")}`} className="font-bold text-blue-700 hover:underline">{String(agencyContact.phone || "+65 8073 0757")}</a>
             </p>
           </div>
+          </div>
 
-          {/* Right: PDF Download + Photos */}
-          <div className="flex flex-col gap-3 items-start">
-            {/* PDF download button */}
-            <button
-              onClick={handleExportPdf}
-              className="flex items-center gap-2 text-blue-700 underline text-sm font-medium hover:text-blue-900 transition-colors"
-            >
-              <span className="flex h-9 w-9 items-center justify-center rounded bg-red-600 shrink-0">
-                <FileDown className="h-5 w-5 text-white" />
-              </span>
-              Download Maid Bio-data in PDF
-            </button>
-
-            <p className="text-sm font-bold text-black">{photos.filter((p) => !isEmptySlot(p)).length}/5 photos</p>
-
-            {/* ── Photo pair: passport + full body ── */}
-            <div className="flex flex-row gap-2 items-start">
+          {/* Photos and PDF download */}
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h2 className="mb-4 text-base font-bold text-slate-900">Maid photos</h2>
+            <div className="flex flex-wrap items-start gap-3">
 
               {/* Slot 1: Passport Size */}
               <div className="flex flex-col items-center gap-1">
@@ -998,7 +1011,7 @@ const MaidProfilePage = () => {
                   type="button"
                   disabled={!passportOrTwoByTwoPhoto}
                   onClick={() => passportOrTwoByTwoPhoto && setLightboxPhoto(passportOrTwoByTwoPhoto)}
-                  className="group relative flex h-36 w-28 items-center justify-center overflow-hidden border-2 border-gray-400 bg-gray-100 transition hover:border-blue-400 disabled:cursor-default"
+                  className="group relative flex h-44 w-32 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50 transition hover:border-blue-400 disabled:cursor-default"
                 >
                   {passportOrTwoByTwoPhoto ? (
                     <>
@@ -1011,14 +1024,6 @@ const MaidProfilePage = () => {
                     <span className="text-sm text-black">No photo</span>
                   )}
                 </button>
-                {maid.type && (
-                  <span
-                    className="text-xs font-bold text-white bg-green-600 py-0.5 rounded uppercase text-center leading-tight"
-                    style={{ width: "7rem" /* 112px = w-28 */ }}
-                  >
-                    {maid.type.toUpperCase()}
-                  </span>
-                )}
               </div>
 
               {/* Slot 2: Full body */}
@@ -1027,7 +1032,7 @@ const MaidProfilePage = () => {
                   type="button"
                   disabled={!fullBodyPhoto}
                   onClick={() => fullBodyPhoto && setLightboxPhoto(fullBodyPhoto)}
-                  className="group relative flex h-52 w-28 items-center justify-center overflow-hidden border-2 border-gray-400 bg-gray-100 transition hover:border-blue-400 disabled:cursor-default"
+                  className="group relative flex h-60 w-32 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50 transition hover:border-blue-400 disabled:cursor-default"
                 >
                   {fullBodyPhoto ? (
                     <>
@@ -1040,14 +1045,6 @@ const MaidProfilePage = () => {
                     <span className="text-sm text-black">No photo</span>
                   )}
                 </button>
-                {maid.type && (
-                  <span
-                    className="text-xs font-bold text-white bg-green-600 py-0.5 rounded uppercase text-center leading-tight"
-                    style={{ width: "7rem" }}
-                  >
-                    {maid.type.toUpperCase()}
-                  </span>
-                )}
               </div>
             </div>
             {/* ── end photo pair ── */}
@@ -1068,14 +1065,23 @@ const MaidProfilePage = () => {
                 ))}
               </div>
             )}
+
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-3 text-base font-semibold text-white transition hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+            >
+              <Eye className="h-5 w-5 shrink-0" />
+              View Maid Bio-data PDF
+            </button>
           </div>
         </div>
 
         {/* ── Personal Details + Other Info ── */}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_280px] mb-4">
-          <div className="rounded border border-gray-300 overflow-hidden">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.7fr)_minmax(280px,1fr)] mb-5">
+          <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
             <SectionHeader>Personal Details</SectionHeader>
-            <div className="grid grid-cols-[165px_1fr] p-4">
+            <div className="grid grid-cols-[minmax(110px,0.45fr)_minmax(0,1fr)] p-4">
               {detailRows.map(([label, value]) => <KVRow key={label} label={label} value={value} />)}
               <p className="py-1.5 pr-3 text-sm font-bold text-black border-b border-dashed border-muted/60">Languages</p>
               <div className="py-1.5 text-sm text-black border-b border-dashed border-muted/60 space-y-1">
@@ -1101,7 +1107,7 @@ const MaidProfilePage = () => {
           </div>
 
           <div className="flex flex-col gap-4">
-            <div className="rounded border border-gray-300 overflow-hidden">
+            <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
               <SectionHeader>Other Information</SectionHeader>
               <div className="p-3 space-y-2">
                 {availabilityRemarkItems.map((item) => {
@@ -1115,7 +1121,7 @@ const MaidProfilePage = () => {
                 })}
               </div>
             </div>
-            <div className="rounded border border-gray-300 overflow-hidden">
+            <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
               <SectionHeader>Availability</SectionHeader>
               <div className="grid grid-cols-[auto_1fr] p-3">
                 {availabilityRows.map(([label, value]) => <KVRow key={label} label={label} value={value} />)}
@@ -1125,7 +1131,7 @@ const MaidProfilePage = () => {
         </div>
 
         {/* ── Skills Table ── */}
-        <div className="rounded border border-gray-300 overflow-hidden mb-4">
+        <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden mb-5">
           <SectionHeader>Maid Skills</SectionHeader>
           <div className="overflow-x-auto">
             <table className="w-full">
@@ -1184,13 +1190,13 @@ const MaidProfilePage = () => {
         {(workAreaNotes["Cooking"] || workAreaNotes["Other Skill"]) && (
           <div className="grid gap-3 sm:grid-cols-2 mb-4">
             {workAreaNotes["Cooking"] && (
-              <div className="rounded border border-gray-300 overflow-hidden">
+              <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
                 <SectionHeader>Cooking Notes</SectionHeader>
                 <p className="p-3 text-sm whitespace-pre-wrap text-black">{workAreaNotes["Cooking"]}</p>
               </div>
             )}
             {workAreaNotes["Other Skill"] && (
-              <div className="rounded border border-gray-300 overflow-hidden">
+              <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
                 <SectionHeader>Other Skill Notes</SectionHeader>
                 <p className="p-3 text-sm whitespace-pre-wrap text-black">{workAreaNotes["Other Skill"]}</p>
               </div>
@@ -1200,7 +1206,7 @@ const MaidProfilePage = () => {
 
         {/* ── Employment History ── */}
         {employment.length > 0 && (
-          <div className="rounded border border-gray-300 overflow-hidden mb-4">
+          <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden mb-5">
             <SectionHeader>Employment History</SectionHeader>
             <div className="overflow-x-auto">
               <table className="w-full">
@@ -1232,10 +1238,10 @@ const MaidProfilePage = () => {
         )}
 
         {/* ── Medical / Private ── */}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 mb-4">
-          <div className="rounded border border-gray-300 overflow-hidden">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 mb-5">
+          <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
             <SectionHeader>Medical / Dietary</SectionHeader>
-            <div className="grid grid-cols-[145px_1fr] p-4">
+            <div className="grid grid-cols-[minmax(110px,0.45fr)_minmax(0,1fr)] p-4">
               {medicalRows.map(([label, value]) => <KVRow key={label} label={label} value={value} />)}
             </div>
             {Object.keys(pastIllnesses).length > 0 && (
@@ -1252,24 +1258,24 @@ const MaidProfilePage = () => {
               </div>
             )}
           </div>
-          <div className="rounded border border-gray-300 overflow-hidden">
+          <div className="rounded-xl border border-amber-200 bg-amber-50/30 shadow-sm overflow-hidden">
             <SectionHeader>Private Information</SectionHeader>
-            <div className="grid grid-cols-[145px_1fr] p-4">
+            <div className="grid grid-cols-[minmax(110px,0.45fr)_minmax(0,1fr)] p-4">
               {privateRows.map(([label, value]) => <KVRow key={label} label={label} value={value} />)}
             </div>
           </div>
         </div>
 
         {/* ── Introductions ── */}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 mb-4">
-          <div className="rounded border border-gray-300 overflow-hidden">
+        <div className={`grid grid-cols-1 gap-4 mb-5 ${canViewPrivateIntro ? "lg:grid-cols-2" : ""}`}>
+          <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
             <SectionHeader>Public Introduction</SectionHeader>
             <p className="p-4 text-sm whitespace-pre-wrap text-black leading-relaxed">
               {String(introduction.publicIntro || "No public introduction added yet.")}
             </p>
           </div>
           {canViewPrivateIntro && (
-            <div className="rounded border border-amber-300 bg-amber-50/30 overflow-hidden">
+            <div className="rounded-xl border border-amber-200 bg-amber-50/30 shadow-sm overflow-hidden">
               <SectionHeader>Private Introduction</SectionHeader>
               <p className="p-4 text-sm whitespace-pre-wrap text-black leading-relaxed">
                 {String(introduction.intro || "—")}
@@ -1279,9 +1285,7 @@ const MaidProfilePage = () => {
         </div>
 
         {/* ── Footer ── */}
-        <div className="mb-4">
-        </div>
-        <div className="flex items-center justify-between border-t pt-3 text-sm text-black">
+        <div className="flex items-center justify-between border-t border-slate-200 pt-4 text-sm text-slate-500">
           <span>Last updated: {formatDate(maid.updatedAt)}</span>
           <span>Hits: 1</span>
         </div>

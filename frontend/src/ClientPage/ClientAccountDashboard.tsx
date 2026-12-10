@@ -28,7 +28,7 @@ const ClientPortalHome = () => {
     ageGroup: client?.maidPreferences?.ageGroup || "Any",
     language: client?.maidPreferences?.language || "Any",
     otherRequirements: client?.maidPreferences?.otherRequirements || "",
-    emailAlerts: client?.maidPreferences?.emailAlerts ?? true,
+    emailAlerts: client?.maidPreferences?.emailAlerts ?? false,
     alertFrequency: client?.maidPreferences?.alertFrequency || "Daily",
   });
   const [savingPreferences, setSavingPreferences] = useState(false);
@@ -56,9 +56,11 @@ const ClientPortalHome = () => {
       const response = await clientFetch("/api/client-auth/preferences", {
         method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(preferences),
       });
-      const data = await response.json().catch(() => ({})) as { error?: string };
+      const data = await response.json().catch(() => ({})) as { error?: string; alertDeliveryConfigured?: boolean };
       if (!response.ok) throw new Error(data.error || "Could not save preferences");
-      setPreferencesMessage("Your maid requirements have been saved.");
+      setPreferencesMessage(preferences.emailAlerts && data.alertDeliveryConfigured === false
+        ? "Requirements saved, but email delivery is not configured yet. Please contact the agency."
+        : "Your maid requirements have been saved.");
     } catch (error) {
       setPreferencesMessage(error instanceof Error ? error.message : "Could not save preferences");
     } finally { setSavingPreferences(false); }
@@ -68,7 +70,7 @@ const ClientPortalHome = () => {
     if (confirmation.trim() !== "DELETE") return;
     setDeleting(true); setDeleteError("");
     try {
-      const response = await clientFetch("/api/client-auth/me", { method: "DELETE" });
+      const response = await clientFetch("/api/client-auth/me", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmation: "DELETE" }) });
       const data = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) throw new Error(data.error || "Could not delete your account. Please try again.");
       saveShortlistRefs([]);
@@ -104,7 +106,7 @@ const ClientPortalHome = () => {
           <p className="text-sm text-slate-600">{shortlistCount ? `${shortlistCount} profile${shortlistCount === 1 ? "" : "s"} saved for comparison.` : "No maids saved yet. Add a profile to your shortlist while browsing."}</p><Link to="/client/shortlist" className="mt-3 inline-flex items-center gap-2 text-sm font-bold text-sky-700"><Heart size={16}/>Open my shortlist</Link>
         </Panel>
         <Panel title="My maid alerts" action={<Link className="text-sm font-semibold text-sky-700" to="/client/maids">Browse maids →</Link>}>
-          <p className="text-sm text-slate-600">Find newly listed profiles and keep your search preferences up to date. Agency replies appear in Messages.</p>
+          <p className="text-sm text-slate-600">Get email when newly listed or updated public profiles match your saved requirements. Choose Daily or Weekly delivery; agency replies appear in Messages.</p>
         </Panel>
         <Panel title="My maid requirements" className="xl:col-span-2">
           <div id="requirements" className="grid scroll-mt-24 gap-4 sm:grid-cols-2 lg:grid-cols-4">

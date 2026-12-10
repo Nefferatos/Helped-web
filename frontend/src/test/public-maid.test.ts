@@ -91,6 +91,7 @@ describe("public maid profile projection", () => {
       fullName: "Public Name",
       referenceCode: "M-123",
       nationality: "Filipino maid",
+      dateOfBirth: "1990-04-12",
       religion: "Christian",
       maritalStatus: "Single",
       age: expect.any(Number),
@@ -98,7 +99,7 @@ describe("public maid profile projection", () => {
       introduction: { publicIntro: "Public introduction" },
       agencyContact: { companyName: "Agency", phone: "+6512345678" },
     });
-    expect(publicProfile).not.toHaveProperty("dateOfBirth");
+    expect(publicProfile.dateOfBirth).toBe("1990-04-12");
     expect(publicProfile).not.toHaveProperty("homeAddress");
     expect(publicProfile).not.toHaveProperty("placeOfBirth");
     expect(publicProfile).not.toHaveProperty("employmentHistory");

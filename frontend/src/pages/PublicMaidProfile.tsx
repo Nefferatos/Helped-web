@@ -1185,34 +1185,20 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
     const keys = new Set(aliases.map((key) => key.toLowerCase().replace(/[^a-z0-9]/g, "")));
     for (const record of records) {
       if (!record) continue;
-      const match = Object.entries(record).find(([key]) => keys.has(key.toLowerCase().replace(/[^a-z0-9]/g, "")));
-      if (match) {
-        const value = firstAvailableText(match[1]);
+      for (const [key, rawValue] of Object.entries(record)) {
+        if (!keys.has(key.toLowerCase().replace(/[^a-z0-9]/g, ""))) continue;
+        const value = firstAvailableText(rawValue);
         if (value) return value;
       }
     }
     return "";
   };
-  const findNestedMaidField = (record: Record<string, unknown>, aliases: string[], depth = 0): string => {
-    if (depth > 4) return "";
-    const keys = new Set(aliases.map((key) => key.toLowerCase().replace(/[^a-z0-9]/g, "")));
-    for (const [key, value] of Object.entries(record)) {
-      if (keys.has(key.toLowerCase().replace(/[^a-z0-9]/g, ""))) {
-        const text = firstAvailableText(value);
-        if (text) return text;
-      }
-    }
-    for (const value of Object.values(record)) {
-      if (value && typeof value === "object" && !Array.isArray(value)) {
-        const nested = findNestedMaidField(value as Record<string, unknown>, aliases, depth + 1);
-        if (nested) return nested;
-      }
-    }
-    return "";
-  };
-  const rawDateOfBirth = findNestedMaidField(rawMaidFields, [
-    "dateOfBirth", "date_of_birth", "dob", "birthDate", "birth_date", "Date of Birth", "Date of Birth *",
-  ]);
+  // Match the agency profile's canonical field first. Older imported records
+  // may still keep the date in the introduction or agency contact payload.
+  const rawDateOfBirth = firstAvailableText(maid.dateOfBirth) || firstMaidField(
+    [rawMaidFields, introduction, agencyContact],
+    ["dateOfBirth", "date_of_birth", "dob", "birthDate", "birth_date", "Date of Birth", "Date of Birth *"],
+  );
   const normalizeDateOfBirth = (value: string) => {
     const trimmed = value.trim();
     const dayFirst = trimmed.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
@@ -1382,7 +1368,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
                           : <p className="text-base text-black">Not listed</p>}
                       </div>
                     </div>
-                    <ProfileFact label="Date of birth" value={dateOfBirthDisplay === "N/A" && maidAge !== null ? `Age ${maidAge} yrs · exact date unavailable` : dateOfBirthDisplay} />
+                    <ProfileFact label="Date of birth" value={dateOfBirthDisplay === "N/A" ? "—" : dateOfBirthDisplay} />
                     <ProfileFact label="Place of birth" value={placeOfBirthDisplay ? placeOfBirthDisplay.toUpperCase() : "—"} />
                     <ProfileFact label="Height & weight" value={`${Number(maid.height) > 0 ? `${maid.height} cm` : "—"} · ${Number(maid.weight) > 0 ? `${maid.weight} kg` : "—"}`} />
                     <ProfileFact label="Children" value={String(maid.numberOfChildren ?? "—")} />

@@ -608,11 +608,33 @@ const GLOBAL_STYLES = `
   .landing-agency-ad img { display: block; width: 100%; height: auto; object-fit: contain; object-position: center top; }
   @media (max-width: 1390px) {
     .landing-browse-layout { display: block; max-width: 1280px; margin: 0 auto; padding: 0 24px; }
-    .landing-agency-ads { display: none; }
+    .landing-agency-ads {
+      position: static;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 100%;
+      max-width: 420px;
+      margin: 24px auto 0;
+    }
+    .landing-agency-ad { display: block; width: 100%; }
   }
   @media (max-width: 1180px) { .landing-maid-listing-grid { grid-template-columns: repeat(4,minmax(0,1fr)); } }
   @media (max-width: 820px) { .landing-maid-listing-grid { grid-template-columns: repeat(3,minmax(0,1fr)); } }
   @media (max-width: 600px) {
+    .landing-agency-ads {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 100%;
+      max-width: 420px;
+      overflow: visible;
+      padding: 0;
+    }
+    .landing-agency-ad {
+      flex: 0 0 auto;
+      width: 100%;
+    }
     .landing-maid-listing-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; }
     .landing-maid-listing-card { min-height: 92px; gap: 9px; padding: 12px 10px; border-radius: 13px; }
     .landing-maid-listing-icon { width: 27px; min-width: 27px; font-size: 21px; }
@@ -2163,10 +2185,10 @@ const ClientLandingPage = ({ embedded = false }: ClientLandingPageProps) => {
           </div>
           </div>
           <aside className="landing-agency-ads" aria-label="At The Agency advertisements">
-            <a className="landing-agency-ad landing-agency-ad--primary" href="/enquiry" aria-label="Contact At The Agency">
+            <a className="landing-agency-ad landing-agency-ad--primary" href="/enquiry2" aria-label="Contact At The Agency">
               <img src={agencyBanner} alt="At The Agency — maid recruitment from India, Myanmar, Indonesia and the Philippines" width={747} height={2048} loading="lazy" decoding="async" />
             </a>
-            <a className="landing-agency-ad landing-agency-ad--secondary" href="/enquiry" aria-label="Contact At The Agency about available maids">
+            <a className="landing-agency-ad landing-agency-ad--secondary" href="/enquiry2" aria-label="Contact At The Agency about available maids">
               <img src={agencyBannerSecond} alt="At The Agency — find a helper you can trust; available maids from India, Myanmar, Indonesia and the Philippines" width={856} height={1837} loading="lazy" decoding="async" />
             </a>
           </aside>

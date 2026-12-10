@@ -1,0 +1,12 @@
+﻿const fs = require('node:fs');
+const p = 'frontend/src/lib/maidExport.ts';
+let s = fs.readFileSync(p, 'utf8');
+const agePattern = /<span class="field-label">[^<]*Age\(s\) of children \(if any\):<\/span>/g;
+const beforeAge = (s.match(agePattern) || []).length;
+s = s.replace(agePattern, '<span class="field-label">&#8211; Age(s) of children (if any):</span>');
+const ratingPattern = /cfg\.evaluation \? "[^"]+" \+ cfg\.evaluation : "N\.A"/;
+const beforeRating = ratingPattern.test(s);
+s = s.replace(ratingPattern, 'cfg.evaluation ? "\\u2013 " + cfg.evaluation : "N.A"');
+if (beforeAge !== 1 || !beforeRating) throw new Error(`Unexpected source matches: age=${beforeAge}, rating=${beforeRating}`);
+fs.writeFileSync(p, s, 'utf8');
+console.log('Repaired age label and skill-rating dash.');

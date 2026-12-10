@@ -13,6 +13,11 @@ type JsPDFConstructor = new (options?: { orientation?: string; unit?: string; fo
   addPage: () => void;
   addImage: (data: string, format: string, x: number, y: number, w: number, h: number) => void;
   setProperties: (props: { title?: string; subject?: string; author?: string; creator?: string }) => void;
+  setFont: (fontName?: string, fontStyle?: string) => void;
+  setFontSize: (size: number) => void;
+  setTextColor: (r: number, g?: number, b?: number) => void;
+  text: (text: string, x: number, y: number, options?: { align?: "left" | "center" | "right" }) => void;
+  output: (type: "blob") => Blob;
   save: (filename: string) => void;
 };
 
@@ -249,8 +254,8 @@ const downloadBytes = (filename: string, bytes: Uint8Array, mimeType: string) =>
  *  left bearing on the checkmark does not push the glyph left in html2canvas. */
 const cbTick = (checked: boolean) =>
   checked
-    ? `<span class="cb"><span>&#10003;</span></span>`
-    : `<span class="cb"><span>&nbsp;</span></span>`;
+    ? `<span class="cb checked"><span></span></span>`
+    : `<span class="cb"><span></span></span>`;
 
 // ── MOM A4 Bio-data HTML builder ───────────────────────────────────────────
 const buildMomBiodataHtml = (maid: MaidProfile): string => {
@@ -258,9 +263,20 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
   const introduction  = (maid.introduction  ?? {}) as Record<string, unknown>;
   const skillsPref    = (maid.skillsPreferences ?? {}) as Record<string, unknown>;
   const pastIllnesses = ((introduction.pastIllnesses ?? {}) as Record<string, boolean>);
-  const workAreas     = Object.entries(maid.workAreas ?? {}) as Array<
-    [string, { willing?: boolean; experience?: boolean; evaluation?: string }]
-  >;
+  const workAreaMap = (maid.workAreas ?? {}) as Record<string, { willing?: boolean; experience?: boolean; evaluation?: string; yearsOfExperience?: string }>;
+  const workAreaOrder = [
+    "Care of infants/children",
+    "Care of elderly",
+    "Care of disabled",
+    "General housework",
+    "Cooking",
+    "Language abilities (spoken)",
+    "Other skills, if any",
+  ];
+  const workAreas = workAreaOrder.map((name) => {
+    const match = Object.entries(workAreaMap).find(([key]) => key.trim().toLowerCase() === name.toLowerCase());
+    return [name, match?.[1] ?? {}] as [string, { willing?: boolean; experience?: boolean; evaluation?: string; yearsOfExperience?: string }];
+  });
   const employment    = Array.isArray(maid.employmentHistory) ? maid.employmentHistory : [];
 
   const photos =
@@ -275,25 +291,80 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
   const dateOfBirth = getBiodataDateOfBirth(maid);
   const age = getBiodataAge(maid, dateOfBirth);
   const importPayloadBase64 = encodeBase64Utf8(JSON.stringify(buildImportPayloadWithPhoto(maid)));
+  const agencyAddress = String(agencyContact.address || "118 ALJUNIED AVENCE 2 #03-104, SINGAPORE. Singapore 380118");
+  const agencyPhone = String(agencyContact.phone || "8073-0757");
+  const agencyLicense = String(agencyContact.licenseNo || "25C3114");
+  const agencyName = String(agencyContact.companyName || "At The Agency (formerly Rinzin Agency Pte. Ltd)");
+  const agencyWebsite = String(agencyContact.website || "www.rinzinagency.com").replace(/rinzinmaid\.com/gi, "rinzinagency.com");
+  const agencyLogo = String(agencyContact.logoUrl || "/maid_agency_logo_81.jpg");
+  const agencyHeader = `<div class="agency-header">
+    <img class="agency-logo" src="${esc(agencyLogo)}" alt="At The Agency logo" />
+    <div class="agency-header-copy"><strong>${esc(agencyName)} (MOM Lic No. ${esc(agencyLicense)})</strong><br/>${esc(agencyAddress)}<br/>Tel: ${esc(agencyPhone)}</div>
+  </div>`;
+  const formattedDobParts = fmtDate(dateOfBirth).split(/[/-]/).map((part) => part.trim());
+  const dobDigits = formattedDobParts.length === 3
+    ? `${formattedDobParts[0].padStart(2, "0")}${formattedDobParts[1].padStart(2, "0")}${formattedDobParts[2].slice(-2)}`
+    : "";
+  const dobBoxes = dobDigits
+    ? [...dobDigits].map((digit, index) => `<span class="date-digit${index === 2 || index === 4 ? " date-gap" : ""}">${esc(digit)}</span>`).join("")
+    : "";
+  const measurementBoxes = (value: unknown) => [...String(value ?? "").replace(/\D/g, "")]
+    .map((digit) => `<span class="date-digit">${esc(digit)}</span>`).join("");
+  const heightBoxes = measurementBoxes(maid.height);
+  const weightBoxes = measurementBoxes(maid.weight);
+  const profileType = String(maid.type || "").replace(/\s*maid$/i, "").trim();
+  const profileNationality = String(maid.nationality || "").replace(/\s*maid$/i, "").trim();
+  const profileCategoryLine = [profileType, profileNationality].filter(Boolean).map((part) => `${part} Helper`).join(" / ");
+  const workAreaNotes = (skillsPref.workAreaNotes ?? {}) as Record<string, string>;
+  const evaluationMethods = Array.isArray(skillsPref.evaluationMethods)
+    ? skillsPref.evaluationMethods.map(String)
+    : [];
+  const interviewOptions = Array.isArray(skillsPref.availabilityInterviewOptions)
+    ? skillsPref.availabilityInterviewOptions.map(String)
+    : [];
+  const hasSingaporeExperience = employment.some((item) =>
+    String(item.country ?? "").toLowerCase().includes("singapore")
+  );
+  const agencyDetails = [
+    ["License No.", agencyLicense],
+    ["E-mail", String(agencyContact.email || agencyContact.contactEmail || "enquiries.j1@gmail.com")],
+    ["Website", agencyWebsite],
+    ["Address", agencyAddress],
+    ["Tel", agencyPhone],
+    ["Contact", String(agencyContact.contactPerson || "Bala")],
+    ["Handphone", String(agencyContact.handphone || agencyContact.phone || "80730757")],
+    ["EA Personnel", String(agencyContact.eaPersonnel || "")],
+    ["Opening Hour", String(agencyContact.openingHours || "Mon to Sun: 11:00am to 11:00pm, Other hours: by Mobile")],
+  ];
+  const agencyDetailRows = agencyDetails.map(([label, value]) => {
+    const isLink = label === "E-mail" || label === "Website";
+    const href = label === "E-mail" ? `mailto:${value}` : `https://${value.replace(/^https?:\/\//, "")}`;
+    const renderedValue = isLink ? `<a href="${esc(href)}">${esc(value)}</a>` : esc(value);
+    return `<div class="agency-contact-row"><span>${esc(label)}</span><span>${renderedValue}</span></div>`;
+  }).join("");
 
-  // ── Work-area rows ──────────────────────────────────────────────────────
+  // â”€â”€ Work-area rows â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const workAreaRows = (workAreas as Array<[string, { willing?: boolean; experience?: boolean; evaluation?: string; yearsOfExperience?: string }]>)
     .map(([area, cfg], idx) => {
       const rating = cfg.evaluation ? String(cfg.evaluation) : "N.A";
+      const ratingValue = Number(rating.match(/^(\d)/)?.[1] || 0);
       const dots = [1,2,3,4,5].map(n => {
-        const active = String(n) === rating;
+        const active = n <= ratingValue;
         return `<span class="dot${active ? " active" : ""}">${n}</span>`;
       }).join("");
+      const noteKey = area === "Care of infants/children" ? "Care of infants/children" : area;
+      const noteLabel = area === "Care of infants/children" ? "Please specify age range:" : area === "Cooking" ? "Please specify cuisines:" : area === "Language abilities (spoken)" ? "Please specify:" : area === "Other skills, if any" ? "Please specify:" : "";
+      const note = String(workAreaNotes[noteKey] || (area === "Other skills, if any" ? workAreaNotes["Other Skill"] : "") || "");
       return `<tr>
         <td class="sn">${idx + 1}</td>
-        <td class="area-label">${esc(area)}</td>
+        <td class="area-label">${esc(area)}${noteLabel ? `<div class="area-note">${esc(noteLabel)} ${note ? `<span class="area-note-value">${esc(note)}</span>` : "<span class=\"area-note-line\"></span>"}</div>` : ""}</td>
         <td class="center">${esc(yesNo(cfg.willing ?? false))}</td>
         <td class="center">${esc(yesNo(cfg.experience ?? false))}${cfg.experience && cfg.yearsOfExperience ? `<br/><span style="font-size:8.5pt;">${esc(String(cfg.yearsOfExperience))} yr${String(cfg.yearsOfExperience) === "1" ? "" : "s"}</span>` : ""}</td>
-        <td class="assess">${dots} &nbsp;${esc(cfg.evaluation ? "– " + cfg.evaluation : "N.A")}</td>
+        <td class="assess">${dots} &nbsp;${esc(cfg.evaluation ? "\u2013 " + cfg.evaluation : "N.A")}</td>
       </tr>`;
     }).join("") || `<tr><td colspan="5" style="text-align:center;color:#888;">No skill records available.</td></tr>`;
 
-  // ── Employment rows ─────────────────────────────────────────────────────
+  // â”€â”€ Employment rows â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const empRows = (employment as Record<string, string>[]).map(e => `<tr>
     <td>${esc(e.from ?? "")}</td>
     <td>${esc(e.to   ?? "")}</td>
@@ -303,7 +374,7 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
     <td>${esc(e.remarks  ?? "")}</td>
   </tr>`).join("") || `<tr><td colspan="6" style="text-align:center;color:#888;">No employment history recorded.</td></tr>`;
 
-  // ── Remarks — deduplicate publicIntro vs intro ───────────────────────────
+  // â”€â”€ Remarks â€” deduplicate publicIntro vs intro â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const publicIntro  = String(introduction.publicIntro  ?? "").trim();
   const privateIntro = String(introduction.intro ?? "").trim();
   // Deduplicate: only include privateIntro if it differs from publicIntro
@@ -312,28 +383,39 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
     : [publicIntro, privateIntro].filter(Boolean).join("\n\n") ||
       String(introduction.otherRemarks ?? "");
 
-  // ── CSS ─────────────────────────────────────────────────────────────────
+  // â”€â”€ CSS â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const css = `
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      font-family: "Times New Roman", Times, serif;
+      font-family: Arial, Helvetica, sans-serif;
       font-size: 11pt;
       color: #000;
       background: #fff;
-      padding: 14mm 15mm;
+      padding: 2mm 10mm 10mm;
       line-height: 1.45;
     }
 
-    /* ── Agency header ── */
-    .agency-header { margin-bottom: 8px; }
-    .agency-logo { height: 64px; width: auto; display: block; }
+    /* â”€â”€ Agency header â”€â”€ */
+    .agency-header { display: grid; grid-template-columns: 110px 1fr; align-items: center; gap: 12px; margin: 0 -20px 31px; padding: 0 0 6px; border-bottom: 1px solid #111; min-height: 54px; }
+    .agency-header.continuation-header { margin-bottom:32px; }
+    .agency-logo { height: 46px; width: 110px; object-fit: contain; display: block; }
+    .agency-header-copy { font: 8.5pt/1.3 Arial, Helvetica, sans-serif; }
+    .agency-header-copy strong { font-size: 9pt; }
+    .agency-contact-sheet { min-height: 270mm; padding-top: 8mm; font: 11pt Arial, Helvetica, sans-serif; }
+    .agency-contact-sheet .agency-logo { width: 480px; height: auto; max-width: 100%; object-fit: contain; margin-bottom: 18px; }
+    .agency-contact-row { display: grid; grid-template-columns: 130px 1fr; gap: 12px; line-height: 1.4; }
+    .agency-contact-row a { color: #00e; text-decoration: underline; }
+    .profile-heading-row { position:relative; }
+    .photo-meta { position:absolute; top:16px; left:calc(100% - 282px); width:270px; font: 10pt/1.25 Arial, Helvetica, sans-serif; }
+    .contact-break { display: block; height: 0; margin: 0; padding: 0; }
     .agency-license { font-size: 9pt; text-align: right; color: #444; }
 
-    /* ── Main title ── */
+    /* â”€â”€ Main title â”€â”€ */
     .doc-title {
       text-align: center;
       font-weight: bold;
-      font-size: 13pt;
+      font-family: "Times New Roman", Times, serif;
+      font-size: 11pt;
       text-decoration: underline;
       margin-bottom: 4px;
     }
@@ -343,35 +425,47 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
       font-style: italic;
     }
 
-    /* ── Section labels ── */
+    /* â”€â”€ Section labels â”€â”€ */
     .sec-label {
+      display:grid;
+      grid-template-columns:46px minmax(0,1fr);
       font-weight: bold;
       font-size: 11pt;
-      text-decoration: underline;
-      margin: 12px 0 4px;
+      margin: 12px 0 18px;
     }
+    .sec-label span:last-child { text-decoration:underline; }
     .sub-label {
+      display:grid;
+      grid-template-columns:46px minmax(0,1fr);
       font-weight: bold;
       margin: 6px 0 4px;
     }
+    .sec-label, .sub-label { padding-left:8px; }
+    .skills-section-label { margin:28px 0 9px; }
+    .skills-method-label { margin:6px 0 14px; }
+    .skills-method-intro { margin-bottom:14px !important; }
+    .skills-methods .checkbox-row { margin:2px 0; }
+    .a3-label { margin:0 0 9px; }
+    .rest-day-row { margin-bottom:9px; }
+    .a3-remarks-row { margin-bottom:12px; }
 
-    /* ── Profile hero: fields left, photo right ── */
+    /* â”€â”€ Profile hero: fields left, photo right â”€â”€ */
     .profile-hero {
       display: grid;
-      grid-template-columns: 1fr 160px;
+      grid-template-columns: minmax(0, 1fr) 270px;
       gap: 12px;
       align-items: start;
     }
     .photo-box img {
-      width: 160px;
-      height: auto;
+      width: 269px;
+      height: 430px;
       border: 1px solid #aaa;
       display: block;
       object-fit: cover;
     }
     .photo-box .no-photo {
-      width: 160px;
-      height: 220px;
+      width: 269px;
+      height: 430px;
       border: 1px solid #aaa;
       display: flex;
       align-items: center;
@@ -379,17 +473,25 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
       font-size: 9pt;
       color: #999;
     }
+    .profile-hero .photo-box { margin-top:-4px; }
 
-    /* ── Field lines ── */
+    /* â”€â”€ Field lines â”€â”€ */
     .field-row {
       display: flex;
       align-items: baseline;
-      margin-bottom: 5px;
+      margin-bottom: 7px;
       font-size: 10.5pt;
       flex-wrap: wrap;
     }
+    .field-row.dob-row { flex-wrap: nowrap; align-items:center; }
+    .field-row.dob-row .field-label { min-width: 0; }
+    .fields .field-row { flex-wrap:nowrap; }
+    .date-boxes { display:inline-flex; flex:0 0 auto; align-items:center; gap:2px; white-space:nowrap; }
+    .measurement-boxes { display:inline-flex; align-items:center; gap:2px; vertical-align:middle; }
+    .dob-age-label { flex:0 0 auto; white-space:nowrap; margin:0 8px; }
     .field-num { min-width: 22px; }
-    .field-label { min-width: 210px; white-space: nowrap; }
+    .field-label { min-width: 0; white-space: nowrap; margin-right: 4px; }
+    .fields { margin-left:8px; }
     .field-value {
       border-bottom: 1px solid #555;
       flex: 1;
@@ -397,8 +499,13 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
       min-height: 16px;
       min-width: 60px;
     }
+    .date-digit { display:flex; flex:0 0 17px; box-sizing:border-box; width:17px; min-width:17px; height:18px; align-items:center; justify-content:center; border:1px solid #555; margin:0; padding:0; font:10pt/1 Arial, Helvetica, sans-serif; }
+    .date-digit.date-gap { margin-right:6px; }
+    .area-note { margin-top:10px; font-size:8.5pt; }
+    .area-note-line { display:inline-block; width:75px; border-bottom:1px solid #555; }
+    .area-note-value { text-decoration:underline; }
 
-    /* ── Illness grid ── */
+    /* â”€â”€ Illness grid â”€â”€ */
     table.illness {
       width: 100%;
       border-collapse: collapse;
@@ -415,7 +522,7 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
     }
     .ill-spacer { width: 20px; }
 
-    /* ── Skills table ── */
+    /* â”€â”€ Skills table â”€â”€ */
     table.skills {
       width: 100%;
       border-collapse: collapse;
@@ -427,7 +534,7 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
       padding: 4px 6px;
       vertical-align: top;
     }
-    table.skills thead th { background: #f0f0f0; text-align: center; font-size: 9pt; }
+    table.skills thead th { background: #d9d9d9; text-align: center; font-size: 9pt; }
     .sn { width: 26px; text-align: center; }
     .area-label { width: 26%; }
     .center { text-align: center; width: 60px; }
@@ -435,7 +542,7 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
     .dot { margin: 0 2px; font-size: 9pt; color: #aaa; }
     .dot.active { color: #000; font-weight: bold; text-decoration: underline; }
 
-    /* ── Employment table ── */
+    /* â”€â”€ Employment table â”€â”€ */
     table.emp {
       width: 100%;
       border-collapse: collapse;
@@ -447,9 +554,9 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
       padding: 4px 6px;
       vertical-align: top;
     }
-    table.emp thead th { background: #f0f0f0; text-align: center; }
+    table.emp thead th { background: #d9d9d9; text-align: center; }
 
-    /* ── Checkbox row ── */
+    /* â”€â”€ Checkbox row â”€â”€ */
     .checkbox-row { display: flex; align-items: center; gap: 8px; margin: 3px 0; font-size: 10pt; }
     .cb {
       width: 14px; height: 14px;
@@ -462,7 +569,7 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
       line-height: 14px;
       overflow: hidden;
     }
-    /* Inner centering span — overrides Times New Roman left bearing on ✓ */
+    /* Inner centering span â€” overrides Times New Roman left bearing on âœ“ */
     .cb > span {
       display: block;
       width: 100%;
@@ -470,19 +577,19 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
       line-height: 1;
     }
 
-    /* ── Remarks block ── */
+    /* â”€â”€ Remarks block â”€â”€ */
     .remarks-box {
       border: 1px solid #555;
       padding: 8px;
       font-size: 10pt;
       white-space: pre-wrap;
       margin: 4px 0 12px;
-      /* No min-height — let content dictate height so overflow becomes extra pages */
+      /* No min-height â€” let content dictate height so overflow becomes extra pages */
       page-break-inside: auto;
       break-inside: auto;
     }
 
-    /* Continuation block on overflow pages — no top border (looks like same box) */
+    /* Continuation block on overflow pages â€” no top border (looks like same box) */
     .remarks-continued {
       border-left: 1px solid #555;
       border-right: 1px solid #555;
@@ -493,27 +600,17 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
       margin: 0 0 12px;
     }
 
-    /* ── Signature section ── */
+    /* â”€â”€ Signature section â”€â”€ */
     .sig-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 14px; }
     .sig-line { border-top: 1px solid #555; margin-top: 28px; font-size: 9pt; padding-top: 2px; }
 
-    /* ── Footer notes ── */
+    /* â”€â”€ Footer notes â”€â”€ */
     .foot-title { font-weight: bold; text-decoration: underline; margin: 12px 0 4px; font-size: 10.5pt; }
     .foot-item { display: flex; gap: 6px; margin: 4px 0; font-size: 9.5pt; }
     .foot-bullet { min-width: 12px; }
 
-    /* ── Page break sections ── */
-    .page-break {
-      display: block;
-      text-align: right;
-      font-size: 9pt;
-      padding-top: 10mm;
-      margin-bottom: 4px;
-    }
-    /* First page-break label needs no top padding */
-    .page-break:first-of-type {
-      padding-top: 0;
-    }
+    /* â”€â”€ Page break sections â”€â”€ */
+    .page-break { display:block; height:0; line-height:0; overflow:hidden; font-size:0; padding:0; margin:0; }
 
     @media print {
       body { padding: 10mm 12mm; }
@@ -533,42 +630,43 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
 <html lang="en">
 <head>
   <meta charset="utf-8"/>
-  <title>${esc(maid.fullName)} – MOM Bio-data</title>
+  <title>${esc(maid.fullName)} â€“ MOM Bio-data</title>
   <style>${css}</style>
 </head>
 <body>
 <!--MAID_PROFILE_JSON_BASE64:${importPayloadBase64}-->
 
-<!-- ═══ AGENCY HEADER WITH LOGO ═══ -->
-<div class="agency-header">
-  <img class="agency-logo" src="/FM_logo.png" alt="At The Agency logo" />
-</div>
+<!-- â•â•â• AGENCY HEADER WITH LOGO â•â•â• -->
+${agencyHeader}
 
 <div class="page-break">A-1</div>
 
 <div class="doc-title">BIO-DATA OF FOREIGN DOMESTIC WORKER (FDW)</div>
 <div class="doc-note">*Please ensure that you run through the information within the biodata as it is an important document to help you select a suitable FDW</div>
 
-<!-- ═══ (A) PROFILE ═══ -->
-<div class="sec-label">(A) PROFILE OF FDW</div>
-<div class="sub-label">A1 Personal Information</div>
+<!-- â•â•â• (A) PROFILE â•â•â• -->
+<div class="profile-heading-row">
+  <div class="sec-label"><span>(A)</span><span>PROFILE OF FDW</span></div>
+  <div class="photo-meta">Ref. Code: ${esc(maid.referenceCode)}<br/>${esc(profileCategoryLine)}</div>
+</div>
+<div class="sub-label"><span>A1</span><span>Personal Information</span></div>
 
 <div class="profile-hero">
   <div class="fields">
     <div class="field-row"><span class="field-num">1.</span><span class="field-label">Name:</span><span class="field-value">${esc(maid.fullName)}</span></div>
-    <div class="field-row"><span class="field-num">2.</span><span class="field-label">Date of birth:</span><span class="field-value" style="max-width:130px;">${esc(fmtDate(dateOfBirth))}</span><span style="margin:0 8px;">Age:</span><span class="field-value" style="max-width:45px;">${age ?? ""}</span></div>
+    <div class="field-row dob-row"><span class="field-num">2.</span><span class="field-label">Date of birth:</span><span class="date-boxes">${dobBoxes}</span><span class="dob-age-label">Age:</span><span class="date-boxes age-boxes"><span class="date-digit">${age == null ? "" : String(age).padStart(2, "0")[0]}</span><span class="date-digit">${age == null ? "" : String(age).padStart(2, "0")[1]}</span></span></div>
     <div class="field-row"><span class="field-num">3.</span><span class="field-label">Place of birth:</span><span class="field-value">${esc(maid.placeOfBirth ?? "")}</span></div>
-    <div class="field-row"><span class="field-num">4.</span><span class="field-label">Height &amp; weight:</span><span class="field-value" style="max-width:65px;">${esc(String(maid.height ?? ""))}</span><span style="margin:0 4px;">cm</span><span class="field-value" style="max-width:65px;">${esc(String(maid.weight ?? ""))}</span><span style="margin-left:4px;">kg</span></div>
+    <div class="field-row"><span class="field-num">4.</span><span class="field-label">Height &amp; weight:</span><span class="measurement-boxes">${heightBoxes}</span><span style="margin:0 4px;">cm</span><span class="measurement-boxes">${weightBoxes}</span><span style="margin-left:4px;">kg</span></div>
     <div class="field-row"><span class="field-num">5.</span><span class="field-label">Nationality:</span><span class="field-value">${esc((maid.nationality ?? "").replace(/\s*maid$/i, ""))}</span></div>
     <div class="field-row"><span class="field-num">6.</span><span class="field-label">Residential address in home country:</span><span class="field-value">${esc(maid.homeAddress ?? "")}</span></div>
     <div class="field-row"><span class="field-num">7.</span><span class="field-label">Name of port / airport to be repatriated to:</span><span class="field-value">${esc(maid.airportRepatriation ?? "")}</span></div>
-    <div class="field-row"><span class="field-num">8.</span><span class="field-label">Contact number in home country:</span><span class="field-value">${esc(String(agencyContact.phone ?? ""))}</span></div>
+    <div class="field-row"><span class="field-num">8.</span><span class="field-label">Contact number in home country:</span><span class="field-value">${esc(String(agencyContact.homeCountryContactNumber ?? ""))}</span></div>
     <div class="field-row"><span class="field-num">9.</span><span class="field-label">Religion:</span><span class="field-value">${esc(maid.religion ?? "")}</span></div>
     <div class="field-row"><span class="field-num">10.</span><span class="field-label">Education level:</span><span class="field-value">${esc(maid.educationLevel ?? "")}</span></div>
     <div class="field-row"><span class="field-num">11.</span><span class="field-label">Number of siblings:</span><span class="field-value">${esc(String(maid.numberOfSiblings ?? ""))}</span></div>
     <div class="field-row"><span class="field-num">12.</span><span class="field-label">Marital status:</span><span class="field-value">${esc(maid.maritalStatus ?? "")}</span></div>
     <div class="field-row"><span class="field-num">13.</span><span class="field-label">Number of children:</span><span class="field-value">${esc(String(maid.numberOfChildren ?? ""))}</span></div>
-    <div class="field-row"><span class="field-num">&nbsp;</span><span class="field-label">– Age(s) of children (if any):</span><span class="field-value">${esc(String(introduction.agesOfChildren ?? ""))}</span></div>
+    <div class="field-row"><span class="field-num">&nbsp;</span><span class="field-label">&#8211; Age(s) of children (if any):</span><span class="field-value">${esc(String(introduction.agesOfChildren ?? ""))}</span></div>
   </div>
   <div class="photo-box">
     ${photoSrc
@@ -577,8 +675,8 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
   </div>
 </div>
 
-<!-- ── A2 Medical ── -->
-<div class="sub-label" style="margin-top:12px;">A2 Medical History/Dietary Restrictions</div>
+<!-- â”€â”€ A2 Medical â”€â”€ -->
+<div class="sub-label" style="margin-top:12px;"><span>A2</span><span>Medical History/Dietary Restrictions</span></div>
 <div class="field-row"><span class="field-num">14.</span><span class="field-label">Allergies (if any):</span><span class="field-value">${esc(String(introduction.allergies ?? ""))}</span></div>
 <div class="field-row" style="margin-bottom:4px;"><span class="field-num">15.</span><span>Past and existing illnesses (including chronic ailments and illnesses requiring medication):</span></div>
 
@@ -651,28 +749,29 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
   Others:&nbsp;<span class="field-value">${esc(String(introduction.foodHandlingPreferences ?? ""))}</span>
 </div>
 
-<!-- ── A3 Others ── -->
-<div class="sub-label" style="margin-top:10px;">A3 Others</div>
-<div class="field-row">
+<!-- â•â•â• PAGE BREAK â†’ A-2 â•â•â• -->
+<div class="page-break">A-2</div>
+
+<div class="sub-label a3-label" style="margin-top:0;"><span>A3</span><span>Others</span></div>
+<div class="field-row rest-day-row">
   <span class="field-num">19.</span>
   <span>Preference for rest day:&nbsp;<span style="border-bottom:1px solid #555;display:inline-block;min-width:40px;text-align:center;">${esc(String(skillsPref.offDaysPerMonth ?? ""))}</span>&nbsp;rest day(s) per month.</span>
 </div>
-<div class="field-row"><span class="field-num">20.</span><span class="field-label">Any other remarks:</span><span class="field-value">${esc(String(skillsPref.availabilityRemark ?? ""))}</span></div>
+<div class="field-row a3-remarks-row"><span class="field-num">20.</span><span class="field-label">Any other remarks:</span><span class="field-value">${esc(String(skillsPref.availabilityRemark ?? ""))}</span></div>
 
-<!-- ═══ PAGE BREAK → A-2 ═══ -->
-<div class="page-break">A-2</div>
-
-<!-- ═══ (B) SKILLS ═══ -->
-<div class="sec-label">(B) SKILLS OF FDW</div>
-<div class="sub-label">B1 Method of Evaluation of Skills</div>
-<p style="font-size:10pt;margin-bottom:6px;">Please indicate the method(s) used to evaluate the FDW's skills (can tick more than one):</p>
-<div class="checkbox-row">${cbTick(true)}&nbsp;Based on FDW's declaration, no evaluation/observation by Singapore EA or overseas training centre/EA</div>
-<div class="checkbox-row">${cbTick(true)}&nbsp;Interviewed by Singapore EA</div>
+<!-- â•â•â• (B) SKILLS â•â•â• -->
+<div class="sec-label skills-section-label"><span>(B)</span><span>SKILLS OF FDW</span></div>
+<div class="sub-label skills-method-label"><span>B1</span><span>Method of Evaluation of Skills</span></div>
+<p class="skills-method-intro" style="font-size:10pt;margin-bottom:6px;">Please indicate the method(s) used to evaluate the FDW's skills (can tick more than one):</p>
+<div class="skills-methods">
+<div class="checkbox-row">${cbTick(evaluationMethods.includes("Based on FDW's declaration, no evaluation/observation by Singapore EA or overseas training centre/EA"))}&nbsp;Based on FDW's declaration, no evaluation/observation by Singapore EA or overseas training centre/EA</div>
+<div class="checkbox-row">${cbTick(evaluationMethods.includes("Interviewed by Singapore EA"))}&nbsp;Interviewed by Singapore EA</div>
 <div style="padding-left:22px;">
-  <div class="checkbox-row">${cbTick(true)}&nbsp;Interviewed via telephone/teleconference</div>
-  <div class="checkbox-row">${cbTick(false)}&nbsp;Interviewed via videoconference</div>
-  <div class="checkbox-row">${cbTick(false)}&nbsp;Interviewed in person</div>
-  <div class="checkbox-row">${cbTick(false)}&nbsp;Interviewed in person and also made observation of FDW in the areas of work listed in table</div>
+  <div class="checkbox-row">${cbTick(evaluationMethods.includes("Interviewed via telephone/teleconference"))}&nbsp;Interviewed via telephone/teleconference</div>
+  <div class="checkbox-row">${cbTick(evaluationMethods.includes("Interviewed via videoconference"))}&nbsp;Interviewed via videoconference</div>
+  <div class="checkbox-row">${cbTick(evaluationMethods.includes("Interviewed in person"))}&nbsp;Interviewed in person</div>
+  <div class="checkbox-row">${cbTick(evaluationMethods.includes("Interviewed in person and also made observation of FDW in the areas of work listed in table"))}&nbsp;Interviewed in person and also made observation of FDW in the areas of work listed in table</div>
+</div>
 </div>
 
 <table class="skills" style="margin-top:8px;">
@@ -682,18 +781,18 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
       <th>Areas of Work</th>
       <th class="center">Willingness<br/>Yes/No</th>
       <th class="center">Experience<br/>Yes/No<br/><span style="font-weight:normal;font-size:8pt;">If yes, state<br/>the no. of years</span></th>
-      <th>Assessment/Observation<br/><span style="font-weight:normal;font-size:8pt;">Please state qualitative observations of FDW and/or rate the FDW<br/>(indicate N.A. if no evaluation was done) Poor……Excellent…N.A &nbsp;1 2 3 4 5 N.A</span></th>
+      <th>Assessment/Observation<br/><span style="font-weight:normal;font-size:8pt;">Please state qualitative observations of FDW and/or rate the FDW<br/>(indicate N.A. if no evaluation was done) Poor .................... Excellent ... N.A &nbsp;1 2 3 4 5 N.A</span></th>
     </tr>
   </thead>
   <tbody>${workAreaRows}</tbody>
 </table>
 
-<!-- ═══ PAGE BREAK → A-3 ═══ -->
+<!-- â•â•â• PAGE BREAK â†’ A-3 â•â•â• -->
 <div class="page-break">A-3</div>
 
-<!-- ═══ (C) EMPLOYMENT ═══ -->
-<div class="sec-label">(C) EMPLOYMENT HISTORY OF THE FDW</div>
-<div class="sub-label">C1 Employment History Overseas</div>
+<!-- â•â•â• (C) EMPLOYMENT â•â•â• -->
+<div class="sec-label"><span>(C)</span><span>EMPLOYMENT HISTORY OF THE FDW</span></div>
+<div class="sub-label"><span>C1</span><span>Employment History Overseas</span></div>
 
 <table class="emp">
   <thead>
@@ -713,15 +812,15 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
   <tbody>${empRows}</tbody>
 </table>
 
-<div class="sub-label" style="margin-top:10px;">C2 Employment History in Singapore</div>
+<div class="sub-label" style="margin-top:10px;"><span>C2</span><span>Employment History in Singapore</span></div>
 <div class="field-row">
   <span>Previous working experience in Singapore&nbsp;&nbsp;</span>
-  ${cbTick(true)}&nbsp;Yes&nbsp;&nbsp;&nbsp;
-  ${cbTick(false)}&nbsp;No
+  ${cbTick(hasSingaporeExperience)}&nbsp;Yes&nbsp;&nbsp;&nbsp;
+  ${cbTick(!hasSingaporeExperience)}&nbsp;No
 </div>
 <p style="font-size:8.5pt;margin:4px 0 10px;">(The EA is required to obtain the FDW's employment history from MOM and furnish the employer with the employment history of the FDW. The employer may also verify the FDW's employment history in Singapore through WPOL using SingPass)</p>
 
-<div class="sub-label">C3 Feedback from previous employers in Singapore</div>
+<div class="sub-label"><span>C3</span><span>Feedback from previous employers in Singapore</span></div>
 <p style="font-size:10pt;margin-bottom:4px;">Feedback was/was not obtained by the EA from the previous employers. If feedback was obtained (attach testimonial if possible), please indicate the feedback in the table below:</p>
 <table class="emp">
   <thead><tr><th style="width:90px;">&nbsp;</th><th>Feedback</th></tr></thead>
@@ -731,20 +830,19 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
   </tbody>
 </table>
 
-<div class="sec-label" style="margin-top:10px;">(D) AVAILABILITY OF FDW TO BE INTERVIEWED BY PROSPECTIVE EMPLOYER</div>
-<div class="checkbox-row">${cbTick(false)}&nbsp;FDW is not available for interview</div>
-<div class="checkbox-row">${cbTick(true)}&nbsp;FDW can be interviewed by phone</div>
-<div class="checkbox-row">${cbTick(false)}&nbsp;FDW can be interviewed by video-conference</div>
-<div class="checkbox-row">${cbTick(false)}&nbsp;FDW can be interviewed in person</div>
+<div class="sec-label" style="margin-top:10px;"><span>(D)</span><span>AVAILABILITY OF FDW TO BE INTERVIEWED BY PROSPECTIVE EMPLOYER</span></div>
+<div class="checkbox-row">${cbTick(interviewOptions.includes("FDW is not available for interview"))}&nbsp;FDW is not available for interview</div>
+<div class="checkbox-row">${cbTick(interviewOptions.includes("FDW can be interviewed by phone"))}&nbsp;FDW can be interviewed by phone</div>
+<div class="checkbox-row">${cbTick(interviewOptions.includes("FDW can be interviewed by video-conference"))}&nbsp;FDW can be interviewed by video-conference</div>
+<div class="checkbox-row">${cbTick(interviewOptions.includes("FDW can be interviewed in person"))}&nbsp;FDW can be interviewed in person</div>
 
-<!-- ═══ PAGE BREAK → A-4 ═══ -->
+<!-- â•â•â• (E) OTHER REMARKS â•â•â• -->
 <div class="page-break">A-4</div>
 
-<!-- ═══ (E) OTHER REMARKS ═══ -->
-<div class="sec-label">(E) OTHER REMARKS</div>
+<div class="sec-label"><span>(E)</span><span>OTHER REMARKS</span></div>
 <div class="remarks-box" id="remarks-box">${esc(remarksText)}</div>
 
-<!-- ── Signatures ── -->
+<!-- â”€â”€ Signatures â”€â”€ -->
 <div class="sig-grid">
   <div>
     <div class="sig-line">${esc(maid.fullName)}<br/>FDW Name and Signature</div>
@@ -769,6 +867,12 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
 <div class="foot-item"><span class="foot-bullet">&#9632;</span><span>Do consider requesting for an FDW who has a proven ability to perform the chores you require, for example, performing household chores (especially if she is required to hang laundry from a high-rise unit), cooking and caring for young children or the elderly.</span></div>
 <div class="foot-item"><span class="foot-bullet">&#9632;</span><span>Do work together with the EA to ensure that a suitable FDW is matched to you according to your needs and requirements.</span></div>
 <div class="foot-item"><span class="foot-bullet">&#9632;</span><span>You may wish to pay special attention to your prospective FDW's employment history and feedback from the FDW's previous employer(s) before employing her.</span></div>
+
+<div class="contact-break"></div>
+<div class="agency-contact-sheet">
+  <img class="agency-logo" src="${esc(agencyLogo)}" alt="At The Agency logo" />
+  ${agencyDetailRows}
+</div>
 
 </body>
 </html>`;
@@ -929,7 +1033,7 @@ const exportMaidProfileViaCanvas = async (maid: MaidProfile): Promise<Blob | nul
     });
 
     const iframeDoc = iframe.contentDocument;
-    if (!iframeDoc) { document.body.removeChild(iframe); return false; }
+    if (!iframeDoc) { document.body.removeChild(iframe); return null; }
 
     const body = iframeDoc.body;
     iframe.style.height = `${body.scrollHeight + 200}px`;
@@ -937,13 +1041,29 @@ const exportMaidProfileViaCanvas = async (maid: MaidProfile): Promise<Blob | nul
     // Wait for all images (logo + profile photo) to fully load
     const images = Array.from(iframeDoc.images);
     await Promise.all(
-      images.map(
-        (img) => new Promise<void>((res) => {
-          if (img.complete) { res(); return; }
-          img.onload = () => res();
-          img.onerror = () => res();
-        })
-      )
+      images.map((img) => new Promise<void>((resolve) => {
+        let timeoutId = 0;
+        const settle = () => {
+          window.clearTimeout(timeoutId);
+          img.removeEventListener("load", settle);
+          img.removeEventListener("error", settle);
+          if (!img.naturalWidth && img.isConnected) {
+            if (img.classList.contains("agency-logo")) {
+              img.remove();
+            } else {
+              const fallback = iframeDoc.createElement("div");
+              fallback.className = "no-photo";
+              fallback.textContent = "Photo unavailable";
+              img.replaceWith(fallback);
+            }
+          }
+          resolve();
+        };
+        if (img.complete) { settle(); return; }
+        timeoutId = window.setTimeout(settle, 8000);
+        img.addEventListener("load", settle, { once: true });
+        img.addEventListener("error", settle, { once: true });
+      }))
     );
 
     // Allow fonts + layout to fully settle before measuring
@@ -953,13 +1073,40 @@ const exportMaidProfileViaCanvas = async (maid: MaidProfile): Promise<Blob | nul
     iframe.style.height = `${body.scrollHeight + 200}px`;
     await new Promise<void>((r) => requestAnimationFrame(() => r()));
 
-    // ── Find the static .page-break elements to learn the last break's position ──
-    const staticBreakEls = Array.from(
-      iframeDoc.querySelectorAll<HTMLElement>(".page-break")
-    );
+    // Match the reference form's page headers: the agency banner appears on
+    // its opening and A-4 pages. A-2/A-3 and any overflow pages retain the
+    // same top offset with a blank header area.
+    const staticBreakEls = Array.from(iframeDoc.querySelectorAll<HTMLElement>(".page-break"));
+    const headerTemplate = iframeDoc.querySelector<HTMLElement>(".agency-header");
+    const createContinuationHeader = () => {
+      const clone = headerTemplate?.cloneNode(true) as HTMLElement | undefined;
+      clone?.classList.add("continuation-header");
+      return clone;
+    };
+    const createContinuationSpacer = () => {
+      const spacer = iframeDoc.createElement("div");
+      spacer.className = "continuation-header-spacer";
+      const headerStyle = headerTemplate ? iframeDoc.defaultView?.getComputedStyle(headerTemplate) : null;
+      const height = (headerTemplate?.offsetHeight ?? 0) + (Number.parseFloat(headerStyle?.marginBottom ?? "0") || 0);
+      spacer.style.height = `${height}px`;
+      return spacer;
+    };
+    const placePageHeader = (marker: HTMLElement, pageIndex: number) => {
+      if (pageIndex === 3) {
+        const header = createContinuationHeader();
+        if (header) marker.after(header);
+      } else {
+        marker.after(createContinuationSpacer());
+      }
+    };
+    staticBreakEls.forEach((marker, index) => {
+      marker.textContent = "";
+      if (index > 0 && headerTemplate) {
+        placePageHeader(marker, index);
+      }
+    });
 
-    // The A-4 break is the last static one; we need its offsetTop so
-    // injectRemarksPageBreaks knows how much header space is consumed on page A-4.
+    // Header spacing is included when calculating overflow on the remarks page.
     const lastStaticBreak = staticBreakEls[staticBreakEls.length - 1];
     const lastStaticBreakTop = lastStaticBreak ? lastStaticBreak.offsetTop : 0;
 
@@ -969,28 +1116,39 @@ const exportMaidProfileViaCanvas = async (maid: MaidProfile): Promise<Blob | nul
     // ── Inject extra page-break markers if the remarks section is too long ──
     injectRemarksPageBreaks(iframeDoc, iframe, lastStaticBreakTop, extraPageIndexStart);
 
+    // Long remarks may create continuation pages. Keep the same blank top
+    // offset as the other continuation pages, without repeating the banner.
+    Array.from(iframeDoc.querySelectorAll<HTMLElement>(".page-break")).forEach((marker, index) => {
+      marker.textContent = "";
+      const next = marker.nextElementSibling;
+      const alreadyHasHeader = next?.classList.contains("continuation-header-spacer") || next?.classList.contains("agency-header");
+      if (index > 0 && !alreadyHasHeader && headerTemplate) {
+        placePageHeader(marker, index);
+      }
+    });
+
     // Allow layout to re-settle after any DOM injection
     await new Promise<void>((r) => setTimeout(r, 200));
     await new Promise<void>((r) => requestAnimationFrame(() => r()));
 
     // ── Re-query ALL .page-break elements (now includes injected overflow breaks) ──
     const pageBreakEls = Array.from(
-      iframeDoc.querySelectorAll<HTMLElement>(".page-break")
+      iframeDoc.querySelectorAll<HTMLElement>(".page-break, .contact-break")
     );
 
     const totalH = body.scrollHeight;
-    const sections: Array<{ top: number; bottom: number }> = [];
+    const sections: Array<{ top: number; bottom: number; isContactSheet: boolean }> = [];
 
     pageBreakEls.forEach((el, idx) => {
-      const top    = el.offsetTop;
+      const top    = idx === 0 ? 0 : el.offsetTop;
       const nextEl = pageBreakEls[idx + 1];
       const bottom = nextEl ? nextEl.offsetTop : totalH;
-      sections.push({ top, bottom });
+      sections.push({ top, bottom, isContactSheet: el.classList.contains("contact-break") });
     });
 
     // Fallback: treat entire body as one page if no markers found
     if (sections.length === 0) {
-      sections.push({ top: 0, bottom: totalH });
+      sections.push({ top: 0, bottom: totalH, isContactSheet: false });
     }
 
     // Capture the full body canvas at 2× scale
@@ -1000,6 +1158,7 @@ const exportMaidProfileViaCanvas = async (maid: MaidProfile): Promise<Blob | nul
       allowTaint: false,
       backgroundColor: "#ffffff",
       logging: false,
+      imageTimeout: 8000,
       width: A4_W_PX,
       windowWidth: A4_W_PX,
     });
@@ -1037,9 +1196,33 @@ const exportMaidProfileViaCanvas = async (maid: MaidProfile): Promise<Blob | nul
 
       const sliceData = sliceCanvas.toDataURL("image/jpeg", 0.95);
 
-      // Scale content to fit A4 width; cap height at A4 page height
-      const destH = Math.min((clampedSrcH / pxPerMm), A4_H_MM);
-      pdf.addImage(sliceData, "JPEG", 0, 0, A4_W_MM, destH);
+      // Fit each captured section into the printable area. Long pages used to
+      // be stretched to the full A4 height, where the fixed footer then
+      // covered the last lines (most visible on page A-4). Scale both axes
+      // together and center the result when a section exceeds that area.
+      const naturalHeightMm = clampedSrcH / pxPerMm;
+      const maxContentHeightMm = A4_H_MM - 27;
+      const contentScale = Math.min(1, maxContentHeightMm / naturalHeightMm);
+      const destW = A4_W_MM * contentScale;
+      const destH = naturalHeightMm * contentScale;
+      pdf.addImage(sliceData, "JPEG", (A4_W_MM - destW) / 2, 0, destW, destH);
+
+      // Footer and page labels are part of the supplied form and sit at the
+      // bottom of each biodata sheet. The final agency details sheet is blank
+      // below its contact block, matching the provided reference.
+      if (!section.isContactSheet) {
+        pdf.setFont("helvetica", "normal");
+        pdf.setTextColor(20, 20, 20);
+        pdf.setFontSize(9);
+        pdf.text(`A-${idx + 1}`, A4_W_MM / 2, A4_H_MM - 26, { align: "center" });
+        pdf.setFontSize(7.5);
+        pdf.text(
+          "Generated by rinzinagency.com",
+          A4_W_MM / 2,
+          A4_H_MM - 11,
+          { align: "center" },
+        );
+      }
     });
 
     pdf.setProperties({
@@ -1056,123 +1239,33 @@ const exportMaidProfileViaCanvas = async (maid: MaidProfile): Promise<Blob | nul
 };
 
 export const createMaidProfilePdf = async (maid: MaidProfile): Promise<Blob> => {
-  // Primary: render the MOM HTML biodata via canvas → jsPDF (same layout as print)
+  // All profiles use the same data-driven MOM form. Never reuse a filled
+  // candidate PDF as a template because it contains personal information.
   const canvasPdf = await exportMaidProfileViaCanvas(maid);
-  if (canvasPdf) return canvasPdf;
-
-  // Fallback: pdf-lib text export + HTML print window (original behaviour)
-  const { PDFDocument, StandardFonts, rgb } = await loadPdfLib();
-  const pdf = await PDFDocument.create();
-  pdf.setTitle(`${maid.fullName || maid.referenceCode} Bio-data`);
-  pdf.setSubject(`MAID_PROFILE_JSON_BASE64:${encodeBase64Utf8(JSON.stringify(buildImportPayloadWithPhoto(maid)))}`);
-  pdf.setCreator("Helped Maid Portal");
-  pdf.setProducer("Helped Maid Portal");
-
-  const font = await pdf.embedFont(StandardFonts.Helvetica);
-  const boldFont = await pdf.embedFont(StandardFonts.HelveticaBold);
-  const pageSize: [number, number] = [595.28, 841.89];
-  const margin = 42;
-  const lineHeight = 15;
-  const maxWidth = pageSize[0] - margin * 2;
-  let page = pdf.addPage(pageSize);
-  let y = pageSize[1] - margin;
-
-  const newPage = () => {
-    page = pdf.addPage(pageSize);
-    y = pageSize[1] - margin;
-  };
-
-  const drawWrapped = (text: string, size = 10, bold = false, color = rgb(0.12, 0.14, 0.18)) => {
-    const activeFont = bold ? boldFont : font;
-    const words = normalizeText(text).split(" ").filter(Boolean);
-    let line = "";
-
-    const commit = (value: string) => {
-      if (y < margin + lineHeight) newPage();
-      page.drawText(value, { x: margin, y, size, font: activeFont, color });
-      y -= lineHeight;
-    };
-
-    if (words.length === 0) {
-      commit("-");
-      return;
-    }
-
-    words.forEach((word) => {
-      const next = line ? `${line} ${word}` : word;
-      if (activeFont.widthOfTextAtSize(next, size) <= maxWidth) {
-        line = next;
-        return;
-      }
-      if (line) commit(line);
-      line = word;
-    });
-
-    if (line) commit(line);
-  };
-
-  page.drawText("Maid Bio-data", {
-    x: margin,
-    y,
-    size: 20,
-    font: boldFont,
-    color: rgb(0.07, 0.38, 0.3),
-  });
-  y -= 28;
-  page.drawText(`Generated ${new Date().toLocaleDateString("en-SG")}`, {
-    x: margin,
-    y,
-    size: 9,
-    font,
-    color: rgb(0.4, 0.44, 0.5),
-  });
-  y -= 22;
-
-  const primaryPhoto = getPrimaryPhoto(maid);
-  if (primaryPhoto) {
-    try {
-      const { bytes, mimeType } = dataUrlToBytes(primaryPhoto);
-      const image = mimeType.includes("png")
-        ? await pdf.embedPng(bytes)
-        : await pdf.embedJpg(bytes);
-      const scaled = image.scale(0.28);
-      page.drawImage(image, {
-        x: pageSize[0] - margin - scaled.width,
-        y: pageSize[1] - margin - scaled.height,
-        width: scaled.width,
-        height: scaled.height,
-      });
-    } catch {
-      // Ignore photo embedding failures and continue with text export.
-    }
-  }
-
-  getSectionRows(maid).forEach((section) => {
-    if (y < margin + 80) newPage();
-    page.drawText(section.title, {
-      x: margin,
-      y,
-      size: 13,
-      font: boldFont,
-      color: rgb(0.07, 0.38, 0.3),
-    });
-    y -= 18;
-
-    section.rows.forEach(([label, value]) => {
-      drawWrapped(`${label}: ${normalizeText(value) || "N/A"}`, 10, false);
-    });
-
-    y -= 8;
-  });
-
-  const bytes = await pdf.save({ useObjectStreams: false });
-  const exactBytes = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-  return new Blob([exactBytes], { type: "application/pdf" });
+  if (!canvasPdf) throw new Error("Could not render this maid bio-data form. Please retry the export.");
+  return canvasPdf;
 };
 
 export const exportMaidProfileToPdf = async (maid: MaidProfile) => {
   const blob = await createMaidProfilePdf(maid);
   downloadBlob(`${maid.referenceCode || maid.fullName}-bio-data.pdf`, blob);
+};
+
+export const openMaidProfilePdfPreview = async (maid: MaidProfile) => {
+  // Reserve the tab during the click gesture so browsers do not block it after
+  // the asynchronous PDF rendering finishes.
+  const previewWindow = window.open("about:blank", "_blank");
+  if (!previewWindow) throw new Error("Allow pop-ups to view the maid bio-data PDF.");
+
+  try {
+    previewWindow.document.title = `${maid.fullName || maid.referenceCode} Bio-data`;
+    previewWindow.document.body.textContent = "Preparing PDF preview…";
+    const blob = await createMaidProfilePdf(maid);
+    previewWindow.location.replace(URL.createObjectURL(blob));
+  } catch (error) {
+    previewWindow.close();
+    throw error;
+  }
 };
 
 export const exportMaidProfilesToPdf = async (maids: MaidProfile[]) => {

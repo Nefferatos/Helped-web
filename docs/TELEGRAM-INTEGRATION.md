@@ -59,6 +59,19 @@ a Telegram recipient.
 5. Configure the chatbot scenario to accept the update payload and call the
    existing Make AI Agent with Rinzin Agency's approved knowledge base. Keep
    passport/identity document collection on the secure applicant website.
+   For messages asking how to apply, the chatbot should direct applicants to
+   `https://rinzinagency.com/apply-as-maid` and tell them to complete the secure
+   online form there. This behavior is included in
+   `make/helped-telegram-chatbot.blueprint.json`; update the active Make
+   scenario after importing or editing the blueprint. The scenario now calls
+   `/api/knowledge/telegram-search` before the AI Agent. Configure
+   `YOUR-DOMAIN` and `TELEGRAM_AUTOMATION_SECRET` in both HTTP modules. Retrieval
+   resolves agency scope from the Telegram conversation and returns only active
+   Knowledge Library records tagged for the `applicant` audience. Tag approved
+   public recruitment FAQs, application steps, services, and contact details
+   for applicants in Agency Portal → Operations Center → Staff guide. Do not
+   tag internal procedures, private applicant records, or unverified fees as
+   applicant knowledge.
    When an AI response is ready, POST `{conversationId, chatId, message}` to
    `/api/telegram/automation/chat-reply` with the callback secret header. Make
    should progressively extract only relevant non-sensitive applicant fields
