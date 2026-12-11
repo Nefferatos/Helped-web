@@ -43,6 +43,7 @@ import type {
   SupportInquiryCategory,
   SupportPriority,
 } from "@/lib/chat";
+import type { MaidProfile } from "@/lib/maids";
 import { ChatAttachmentPreview } from "@/components/chat/ChatAttachmentPreview";
 import { streamSse } from "@/lib/sse";
 
@@ -79,6 +80,11 @@ function formatTime(iso: string) {
   if (diffDays === 1) return "Yesterday";
   if (diffDays < 7) return d.toLocaleDateString([], { weekday: "short" });
   return d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+function getBioDataDownload(message: string) {
+  const match = /^Bio-data downloaded\r?\nMaid: ([^\r\n]+)\r?\nReference: ([^\r\n]+)\s*$/.exec(message.trim());
+  return match ? { maidName: match[1], referenceCode: match[2] } : null;
 }
 
 function formatDateLabel(iso: string) {
@@ -375,108 +381,6 @@ function QuickReplyPanel({ onSelect }: { onSelect: (text: string) => void }) {
   );
 }
 
-/* â”€â”€â”€ Filter & Sort Bar â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
-
-function FilterPill({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
-  return (
-    <button
-      onClick={onClick}
-      className="rounded-full px-3.5 py-1.5 font-semibold transition-all"
-      style={
-        active
-          ? { fontSize: 13, background: "#0D6E56", color: "#fff" }
-          : { fontSize: 13, background: "#F8FAFC", color: "#6B7280", border: "1px solid #E5E7EB" }
-      }
-    >
-      {label}
-    </button>
-  );
-}
-
-function TypeFilterRow({ filter, setFilter }: { filter: FilterOption; setFilter: (f: FilterOption) => void }) {
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const scroll = (dir: "left" | "right") => {
-    if (scrollRef.current) scrollRef.current.scrollBy({ left: dir === "left" ? -100 : 100, behavior: "smooth" });
-  };
-  return (
-    <div className="flex items-center gap-1">
-      <button onClick={() => scroll("left")} className="flex-shrink-0 flex items-center justify-center rounded-lg transition-all hover:scale-105 active:scale-95"
-        style={{ width: 24, height: 24, background: "#F8FAFC", border: "1px solid #E5E7EB", color: "#6B7280" }}>
-        <ChevronDown className="h-3 w-3" style={{ transform: "rotate(90deg)" }} />
-      </button>
-      <div ref={scrollRef} className="asc-hscroll flex gap-1.5 flex-1" style={{ overflowX: "auto", paddingBottom: 2 }}>
-        {(["all", "unread", "support", "agency"] as FilterOption[]).map((f) => (
-          <div key={f} className="flex-shrink-0">
-            <FilterPill label={f.charAt(0).toUpperCase() + f.slice(1)} active={filter === f} onClick={() => setFilter(f)} />
-          </div>
-        ))}
-      </div>
-      <button onClick={() => scroll("right")} className="flex-shrink-0 flex items-center justify-center rounded-lg transition-all hover:scale-105 active:scale-95"
-        style={{ width: 24, height: 24, background: "#F8FAFC", border: "1px solid #E5E7EB", color: "#6B7280" }}>
-        <ChevronDown className="h-3 w-3" style={{ transform: "rotate(-90deg)" }} />
-      </button>
-    </div>
-  );
-}
-
-
-function StatusTabs({ value, onChange }: { value: StatusFilter; onChange: (value: StatusFilter) => void }) {
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const tabs: { value: StatusFilter; label: string }[] = [
-    { value: "ALL",             label: "All statuses" },
-    { value: "OPEN",            label: "Open" },
-    { value: "WAITING_SUPPORT", label: "Waiting support" },
-    { value: "WAITING_CLIENT",  label: "Waiting client" },
-    { value: "RESOLVED",        label: "Resolved" },
-    { value: "CLOSED",          label: "Closed" },
-  ];
-  const scroll = (dir: "left" | "right") => {
-    if (scrollRef.current) scrollRef.current.scrollBy({ left: dir === "left" ? -120 : 120, behavior: "smooth" });
-  };
-  return (
-    <div className="flex items-center gap-1">
-      <button
-        onClick={() => scroll("left")}
-        className="flex-shrink-0 flex items-center justify-center rounded-lg transition-all active:scale-95"
-        style={{ width: 24, height: 24, background: "#F8FAFC", border: "1px solid #E5E7EB", color: "#6B7280" }}
-      >
-        <ChevronDown className="h-3 w-3" style={{ transform: "rotate(90deg)" }} />
-      </button>
-      <div ref={scrollRef} className="asc-hscroll flex gap-1.5 flex-1" style={{ overflowX: "auto", paddingBottom: 2 }}>
-        {tabs.map((tab) => {
-          const cfg = tab.value !== "ALL" ? getStatusConfig(tab.value as SupportConversationStatus) : null;
-          const isActive = value === tab.value;
-          return (
-            <button
-              key={tab.value}
-              onClick={() => onChange(tab.value)}
-              className="rounded-full font-semibold flex items-center gap-1.5 flex-shrink-0 transition-colors"
-              style={
-                isActive
-                  ? { fontSize: 12, padding: "5px 12px", whiteSpace: "nowrap", background: cfg ? cfg.bg : "#E1F5EE", color: cfg ? cfg.color : "#0D6E56", border: `1.5px solid ${cfg ? cfg.dot : "#0D6E56"}`, fontWeight: 600 }
-                  : { fontSize: 12, padding: "5px 12px", whiteSpace: "nowrap", background: "#F8FAFC", color: "#6B7280", border: "1px solid #E5E7EB" }
-              }
-            >
-              {isActive && (
-                <span className="inline-block rounded-full flex-shrink-0"
-                  style={{ width: 6, height: 6, background: cfg ? cfg.dot : "#0D6E56" }} />
-              )}
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
-      <button
-        onClick={() => scroll("right")}
-        className="flex-shrink-0 flex items-center justify-center rounded-lg transition-all active:scale-95"
-        style={{ width: 24, height: 24, background: "#F8FAFC", border: "1px solid #E5E7EB", color: "#6B7280" }}
-      >
-        <ChevronDown className="h-3 w-3" style={{ transform: "rotate(-90deg)" }} />
-      </button>
-    </div>
-  );
-}
-
 /* â”€â”€â”€ Conversation list item â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
 function ConversationItem({
@@ -568,12 +472,36 @@ function ConversationItem({
 /* â”€â”€â”€ Message bubble â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
 function MessageBubble({ message, onCopy }: { message: ChatMessage; onCopy: (text: string) => void }) {
+  const [maidPhotoUrl, setMaidPhotoUrl] = useState("");
   const isOwn = message.senderRole === "agency";
   const isPending = Boolean(message._optimistic);
   const isBot = Boolean(message.isBot);
   const avatarName = normalizeAgencyDisplayName(isOwn ? (message.agencyName || message.senderName) : message.senderName) || (isOwn ? (message.agencyName || message.senderName) : message.senderName);
   const displaySenderName = normalizeAgencyDisplayName(message.senderName) || message.senderName;
   const avatarUrl = isOwn ? message.agencyProfileImageUrl : message.clientProfileImageUrl;
+  const bioDataDownload = getBioDataDownload(message.message);
+
+  useEffect(() => {
+    if (!bioDataDownload) {
+      setMaidPhotoUrl("");
+      return;
+    }
+    let active = true;
+    void fetch(`/api/maids/${encodeURIComponent(bioDataDownload.referenceCode)}`, {
+      headers: getAgencyAdminAuthHeaders(),
+    }).then(async (response) => {
+      const data = await response.json().catch(() => ({})) as { maid?: MaidProfile };
+      if (!response.ok || !data.maid || !active) return;
+      const maid = data.maid;
+      const photo = maid.photoThumbnailDataUrls?.[0]
+        || maid.photoPortraitDataUrls?.[0]
+        || maid.photoDataUrls?.[0]
+        || maid.photoDataUrl
+        || "";
+      setMaidPhotoUrl(photo);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [bioDataDownload?.referenceCode]);
 
   return (
     <div className={`asc-msg-row group flex items-end gap-2.5 ${isOwn ? "ml-auto flex-row-reverse" : ""}`}
@@ -596,7 +524,16 @@ function MessageBubble({ message, onCopy }: { message: ChatMessage; onCopy: (tex
             borderBottomRightRadius: isOwn ? 6 : undefined,
             borderBottomLeftRadius: isOwn ? undefined : 6,
           }}>
-          {message.message && <span className="leading-relaxed" style={{ fontSize: 14, wordBreak: "break-word", whiteSpace: "pre-wrap" }}>{message.message}</span>}
+          {bioDataDownload ? (
+            <div className="w-[min(320px,70vw)]">
+              <div className="mb-2 flex items-center gap-2 font-semibold text-slate-900"><span className="text-sky-700">↓</span> Bio-data downloaded</div>
+              <a href={adminPath(`/maid/${encodeURIComponent(bioDataDownload.referenceCode)}`)} className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-2.5 text-inherit no-underline hover:border-sky-300" aria-label={`Open ${bioDataDownload.maidName} in the agency portal`}>
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-sky-50 text-sm font-bold text-sky-700">{maidPhotoUrl ? <img src={maidPhotoUrl} alt={`${bioDataDownload.maidName} profile`} className="h-full w-full object-cover" /> : bioDataDownload.maidName.slice(0, 1).toUpperCase()}</span>
+                <span className="min-w-0"><span className="block truncate font-semibold text-sky-700">{bioDataDownload.maidName}</span><span className="block text-xs text-slate-600">Ref {bioDataDownload.referenceCode}</span></span>
+              </a>
+              <div className="mt-2 text-xs leading-5 text-slate-600">The client downloaded this maid’s bio-data and is interested in her.</div>
+            </div>
+          ) : message.message && <span className="leading-relaxed" style={{ fontSize: 14, wordBreak: "break-word", whiteSpace: "pre-wrap" }}>{message.message}</span>}
           {message.attachments?.map((attachment, index) => <ChatAttachmentPreview key={`${message.id}-${index}`} attachment={attachment} viewer="admin" />)}
 
           {/* Copy button */}
@@ -1055,37 +992,6 @@ const AdminSupportChat = () => {
     navigator.clipboard.writeText(text).then(() => toast.success("Copied!")).catch(() => toast.error("Copy failed"));
   };
 
-  const updateConversationMeta = useCallback(async (payload: {
-    status?: SupportConversationStatus;
-    category?: SupportInquiryCategory;
-    priority?: SupportPriority;
-  }) => {
-    if (!activeConversation) return;
-    try {
-      setIsUpdatingMeta(true);
-      const response = await fetch(
-        `/api/chats/admin/${activeConversation.clientId}?${buildQueryString(activeConversation)}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
-          body: JSON.stringify(payload),
-        },
-      );
-      const data = await readSafeJson<{ conversation?: Partial<AdminConversation>; error?: string }>(response);
-      if (!response.ok || !data.conversation) throw new Error(data.error || "Failed to update");
-      setConversations((prev) =>
-        prev.map((item) =>
-          item.key === activeConversation.key
-            ? { ...item, ...data.conversation, assignedAdminName: admin?.username || admin?.agencyName || item.assignedAdminName, assignedAdminId: admin?.id || item.assignedAdminId }
-            : item,
-        ),
-      );
-      toast.success("Updated");
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to update");
-    } finally { setIsUpdatingMeta(false); }
-  }, [activeConversation, admin]);
-
   const sendText = useCallback(async (rawText: string, files: File[] = []) => {
     if (!activeConversation) return;
     const messageText = rawText.trim();
@@ -1364,33 +1270,6 @@ const AdminSupportChat = () => {
                 />
               </div>
 
-              <div>
-                <p className="font-bold uppercase tracking-widest mb-2" style={{ fontSize: 11, color: "#6B7280" }}>Status</p>
-                <StatusTabs value={statusFilter} onChange={setStatusFilter} />
-              </div>
-
-              {/* Filter pills */}
-              <div>
-                <p className="font-bold uppercase tracking-widest mb-2" style={{ fontSize: 11, color: "#6B7280" }}>Type</p>
-                <TypeFilterRow filter={filter} setFilter={setFilter} />
-              </div>
-
-              {/* Sort */}
-              <div className="relative">
-                <SlidersHorizontal className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 pointer-events-none" style={{ color: "#6b7280" }} />
-                <select
-                  value={sort}
-                  onChange={(e) => setSort(e.target.value as SortOption)}
-                  className="asc-meta-select h-9 w-full rounded-xl pl-9 pr-8"
-                  style={{ fontSize: 13, fontWeight: 600, border: "1px solid #E5E7EB", background: "#F8FAFC", color: "#111827" }}
-                >
-                  <option value="newest">Newest first</option>
-                  <option value="unread">Unread first</option>
-                  <option value="name">Name A-Z</option>
-                  <option value="oldest">Oldest first</option>
-                </select>
-                <ChevronDown className="absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 pointer-events-none" style={{ color: "#6b7280" }} />
-              </div>
             </div>
 
             {/* List */}
@@ -1486,83 +1365,6 @@ const AdminSupportChat = () => {
                 <p className="font-medium" style={{ fontSize: 14, color: "#6B7280" }}>Select a conversation to begin</p>
               )}
             </div>
-
-            {/* Meta bar */}
-            {activeConversation && (
-              <div className="flex-shrink-0 grid gap-2.5 px-5 py-3 sm:grid-cols-2 xl:grid-cols-4"
-                style={{ borderBottom: "1px solid #E5E7EB", background: "#fbfbfe" }}>
-
-                <MetaCard icon={<CircleDot className="h-3.5 w-3.5" />} label="Status">
-                  <div className="relative">
-                    <div className="absolute left-3 top-1/2 -translate-y-1/2 w-2 h-2 rounded-full pointer-events-none"
-                      style={{ background: statusCfg.dot }} />
-                    <select
-                      value={activeConversation.status ?? "OPEN"}
-                      disabled={isUpdatingMeta}
-                      onChange={(e) => void updateConversationMeta({ status: e.target.value as SupportConversationStatus })}
-                      className="asc-meta-select w-full rounded-xl border pl-7 pr-3 py-2"
-                      style={{ fontSize: 12.5, fontWeight: 600, borderColor: "#E5E7EB", background: statusCfg.bg, color: statusCfg.color }}>
-                      {["OPEN","WAITING_SUPPORT","WAITING_CLIENT","RESOLVED","CLOSED"].map((s) => (
-                        <option key={s} value={s}>{s.replace(/_/g," ")}</option>
-                      ))}
-                    </select>
-                  </div>
-                </MetaCard>
-
-                <MetaCard icon={<Tag className="h-3.5 w-3.5" />} label="Category">
-                  <select
-                    value={activeConversation.category ?? "General Inquiry"}
-                    disabled={isUpdatingMeta}
-                    onChange={(e) => void updateConversationMeta({ category: e.target.value as SupportInquiryCategory })}
-                    className="asc-meta-select w-full rounded-xl border px-3 py-2"
-                    style={{ fontSize: 12.5, fontWeight: 600, borderColor: "#E5E7EB", background: "#F8FAFC", color: "#111827" }}>
-                    {["Booking Concern","Payment Concern","Contract Concern","Maid Replacement","Technical Support","General Inquiry"].map((c) => (
-                      <option key={c} value={c}>{c}</option>
-                    ))}
-                  </select>
-                </MetaCard>
-
-                <MetaCard icon={<ShieldAlert className="h-3.5 w-3.5" />} label="Priority">
-                  <div className="relative">
-                    <div className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">
-                      <span aria-hidden="true" style={{ display: "inline-block", width: 7, height: 7, borderRadius: "50%", background: priorityCfg.color }} />
-                    </div>
-                    <select
-                      value={activeConversation.priority ?? "MEDIUM"}
-                      disabled={isUpdatingMeta}
-                      onChange={(e) => void updateConversationMeta({ priority: e.target.value as SupportPriority })}
-                      className="asc-meta-select w-full rounded-xl border pl-7 pr-3 py-2"
-                      style={{ fontSize: 12.5, fontWeight: 600, borderColor: "#E5E7EB", background: priorityCfg.bg, color: priorityCfg.color }}>
-                      {["LOW","MEDIUM","HIGH","URGENT"].map((p) => (
-                        <option key={p} value={p}>{p}</option>
-                      ))}
-                    </select>
-                  </div>
-                </MetaCard>
-
-                <MetaCard icon={<UserCheck className="h-3.5 w-3.5" />} label="Owner">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-bold" style={{ fontSize: 12.5, color: "#111827" }}>
-                        {activeConversation.assignedAdminName || admin?.username || admin?.agencyName || "Unassigned"}
-                      </p>
-                      <p className="truncate mt-0.5" style={{ fontSize: 11, color: "#6B7280" }}>
-                        {activeConversation.subject || "Trackable inquiry"}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={isUpdatingMeta}
-                      onClick={() => void updateConversationMeta({ status: "RESOLVED" })}
-                      className="flex-shrink-0 inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-semibold transition-all hover:opacity-90 disabled:opacity-50"
-                      style={{ fontSize: 11, color: "#ffffff", background: "#0D6E56" }}>
-                      <CheckCircle2 className="h-3 w-3" style={{ color: "#ffffff" }} />
-                      Resolve
-                    </button>
-                  </div>
-                </MetaCard>
-              </div>
-            )}
 
             {/* Messages */}
             <div ref={scrollRef} onScroll={handleMessagesScroll}

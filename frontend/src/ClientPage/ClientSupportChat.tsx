@@ -154,7 +154,7 @@ const detectTopicIntent = (topic?: TopicOption | null) => {
 const compactWhitespace = (value: string) => value.replace(/\s+/g, " ").trim();
 
 const getBioDataDownload = (message: string) => {
-  const match = /^Bio-data downloaded\nMaid: ([^\n]+)\nReference: ([^\n]+)$/.exec(message);
+  const match = /^Bio-data downloaded\r?\nMaid: ([^\r\n]+)\r?\nReference: ([^\r\n]+)\s*$/.exec(message.trim());
   return match ? { maidName: match[1], referenceCode: match[2] } : null;
 };
 
