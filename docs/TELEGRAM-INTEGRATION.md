@@ -23,6 +23,7 @@ a Telegram recipient.
    npx wrangler secret put TELEGRAM_AUTOMATION_SECRET
    npx wrangler secret put MAKE_TELEGRAM_BROADCAST_WEBHOOK_URL
    npx wrangler secret put MAKE_TELEGRAM_CHATBOT_WEBHOOK_URL
+   npx wrangler secret put MAKE_WEBHOOK_URL_MEDIA_TRANSCRIBE
    ```
 
    Use a random webhook secret (1–256 characters, Telegram's allowed
@@ -81,6 +82,13 @@ a Telegram recipient.
    handover through `/api/telegram/automation/handover`; admins can also set a
    conversation to `human`, which suppresses automatic AI webhook dispatch
    until resumed.
+   Voice and audio messages are downloaded by the Worker, temporarily stored in
+   the private media bucket, and sent to the configured Make transcription
+   scenario before the transcript is passed to this chatbot. Activate
+   `helped-media-transcription.blueprint.json` and set its webhook URL as
+   `MAKE_WEBHOOK_URL_MEDIA_TRANSCRIBE`. Telegram's Bot API currently supports
+   downloads up to 20 MB. Temporary audio is deleted from private storage after
+   transcription; the transcript remains in the Telegram conversation history.
 6. Exercise `/start`, a normal inbound message, `/stop`, bot status, and one
    tightly scoped broadcast with a test subscriber. Verify callback records
    in broadcast logs and conversation messages before widening delivery.

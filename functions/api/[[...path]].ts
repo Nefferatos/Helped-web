@@ -10347,11 +10347,23 @@ app.patch(
   "/api/maids/reorder",
   requireAgencyAdminAuth,
   safeApi(async (c) => {
-    const body = await parseBody<{ referenceCodes?: unknown }>(c.req.raw);
-    if (!Array.isArray(body?.referenceCodes) || body.referenceCodes.length < 2 || body.referenceCodes.length > 2000 || body.referenceCodes.some((reference) => typeof reference !== "string")) {
+    const body = await parseBody<{
+      referenceCodes?: unknown;
+      move?: { referenceCode?: unknown; targetPage?: unknown; visibility?: unknown; search?: unknown; pageSize?: unknown };
+    }>(c.req.raw);
+    const move = body?.move;
+    const isPageMove = Boolean(move);
+    if (isPageMove && (
+      typeof move?.referenceCode !== "string" || !normalizeReferenceCode(move.referenceCode)
+      || !Number.isInteger(move.targetPage) || Number(move.targetPage) < 1
+      || !["public", "hidden"].includes(String(move.visibility))
+      || !Number.isInteger(move.pageSize) || Number(move.pageSize) < 1 || Number(move.pageSize) > 100
+      || (move.search !== undefined && typeof move.search !== "string")
+    )) return c.json({ error: "The destination page request is invalid. Refresh and try again." }, 400);
+    if (!isPageMove && (!Array.isArray(body?.referenceCodes) || body.referenceCodes.length < 2 || body.referenceCodes.length > 2000 || body.referenceCodes.some((reference) => typeof reference !== "string"))) {
       return c.json({ error: "referenceCodes must contain 2 to 2000 maid references" }, 400);
     }
-    const referenceCodes = body.referenceCodes.map((reference) => normalizeReferenceCode(reference as string));
+    const referenceCodes = isPageMove ? [] : (body!.referenceCodes as string[]).map((reference) => normalizeReferenceCode(reference));
     if (referenceCodes.some((reference) => !reference) || new Set(referenceCodes).size !== referenceCodes.length) {
       return c.json({ error: "Maid references must be unique and non-empty" }, 400);
     }
@@ -10366,9 +10378,11 @@ app.patch(
         view_row_id?: number;
         agency_id: number;
         reference_code: string;
+        full_name?: string;
+        is_public?: boolean;
         updated_at?: string;
       }>(config, normalizedStorage ? "helped_maids" : "app_maids", {
-        select: normalizedStorage ? "record_id,agency_id,reference_code,updated_at" : "view_row_id,agency_id,reference_code,updated_at",
+        select: normalizedStorage ? "record_id,agency_id,reference_code,full_name,is_public,updated_at" : "view_row_id,agency_id,reference_code,full_name,is_public,updated_at",
         // Legacy records may have a NULL agency_id; the maid list normalizes
         // those to agency 1. Read the same set here and apply that fallback
         // locally so visible cards remain draggable.
@@ -10389,13 +10403,33 @@ app.patch(
       // behavior here because app_maids can expose more than one row for a
       // profile after legacy imports.
       const current = [...new Map(sortedRows.map((maid) => [normalizeReferenceCode(maid.reference_code), maid])).values()];
+      if (isPageMove) {
+        const requestedRef = normalizeReferenceCode(move!.referenceCode as string);
+        const query = String(move!.search || "").trim().toLowerCase();
+        const matching = current.filter((maid) =>
+          (String(move!.visibility) === "public" ? Boolean(maid.is_public) : !maid.is_public)
+          && (!query || `${maid.full_name || ""} ${maid.reference_code}`.toLowerCase().includes(query)),
+        );
+        const sourceIndex = matching.findIndex((maid) => normalizeReferenceCode(maid.reference_code) === requestedRef);
+        if (sourceIndex < 0) return c.json({ error: "The dragged maid is no longer in this list. Refresh and try again." }, 409);
+        const [source] = matching.splice(sourceIndex, 1);
+        const targetIndex = Math.min((Number(move!.targetPage) - 1) * Number(move!.pageSize), matching.length);
+        matching.splice(targetIndex, 0, source);
+        const matchingPositions = current.flatMap((maid, index) =>
+          (String(move!.visibility) === "public" ? Boolean(maid.is_public) : !maid.is_public)
+          && (!query || `${maid.full_name || ""} ${maid.reference_code}`.toLowerCase().includes(query)) ? [index] : [],
+        );
+        matchingPositions.forEach((position, index) => { current[position] = matching[index]; });
+      }
       const references = new Set(referenceCodes);
-      const positions = current.flatMap((maid, index) => references.has(normalizeReferenceCode(maid.reference_code)) ? [index] : []);
+      const positions = isPageMove ? [] : current.flatMap((maid, index) => references.has(normalizeReferenceCode(maid.reference_code)) ? [index] : []);
       if (positions.length !== referenceCodes.length) return c.json({ error: "The selected maid list changed. Refresh and try again." }, 409);
-      const canonicalByReference = new Map(current.map((maid) => [normalizeReferenceCode(maid.reference_code), maid.reference_code]));
-      const orderedReferences = referenceCodes.map((reference) => canonicalByReference.get(reference)!);
       const reordered = [...current];
-      positions.forEach((position, index) => { reordered[position] = current.find((maid) => maid.reference_code === orderedReferences[index])!; });
+      if (!isPageMove) {
+        const canonicalByReference = new Map(current.map((maid) => [normalizeReferenceCode(maid.reference_code), maid.reference_code]));
+        const orderedReferences = referenceCodes.map((reference) => canonicalByReference.get(reference)!);
+        positions.forEach((position, index) => { reordered[position] = current.find((maid) => maid.reference_code === orderedReferences[index])!; });
+      }
       const orderRows = reordered.map((maid, index) => ({
         app_id: config.rowId,
         agency_id: Number(maid.agency_id) || agencyId,
@@ -10411,6 +10445,24 @@ app.patch(
     const agencyMaids = data.maids
       .filter((maid) => (Number(maid.agencyId) || 1) === agencyId)
       .sort((left, right) => (left.sortOrder ?? 0) - (right.sortOrder ?? 0) || new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime());
+    if (isPageMove) {
+      const requestedRef = normalizeReferenceCode(move!.referenceCode as string);
+      const query = String(move!.search || "").trim().toLowerCase();
+      const matching = agencyMaids.filter((maid) =>
+        (String(move!.visibility) === "public" ? maid.isPublic : !maid.isPublic)
+        && (!query || `${maid.fullName} ${maid.referenceCode}`.toLowerCase().includes(query)),
+      );
+      const sourceIndex = matching.findIndex((maid) => normalizeReferenceCode(maid.referenceCode) === requestedRef);
+      if (sourceIndex < 0) return c.json({ error: "The dragged maid is no longer in this list. Refresh and try again." }, 409);
+      const [source] = matching.splice(sourceIndex, 1);
+      const targetIndex = Math.min((Number(move!.targetPage) - 1) * Number(move!.pageSize), matching.length);
+      matching.splice(targetIndex, 0, source);
+      const positions = agencyMaids.flatMap((maid, index) =>
+        (String(move!.visibility) === "public" ? maid.isPublic : !maid.isPublic)
+        && (!query || `${maid.fullName} ${maid.referenceCode}`.toLowerCase().includes(query)) ? [index] : [],
+      );
+      positions.forEach((position, index) => { agencyMaids[position] = matching[index]; });
+    }
     const requested = new Set(referenceCodes);
     const positions = agencyMaids.flatMap((maid, index) => requested.has(normalizeReferenceCode(maid.referenceCode)) ? [index] : []);
     if (positions.length !== referenceCodes.length) return c.json({ error: "The selected maid list changed. Refresh and try again." }, 409);
@@ -29549,15 +29601,136 @@ app.post("/api/telegram/broadcasts", requireAgencyAdminAuth, async (c) => {
   }
 });
 
+type TelegramVoiceUpdateContext = {
+  agencyId: number;
+  conversationId: string;
+  chatId: string;
+  telegramUserId: string;
+  messageId: string;
+  fileId: string;
+  fileSize?: number;
+  mimeType?: string;
+  languageCode?: string | null;
+};
+
+const processTelegramVoiceMessage = async (env: Bindings, input: TelegramVoiceUpdateContext) => {
+  const botToken = env.TELEGRAM_BOT_TOKEN?.trim();
+  const transcribeUrl = env.MAKE_WEBHOOK_URL_MEDIA_TRANSCRIBE?.trim();
+  const storageConfig = getExternalSyncStorageConfig(env);
+  const appDataConfig = getSupabaseAppDataConfig(env);
+  const sendNotice = async (message: string) => sendTelegramReferralPrompt(env, input.chatId, message);
+
+  if (!botToken || !transcribeUrl || !storageConfig || !appDataConfig) {
+    await sendNotice("Sorry, I can’t process voice messages right now. Please send your question as text.");
+    return;
+  }
+  if (input.fileSize !== undefined && (input.fileSize < 1 || input.fileSize > 20 * 1024 * 1024)) {
+    await sendNotice("That voice message is too large for me to process. Please send one under 20 MB or type your question.");
+    return;
+  }
+
+  let jobId: string | null = null;
+  let uploadedObjectPath: string | null = null;
+  try {
+    const fileInfoResponse = await fetch(`https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(input.fileId)}`, { signal: AbortSignal.timeout(10_000) });
+    const fileInfo = await fileInfoResponse.json() as { ok?: boolean; description?: string; result?: { file_path?: string; file_size?: number } };
+    const filePath = fileInfo.result?.file_path;
+    const fileSize = fileInfo.result?.file_size ?? input.fileSize;
+    if (!fileInfoResponse.ok || !fileInfo.ok || !filePath) throw new Error(fileInfo.description || "Telegram could not prepare the voice message");
+    if (fileSize !== undefined && (fileSize < 1 || fileSize > 20 * 1024 * 1024)) {
+      await sendNotice("That voice message is too large for me to process. Please send one under 20 MB or type your question.");
+      return;
+    }
+
+    const encodedPath = filePath.split("/").map(encodeURIComponent).join("/");
+    const audioResponse = await fetch(`https://api.telegram.org/file/bot${botToken}/${encodedPath}`, { signal: AbortSignal.timeout(20_000) });
+    if (!audioResponse.ok) throw new Error("Telegram voice message download failed");
+    const audioBytes = await audioResponse.arrayBuffer();
+    if (!audioBytes.byteLength || audioBytes.byteLength > 20 * 1024 * 1024) {
+      await sendNotice("That voice message is too large for me to process. Please send one under 20 MB or type your question.");
+      return;
+    }
+
+    const mimeType = input.mimeType?.startsWith("audio/") ? input.mimeType : "audio/ogg";
+    const audioFile = new File([audioBytes], `telegram-voice-${input.messageId || crypto.randomUUID()}.ogg`, { type: mimeType });
+    const { objectPath, storageRef } = await uploadOperationFileToPrivateStorage(storageConfig, audioFile, input.agencyId, "media-transcription");
+    uploadedObjectPath = objectPath;
+    jobId = crypto.randomUUID();
+    await persistExternalSyncJob(appDataConfig, {
+      id: jobId,
+      agencyId: input.agencyId,
+      provider: "MAKE_MEDIA",
+      action: "transcribe_telegram_voice",
+      payload: { storageRef, source: "telegram", conversationId: input.conversationId, telegramMessageId: input.messageId },
+    });
+
+    const transcription = await postExternalSyncWebhook(transcribeUrl, {
+      agencyId: input.agencyId,
+      storageRef,
+      mediaUrl: await createExternalSyncSignedUrl(storageConfig, objectPath),
+      syncJobId: jobId,
+    });
+    const transcript = toTrimmedString(transcription.transcript ?? transcription.text).slice(0, 4000);
+    if (!transcript) throw new Error("The transcription service returned no text");
+    await finishExternalSyncJob(appDataConfig, jobId, "COMPLETED", { transcriptLength: transcript.length });
+
+    const applicantMessage = `[Voice message transcript] ${transcript}`;
+    const loggedMessage = await telegramDbRequest(env, "telegram_messages", {
+      method: "POST",
+      body: JSON.stringify({ conversation_id: input.conversationId, sender_type: "applicant", message_text: applicantMessage, telegram_message_id: input.messageId || null }),
+    });
+    if (!loggedMessage.ok) throw new Error("Could not save the voice transcript to the conversation");
+
+    const referralResult = await handleTelegramReferralMessage(env, input.agencyId, input.chatId, input.messageId, transcript);
+    if (referralResult.handled && referralResult.reply) {
+      await sendTelegramReferralPrompt(env, input.chatId, referralResult.reply);
+      const loggedReply = await telegramDbRequest(env, "telegram_messages", {
+        method: "POST",
+        body: JSON.stringify({ conversation_id: input.conversationId, sender_type: "ai", message_text: referralResult.reply }),
+      });
+      if (!loggedReply.ok) console.warn("Telegram voice referral reply was sent but could not be added to conversation history");
+      return;
+    }
+
+    const conversationResponse = await telegramDbRequest(env, `telegram_conversations?id=eq.${encodeURIComponent(input.conversationId)}&select=conversation_status&limit=1`);
+    const conversations = conversationResponse.ok ? await conversationResponse.json() as Array<{ conversation_status: string }> : [];
+    const subscriberResponse = await telegramDbRequest(env, `telegram_subscribers?agency_id=eq.${input.agencyId}&telegram_chat_id=eq.${encodeURIComponent(input.chatId)}&select=consent_status&limit=1`);
+    const subscribers = subscriberResponse.ok ? await subscriberResponse.json() as Array<{ consent_status: string }> : [];
+    if (subscribers[0]?.consent_status !== "active" || conversations[0]?.conversation_status === "human") return;
+    const chatbotUrl = env.MAKE_TELEGRAM_CHATBOT_WEBHOOK_URL?.trim();
+    if (!chatbotUrl) return;
+    const aiResponse = await fetch(chatbotUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scenario: "telegram_chatbot", agencyId: input.agencyId, conversationId: input.conversationId, chatId: input.chatId, telegramUserId: input.telegramUserId, message: transcript, languageCode: input.languageCode || null }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!aiResponse.ok) throw new Error(`Make chatbot webhook responded ${aiResponse.status}`);
+  } catch (error) {
+    if (jobId) await finishExternalSyncJob(appDataConfig, jobId, "FAILED", { error: errMsg(error) }).catch((persistError) => console.error("Could not mark Telegram voice transcription failed", errMsg(persistError)));
+    console.error("Telegram voice message processing failed:", errMsg(error));
+    await sendNotice("Sorry, I couldn’t understand that voice message. Please try again or send your question as text.");
+  } finally {
+    if (uploadedObjectPath) {
+      const encodedPath = uploadedObjectPath.split("/").map(encodeURIComponent).join("/");
+      await fetch(`${storageConfig.baseUrl}/storage/v1/object/${encodeURIComponent(storageConfig.bucket)}/${encodedPath}`, {
+        method: "DELETE",
+        headers: supabaseStorageHeaders(storageConfig),
+      }).catch((error) => console.warn("Could not remove temporary Telegram voice upload", errMsg(error)));
+    }
+  }
+};
+
 app.post("/api/telegram/webhook", async (c) => {
   const secret = c.env.TELEGRAM_WEBHOOK_SECRET?.trim();
   if (!secret || c.req.header("x-telegram-bot-api-secret-token") !== secret) return c.json({ error: "Unauthorized" }, 401);
-  const update = await parseBody<{ message?: { message_id?: number; text?: string; chat?: { id?: number; type?: string }; from?: { id?: number; username?: string; first_name?: string; language_code?: string } } }>(c.req.raw);
+  const update = await parseBody<{ message?: { message_id?: number; text?: string; voice?: { file_id?: string; file_size?: number; mime_type?: string }; audio?: { file_id?: string; file_size?: number; mime_type?: string }; chat?: { id?: number; type?: string }; from?: { id?: number; username?: string; first_name?: string; language_code?: string } } }>(c.req.raw);
   const message = update?.message;
   const chat = message?.chat;
   const sender = message?.from;
   if (!chat?.id || chat.type !== "private" || !sender?.id) return c.json({ ok: true });
   const text = message?.text?.trim() || "";
+  const voice = message?.voice || message?.audio;
   let agencyId = 1;
   let invitedLead: AtsReferralLeadRecord | null = null;
   const startPayload = text.match(/^\/start(?:@\w+)?\s+([A-Za-z0-9_-]{1,64})$/i)?.[1];
@@ -29601,7 +29774,19 @@ app.post("/api/telegram/webhook", async (c) => {
     const subscriptionRows = subscriptionResponse.ok ? await subscriptionResponse.json() as Array<{ consent_status: string }> : [];
     const consentActive = subscriptionRows[0]?.consent_status === "active";
     const conversation = conversations[0];
-    if (conversation && text && !/^\/(start|stop)(?:\s|$)/i.test(text)) {
+    if (conversation && voice?.file_id && !text) {
+      runChatBackgroundTask(c, processTelegramVoiceMessage(c.env, {
+        agencyId,
+        conversationId: conversation.id,
+        chatId: String(chat.id),
+        telegramUserId: String(sender.id),
+        messageId: String(message?.message_id || ""),
+        fileId: voice.file_id,
+        fileSize: voice.file_size,
+        mimeType: voice.mime_type,
+        languageCode: sender.language_code || null,
+      }));
+    } else if (conversation && text && !/^\/(start|stop)(?:\s|$)/i.test(text)) {
       await telegramDbRequest(c.env, "telegram_messages", { method: "POST", body: JSON.stringify({ conversation_id: conversation.id, sender_type: "applicant", message_text: text, telegram_message_id: message?.message_id ? String(message.message_id) : null }) });
       const referralResult = await handleTelegramReferralMessage(c.env, agencyId, String(chat.id), String(message?.message_id || ""), text);
       if (referralResult.handled && referralResult.reply) {

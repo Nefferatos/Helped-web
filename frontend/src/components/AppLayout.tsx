@@ -73,7 +73,7 @@ function useIsDesktop(breakpoint = 1024) {
 
 const navItems = [
   {
-    label: "Home",
+    label: "Dashboard",
     path: adminPath("/dashboard"),
     icon: LayoutDashboard,
     iconBg: "linear-gradient(145deg, #6EE7B7, #059669)",

@@ -1197,38 +1197,18 @@ const EditMaids = () => {
 
     setIsSavingMaidOrder(true);
     try {
-      const firstPage = Math.min(page, targetPage);
-      const lastPage = Math.max(page, targetPage);
-      const pages = await Promise.all(Array.from({ length: lastPage - firstPage + 1 }, async (_, offset) => {
-        const pageNumber = firstPage + offset;
-        if (pageNumber === page) return { pageNumber, maids };
-
-        const params = new URLSearchParams({ visibility, page: String(pageNumber), pageSize: String(PAGE_SIZE), noPhotos: "1" });
-        if (debouncedSearch) params.set("search", debouncedSearch);
-        const response = await fetch(`/api/maids?${params.toString()}`, {
-          headers: { ...getAgencyAdminAuthHeaders() },
-        });
-        const data = await readSafeJson<{ error?: string; maids?: MaidProfile[] }>(response);
-        if (!response.ok || !data.maids) throw new Error(data.error || `Could not load page ${pageNumber}`);
-        return { pageNumber, maids: data.maids };
-      }));
-
-      const ordered = pages
-        .sort((left, right) => left.pageNumber - right.pageNumber)
-        .flatMap((entry) => entry.maids);
-      const sourceIndex = ordered.findIndex((maid) => maid.referenceCode === sourceReferenceCode);
-      if (sourceIndex < 0) throw new Error("The dragged maid is no longer in this list. Refresh and try again.");
-
-      const [source] = ordered.splice(sourceIndex, 1);
-      const targetIndex = Math.min((targetPage - firstPage) * PAGE_SIZE, ordered.length);
-      ordered.splice(targetIndex, 0, source);
-      const referenceCodes = ordered.map((maid) => maid.referenceCode);
-      if (referenceCodes.length < 2) return;
-
       const response = await fetch("/api/maids/reorder", {
         method: "PATCH",
         headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
-        body: JSON.stringify({ referenceCodes }),
+        body: JSON.stringify({
+          move: {
+            referenceCode: sourceReferenceCode,
+            targetPage,
+            visibility,
+            search: debouncedSearch,
+            pageSize: PAGE_SIZE,
+          },
+        }),
       });
       const data = await readSafeJson<{ error?: string }>(response);
       if (!response.ok) throw new Error(data.error || "Could not move maid to that page");

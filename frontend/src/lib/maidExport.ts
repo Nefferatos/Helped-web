@@ -254,7 +254,7 @@ const downloadBytes = (filename: string, bytes: Uint8Array, mimeType: string) =>
  *  left bearing on the checkmark does not push the glyph left in html2canvas. */
 const cbTick = (checked: boolean) =>
   checked
-    ? `<span class="cb checked"><span></span></span>`
+    ? `<span class="cb checked"><span>&#10003;</span></span>`
     : `<span class="cb"><span></span></span>`;
 
 // ── MOM A4 Bio-data HTML builder ───────────────────────────────────────────
@@ -825,8 +825,8 @@ ${agencyHeader}
 <table class="emp">
   <thead><tr><th style="width:90px;">&nbsp;</th><th>Feedback</th></tr></thead>
   <tbody>
-    <tr><td style="padding:4px 6px;">Employer 1</td><td style="min-height:36px;">&nbsp;</td></tr>
-    <tr><td style="padding:4px 6px;">Employer 2</td><td style="min-height:36px;">&nbsp;</td></tr>
+    <tr style="height:48px;"><td style="padding:4px 6px;">Employer 1</td><td>&nbsp;</td></tr>
+    <tr style="height:48px;"><td style="padding:4px 6px;">Employer 2</td><td>&nbsp;</td></tr>
   </tbody>
 </table>
 
@@ -1073,9 +1073,9 @@ const exportMaidProfileViaCanvas = async (maid: MaidProfile): Promise<Blob | nul
     iframe.style.height = `${body.scrollHeight + 200}px`;
     await new Promise<void>((r) => requestAnimationFrame(() => r()));
 
-    // Match the reference form's page headers: the agency banner appears on
-    // its opening and A-4 pages. A-2/A-3 and any overflow pages retain the
-    // same top offset with a blank header area.
+    // The supplied five-page reference repeats the agency banner at the top
+    // of each of its four biodata pages. Keep the same header height on all
+    // continuation pages so each page starts at the same vertical position.
     const staticBreakEls = Array.from(iframeDoc.querySelectorAll<HTMLElement>(".page-break"));
     const headerTemplate = iframeDoc.querySelector<HTMLElement>(".agency-header");
     const createContinuationHeader = () => {
@@ -1083,26 +1083,14 @@ const exportMaidProfileViaCanvas = async (maid: MaidProfile): Promise<Blob | nul
       clone?.classList.add("continuation-header");
       return clone;
     };
-    const createContinuationSpacer = () => {
-      const spacer = iframeDoc.createElement("div");
-      spacer.className = "continuation-header-spacer";
-      const headerStyle = headerTemplate ? iframeDoc.defaultView?.getComputedStyle(headerTemplate) : null;
-      const height = (headerTemplate?.offsetHeight ?? 0) + (Number.parseFloat(headerStyle?.marginBottom ?? "0") || 0);
-      spacer.style.height = `${height}px`;
-      return spacer;
-    };
-    const placePageHeader = (marker: HTMLElement, pageIndex: number) => {
-      if (pageIndex === 3) {
-        const header = createContinuationHeader();
-        if (header) marker.after(header);
-      } else {
-        marker.after(createContinuationSpacer());
-      }
+    const placePageHeader = (marker: HTMLElement) => {
+      const header = createContinuationHeader();
+      if (header) marker.after(header);
     };
     staticBreakEls.forEach((marker, index) => {
       marker.textContent = "";
       if (index > 0 && headerTemplate) {
-        placePageHeader(marker, index);
+        placePageHeader(marker);
       }
     });
 
@@ -1121,9 +1109,9 @@ const exportMaidProfileViaCanvas = async (maid: MaidProfile): Promise<Blob | nul
     Array.from(iframeDoc.querySelectorAll<HTMLElement>(".page-break")).forEach((marker, index) => {
       marker.textContent = "";
       const next = marker.nextElementSibling;
-      const alreadyHasHeader = next?.classList.contains("continuation-header-spacer") || next?.classList.contains("agency-header");
+      const alreadyHasHeader = next?.classList.contains("agency-header");
       if (index > 0 && !alreadyHasHeader && headerTemplate) {
-        placePageHeader(marker, index);
+        placePageHeader(marker);
       }
     });
 
@@ -1238,10 +1226,241 @@ const exportMaidProfileViaCanvas = async (maid: MaidProfile): Promise<Blob | nul
   }
 };
 
+const exportMaidProfileFromReference = async (maid: MaidProfile): Promise<Blob> => {
+  const [, JsPDF] = await Promise.all([Promise.resolve(null), loadJsPdf()]);
+  const pdf = new JsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const pageWidthPt = 595.28;
+  const pageHeightPt = 841.89;
+  const intro = (maid.introduction ?? {}) as Record<string, unknown>;
+  const agency = (maid.agencyContact ?? {}) as Record<string, unknown>;
+  const skills = (maid.skillsPreferences ?? {}) as Record<string, unknown>;
+  const illness = (intro.pastIllnesses ?? {}) as Record<string, boolean>;
+  const employment = Array.isArray(maid.employmentHistory) ? maid.employmentHistory : [];
+  const workAreaOrder = [
+    "Care of infants/children", "Care of elderly", "Care of disabled", "General housework",
+    "Cooking", "Language abilities (spoken)", "Other skills, if any",
+  ];
+  const workAreaMap = (maid.workAreas ?? {}) as Record<string, Record<string, unknown>>;
+  const workAreas = workAreaOrder.map((label) => {
+    const found = Object.entries(workAreaMap).find(([key]) => key.trim().toLowerCase() === label.toLowerCase());
+    return found?.[1] ?? {};
+  });
+  const evaluationMethods = Array.isArray(skills.evaluationMethods) ? skills.evaluationMethods.map(String) : [];
+  const interviews = Array.isArray(skills.availabilityInterviewOptions) ? skills.availabilityInterviewOptions.map(String) : [];
+  const preferences = String(intro.foodHandlingPreferences ?? "").toLowerCase();
+  const publicIntro = String(intro.publicIntro ?? "").trim();
+  const privateIntro = String(intro.intro ?? "").trim();
+  const remarks = publicIntro === privateIntro ? publicIntro : [publicIntro, privateIntro].filter(Boolean).join("\n\n") || String(intro.otherRemarks ?? "");
+  const dateOfBirth = getBiodataDateOfBirth(maid);
+  const dob = (() => {
+    const iso = dateOfBirth.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    const local = dateOfBirth.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    if (iso) return `${iso[3].padStart(2,"0")}${iso[2].padStart(2,"0")}${iso[1].slice(-2)}`;
+    if (local) return `${local[1].padStart(2,"0")}${local[2].padStart(2,"0")}${local[3].slice(-2)}`;
+    return "";
+  })();
+  const photos = Array.isArray(maid.photoDataUrls) && maid.photoDataUrls.length ? maid.photoDataUrls : [maid.photoDataUrl || ""];
+  const photoUrl = photos[1] || photos[0] || "";
+  const drawImage = (src: string) => new Promise<HTMLImageElement>((resolve, reject) => {
+    const image = new Image(); image.onload = () => resolve(image); image.onerror = reject; image.src = src;
+  });
+  const checkedBox = (ctx: CanvasRenderingContext2D, x: number, y: number, checked: boolean, size = 9) => {
+    ctx.save(); ctx.lineWidth = 0.75; ctx.strokeStyle = "#111"; ctx.fillStyle = "#fff";
+    ctx.fillRect(x, y, size, size); ctx.strokeRect(x, y, size, size);
+    if (checked) { ctx.beginPath(); ctx.lineWidth = 1.25; ctx.moveTo(x + 1.5, y + size * .52); ctx.lineTo(x + size * .4, y + size - 1.5); ctx.lineTo(x + size - 1, y + 1.4); ctx.stroke(); }
+    ctx.restore();
+  };
+  const text = (ctx: CanvasRenderingContext2D, x: number, baseline: number, value: unknown, size = 9, maxWidth?: number) => {
+    const valueText = String(value ?? "").replace(/\s+/g, " ").trim();
+    if (!valueText) return;
+    ctx.save(); ctx.fillStyle = "#111"; ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+    ctx.font = `${size}pt Arial, Helvetica, sans-serif`;
+    if (maxWidth) {
+      let fontSize = size;
+      while (fontSize > 6 && ctx.measureText(valueText).width > maxWidth) { fontSize -= .25; ctx.font = `${fontSize}pt Arial, Helvetica, sans-serif`; }
+    }
+    ctx.fillText(valueText, x, pageHeightPt - baseline, maxWidth);
+    ctx.restore();
+  };
+  const centered = (ctx: CanvasRenderingContext2D, cx: number, baseline: number, value: unknown, size = 9, maxWidth = 45) => {
+    ctx.save(); ctx.fillStyle = "#111"; ctx.textAlign = "center"; ctx.textBaseline = "alphabetic"; ctx.font = `${size}pt Arial, Helvetica, sans-serif`;
+    const valueText = String(value ?? "").trim(); let fontSize = size;
+    while (fontSize > 6 && ctx.measureText(valueText).width > maxWidth) { fontSize -= .25; ctx.font = `${fontSize}pt Arial, Helvetica, sans-serif`; }
+    if (valueText) ctx.fillText(valueText, cx, pageHeightPt - baseline, maxWidth);
+    ctx.restore();
+  };
+  const fieldLine = (ctx: CanvasRenderingContext2D, x: number, baseline: number, endX: number) => {
+    ctx.save(); ctx.strokeStyle = "#444"; ctx.lineWidth = .45; ctx.beginPath();
+    const y = pageHeightPt - baseline + 1.2; ctx.moveTo(x, y); ctx.lineTo(endX, y); ctx.stroke(); ctx.restore();
+  };
+  const digitBox = (ctx: CanvasRenderingContext2D, x: number, y: number, digit: string) => {
+    // The source PDF's candidate fields were cleared from the raster template,
+    // including the box outlines. Rebuild the original 16.5 pt cells with
+    // slightly taller borders so the digits sit comfortably inside them. Fill
+    // first to hide any damaged template strokes underneath the cell.
+    ctx.save(); ctx.fillStyle = "#fff"; ctx.fillRect(x, y, 16.5, 18);
+    ctx.strokeStyle = "#333"; ctx.lineWidth = .65; ctx.strokeRect(x, y, 16.5, 18);
+    ctx.fillStyle = "#111"; ctx.font = "9pt Arial, Helvetica, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    if (digit) ctx.fillText(digit, x + 8.25, y + 9); ctx.restore();
+  };
+  const wrapText = (ctx: CanvasRenderingContext2D, value: string, x: number, top: number, width: number, maxHeight: number) => {
+    const paragraphs = value.split(/\n+/); const lines: string[] = [];
+    for (const paragraph of paragraphs) {
+      const words = paragraph.split(/\s+/).filter(Boolean); let line = "";
+      for (const word of words) { const next = line ? `${line} ${word}` : word; if (line && ctx.measureText(next).width > width) { lines.push(line); line = word; } else line = next; }
+      if (line) lines.push(line); if (paragraph !== paragraphs[paragraphs.length - 1]) lines.push("");
+    }
+    const lineHeight = 12; const maxLines = Math.floor(maxHeight / lineHeight);
+    lines.slice(0, maxLines).forEach((line, index) => ctx.fillText(line, x, top + index * lineHeight, width));
+  };
+
+  for (let pageNo = 1; pageNo <= 5; pageNo += 1) {
+    const image = await drawImage(`/maid-biodata-reference/page-${pageNo}.png`);
+    const canvas = document.createElement("canvas"); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+    const ctx = canvas.getContext("2d"); if (!ctx) throw new Error("Canvas is not available for PDF export.");
+    ctx.drawImage(image, 0, 0); ctx.scale(canvas.width / pageWidthPt, canvas.height / pageHeightPt);
+
+    if (pageNo <= 5) {
+      // Replace the reference generator credit and restore it consistently on
+      // every biodata page using the agency's own domain.
+      ctx.save(); ctx.fillStyle = "#fff"; ctx.fillRect(0, 798, pageWidthPt, 22);
+      ctx.fillStyle = "#111"; ctx.font = "8pt Arial, Helvetica, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "alphabetic";
+      ctx.fillText("Generated by rinzinagency.com", pageWidthPt / 2, 810);
+      ctx.restore();
+    }
+    if (pageNo === 5) {
+      // The contact sheet URL is part of the page artwork rather than a data
+      // field, so cover just that row and draw the corrected agency address.
+      ctx.save(); ctx.fillStyle = "#fff"; ctx.fillRect(133, 247, 165, 18);
+      ctx.fillStyle = "#0563c1"; ctx.font = "11pt Arial, Helvetica, sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+      const website = "www.rinzinagency.com"; const websiteX = 137.5; const websiteY = 260;
+      ctx.fillText(website, websiteX, websiteY);
+      ctx.strokeStyle = "#0563c1"; ctx.lineWidth = .45; ctx.beginPath(); ctx.moveTo(websiteX, websiteY + 1.6); ctx.lineTo(websiteX + ctx.measureText(website).width, websiteY + 1.6); ctx.stroke();
+      ctx.restore();
+    }
+
+    if (pageNo === 1) {
+      [[70,668.6,352],[99,621.2,352],[90,573.8,352],[192,551.5,352],[218,506.1,358],[177,479.2,352],
+       [79,455.5,352],[113,431.8,352],[127,408.2,352],[107,384.6,352],[130,360.9,352],[144,337.3,352]]
+        .forEach(([x,y,end]) => fieldLine(ctx,x,y,end));
+      text(ctx, 70.9, 668.6, maid.fullName, 9, 280);
+      const age = getBiodataAge(maid, dateOfBirth);
+      const ageDigits = age == null ? "" : String(age).padStart(2,"0").slice(-2);
+      [[100,186],[116.5,186],[133,186],[149.5,186],[166,186],[182.5,186],[267,186],[284,186]].forEach(([x,y],index) => digitBox(ctx,x,y,index<6?(dob[index] ?? ""):ageDigits[index-6] ?? ""));
+      text(ctx, 99.2, 621.2, maid.placeOfBirth, 9, 260);
+      const heightDigits=String(maid.height ?? "").replace(/\D/g, ""), weightDigits=String(maid.weight ?? "").replace(/\D/g, "");
+      [[113,234],[130,234],[147,234],[218,234],[235,234]].forEach(([x,y],index)=>digitBox(ctx,x,y,index<3?(heightDigits[index] ?? ""):(weightDigits[index-3] ?? "")));
+      // Replace the template unit labels so they keep a clear gap from the
+      // taller numeric cells, especially after the final weight digit.
+      ctx.save(); ctx.fillStyle = "#fff"; ctx.fillRect(166, 233, 20, 19); ctx.fillRect(256, 233, 22, 19);
+      ctx.fillStyle = "#111"; ctx.font = "9pt Arial, Helvetica, sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+      ctx.fillText("cm", 169, 247); ctx.fillText("kg", 261, 247); ctx.restore();
+      text(ctx,90.7,573.8,String(maid.nationality || "").replace(/\s*maid$/i,""),9,260);
+      text(ctx,192.8,551.5,maid.homeAddress,9,160);
+      text(ctx,218.3,506.1,maid.airportRepatriation,9,135);
+      text(ctx,177.2,479.2,agency.homeCountryContactNumber,9,175);
+      text(ctx,79.4,455.1,maid.religion,9,260); text(ctx,113.4,432.4,maid.educationLevel,9,235);
+      text(ctx,127.6,409.7,maid.numberOfSiblings,9,210); text(ctx,107.7,387.1,maid.maritalStatus,9,220);
+      text(ctx,130.4,361.6,maid.numberOfChildren,9,210); text(ctx,144.6,338.9,intro.agesOfChildren,9,205);
+      text(ctx,114.5,286,intro.allergies,9,440); text(ctx,351.5,192,intro.otherIllnesses,9,90);
+      text(ctx,126.1,167.4,intro.physicalDisabilities,9,420); text(ctx,126.1,143.6,intro.dietaryRestrictions,9,420);
+      text(ctx,424,120.1,intro.foodHandlingOther ?? "",9,125);
+      const checks = [
+        ["mentalIllness",187,239.2],["epilepsy",187,227.4],["asthma",187,215.6],["diabetes",187,203.7],["hypertension",187,192],
+        ["tuberculosis",433,239.2],["heartDisease",433,227.4],["malaria",433,215.6],["operations",433,203.7],
+      ] as const;
+      for (const [key,x,y] of checks) { const top = pageHeightPt - y - 7; checkedBox(ctx,x,top,Boolean(illness[key])); checkedBox(ctx,x+70.7,top,!Boolean(illness[key])); }
+      checkedBox(ctx,162, pageHeightPt-120.1-7, preferences.includes("pork"));
+      checkedBox(ctx,276, pageHeightPt-120.1-7, preferences.includes("beef"));
+      if (photoUrl) {
+        try {
+          const photo = await drawImage(photoUrl); const bx=375, by=163, bw=180, bh=324; const scale=Math.max(bw/photo.naturalWidth,bh/photo.naturalHeight); const sw=bw/scale, sh=bh/scale;
+          ctx.save(); ctx.beginPath(); ctx.rect(bx,by,bw,bh); ctx.clip(); ctx.drawImage(photo,(photo.naturalWidth-sw)/2,(photo.naturalHeight-sh)/2,sw,sh,bx,by,bw,bh);
+          // Profile photos imported from the old portal may carry its centered
+          // watermark. Apply the agency domain in the same unobtrusive band.
+          const markWidth = 94; const markHeight = 13; const markX = bx + (bw - markWidth) / 2; const markY = by + (bh - markHeight) / 2;
+          ctx.fillStyle = "rgba(0,0,0,.34)"; ctx.fillRect(markX, markY, markWidth, markHeight);
+          ctx.fillStyle = "rgba(255,255,255,.92)"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.font = "5.5pt Arial, Helvetica, sans-serif";
+          ctx.fillText("rinzinagency.com", bx + bw / 2, markY + markHeight / 2);
+          ctx.restore();
+          // The photo extends below the template's frame. Draw the extension
+          // after restoring the photo clip so both frame sides reach its base.
+          ctx.save(); ctx.strokeStyle = "#555"; ctx.lineWidth = .55; ctx.beginPath();
+          ctx.moveTo(364, 153); ctx.lineTo(364, 487.5);
+          ctx.moveTo(566, 153); ctx.lineTo(566, 487.5);
+          ctx.moveTo(364, 487.5); ctx.lineTo(375, 487.5);
+          ctx.moveTo(555, 487.5); ctx.lineTo(566, 487.5);
+          ctx.stroke(); ctx.restore();
+        } catch { /* leave the reference photo area blank */ }
+      }
+      text(ctx,365.7,704.4,`Ref. Code: ${maid.referenceCode}`,12,190);
+      const type = String(maid.type || "").replace(/\s*maid$/i, "").trim(); const nat = String(maid.nationality || "").replace(/\s*maid$/i, "").trim();
+      text(ctx,365.7,691.6,[type,nat].filter(Boolean).map(value=>`${value} Helper`).join(" / "),12,190);
+    }
+    if (pageNo === 2) {
+      fieldLine(ctx,143,734.3,204); fieldLine(ctx,126,710.5,562);
+      centered(ctx,177.2,734.3,skills.offDaysPerMonth,9,40); text(ctx,126,710.5,skills.availabilityRemark,9,425);
+      const evalRows = [
+        ["Based on FDW’s declaration, no evaluation/observation by Singapore EA or overseas training centre/EA",42,604.4],
+        ["Interviewed by Singapore EA",42,580.8],["Interviewed via telephone/teleconference",53.5,568.8],
+        ["Interviewed via videoconference",53.5,556.9],["Interviewed in person",53.5,544.9],
+        ["Interviewed in person and also made observation of FDW in the areas of work listed in table",53.5,533],
+      ] as const;
+      for (const [label,x,y] of evalRows) {
+        const selected = evaluationMethods.some((method) => method.toLowerCase() === label.toLowerCase() || (label.startsWith("Based on") && /based on.*declaration/i.test(method)));
+        checkedBox(ctx,x,pageHeightPt-y-7,selected);
+      }
+      const rowY=[440.9,391.3,340.3,292.1,243.9,195.7,147.5];
+      workAreas.forEach((cfg,index)=>{
+        const y=rowY[index]; const willing=cfg.willing === true || String(cfg.willing).toLowerCase()==="yes";
+        const experienced=cfg.experience === true || String(cfg.experience).toLowerCase()==="yes";
+        centered(ctx,241.5,y,willing?"Yes":"No",9,44); centered(ctx,293.5,y,experienced?"Yes":"No",9,44);
+        const years=String(cfg.yearsOfExperience ?? "").trim(); if(experienced && years) centered(ctx,293.5,y-12,`${years} yr${years==="1"?"":"s"}`,8,44);
+        const noteMap=(skills.workAreaNotes ?? {}) as Record<string,string>; const note=noteMap[workAreaOrder[index]] ?? "";
+        if(note) text(ctx, index===0?140:130, [423.6,0,0,0,231.1,183.1,135.6][index],note,8,85);
+        const rating=String(cfg.evaluation ?? "").trim(); if(rating) text(ctx,320,y, rating,8,230);
+      });
+    }
+    if (pageNo === 3) {
+      ctx.save(); ctx.strokeStyle="#555"; ctx.lineWidth=.45;
+      const xLines=[29.5,83.2,135.5,205.5,275.5,477.5,569.5];
+      xLines.forEach(x=>{ctx.beginPath();ctx.moveTo(x,163);ctx.lineTo(x,263);ctx.stroke();});
+      [163,181,208,235,263].forEach(y=>{ctx.beginPath();ctx.moveTo(29.5,y);ctx.lineTo(569.5,y);ctx.stroke();});
+      ctx.restore();
+      const rows = [[667,164],[649,181],[622,208],[595,235]] as const;
+      employment.slice(0,4).forEach((raw,index)=>{
+        const row=raw as Record<string,unknown>; const baseline=rows[index][0];
+        text(ctx,46.5,baseline,row.from,8.5,45); text(ctx,99.5,baseline,row.to,8.5,45);
+        text(ctx,150.1,baseline,row.country,8.5,65); text(ctx,215.5,baseline,row.employer,8.5,64);
+        text(ctx,284.3,baseline,row.duties,8.2,195); text(ctx,485.9,baseline,row.remarks,8.2,67);
+      });
+      const inSingapore=employment.some((entry)=>String((entry as Record<string,unknown>).country ?? "").toLowerCase().includes("singapore"));
+      checkedBox(ctx,315,301,inSingapore); checkedBox(ctx,420,301,!inSingapore);
+      const interviewLabels=["FDW is not available for interview","FDW can be interviewed by phone","FDW can be interviewed by video-conference","FDW can be interviewed in person"];
+      const interviewY=[294.4,282.3,270.6,258.8];
+      interviewLabels.forEach((label,index)=>checkedBox(ctx,35,pageHeightPt-interviewY[index]-2,interviews.includes(label)));
+    }
+    if (pageNo === 4) {
+      ctx.save(); ctx.strokeStyle="#111"; ctx.lineWidth=.65; ctx.strokeRect(35.5,86.5,532,326); ctx.restore();
+      ctx.save(); ctx.fillStyle="#111"; ctx.textAlign="left"; ctx.textBaseline="top"; ctx.font="9pt Arial, Helvetica, sans-serif";
+      wrapText(ctx,remarks,41,92,510,314); ctx.restore();
+      text(ctx,36.9,368.6,maid.fullName,9,280); text(ctx,343.8,368.6,agency.contactPerson,9,180);
+    }
+    if (pageNo > 1) pdf.addPage();
+    pdf.addImage(canvas.toDataURL("image/png"), "PNG", 0, 0, A4_W_MM, A4_H_MM);
+  }
+  pdf.setProperties({
+    title: `${maid.fullName || maid.referenceCode} Bio-data`,
+    subject: `MAID_PROFILE_JSON_BASE64:${encodeBase64Utf8(JSON.stringify(buildImportPayloadWithPhoto(maid)))}`,
+    creator: "Helped Maid Portal",
+  });
+  return pdf.output("blob");
+};
+
 export const createMaidProfilePdf = async (maid: MaidProfile): Promise<Blob> => {
   // All profiles use the same data-driven MOM form. Never reuse a filled
   // candidate PDF as a template because it contains personal information.
-  const canvasPdf = await exportMaidProfileViaCanvas(maid);
+  const canvasPdf = await exportMaidProfileFromReference(maid);
   if (!canvasPdf) throw new Error("Could not render this maid bio-data form. Please retry the export.");
   return canvasPdf;
 };

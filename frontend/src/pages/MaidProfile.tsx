@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
-import { Eye, Check, AlertTriangle, Star, Search, RotateCcw, Camera, Sparkles, X, Plus } from "lucide-react";
+import { Download, Eye, Check, AlertTriangle, Star, Search, RotateCcw, Camera, Sparkles, X, Plus } from "lucide-react";
 import { MaidProfile, formatDate } from "@/lib/maids";
 import { toast } from "@/components/ui/sonner";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { adminPath } from "@/lib/routes";
-import { openMaidProfilePdfPreview } from "@/lib/maidExport";
+import { createMaidProfilePdf } from "@/lib/maidExport";
 import SendMaidToClientDialog from "@/components/SendMaidToClientDialog";
 
 type LocationState = { fromView?: "public" | "hidden"; maid?: MaidProfile };
@@ -395,13 +395,19 @@ const MaidProfilePage = () => {
   const [isDirectHireDialogOpen, setIsDirectHireDialogOpen] = useState(false);
   const [isRejectDialogOpen, setIsRejectDialogOpen] = useState(false);
   const [isManagePhotosOpen, setIsManagePhotosOpen] = useState(false);
+  const [isPdfPreviewOpen, setIsPdfPreviewOpen] = useState(false);
+  const [isPreparingPdf, setIsPreparingPdf] = useState(false);
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
   const [isVideoModalOpen, setIsVideoModalOpen] = useState(false);
   const [isMediaSaving, setIsMediaSaving] = useState(false);
   const [videoLinkDraft, setVideoLinkDraft] = useState("");
-  const [confirmExportOpen, setConfirmExportOpen] = useState(false);
   const [showOtherLanguages, setShowOtherLanguages] = useState(false);
   const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
   const [isBringingToTop, setIsBringingToTop] = useState(false);
+
+  useEffect(() => () => {
+    if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
+  }, [pdfPreviewUrl]);
 
   // ── Passport background state ──
   const [selectedPassportBg, setSelectedPassportBg] = useState<PassportBgId | null>(null);
@@ -584,14 +590,24 @@ const MaidProfilePage = () => {
     }
   };
 
-  const handleExportPdf = async () => {
+  const handleOpenPdfPreview = async () => {
+    if (!maid || isPreparingPdf) return;
+    setIsPreparingPdf(true);
     try {
       const exportMaid = await prepareMaidPhotosForPdf(maid);
-      await openMaidProfilePdfPreview(exportMaid);
-      toast.success("PDF preview opened");
+      const pdfBlob = await createMaidProfilePdf(exportMaid);
+      setPdfPreviewUrl(URL.createObjectURL(pdfBlob));
+      setIsPdfPreviewOpen(true);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Export failed");
+    } finally {
+      setIsPreparingPdf(false);
     }
+  };
+
+  const closePdfPreview = () => {
+    setIsPdfPreviewOpen(false);
+    setPdfPreviewUrl(null);
   };
 
   if (!maid) {
@@ -1068,11 +1084,12 @@ const MaidProfilePage = () => {
 
             <button
               type="button"
-              onClick={handleExportPdf}
-              className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-3 text-base font-semibold text-white transition hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+              onClick={() => void handleOpenPdfPreview()}
+              disabled={isPreparingPdf}
+              className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-3 text-base font-semibold text-white transition hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-wait disabled:opacity-70"
             >
-              <Eye className="h-5 w-5 shrink-0" />
-              View Maid Bio-data PDF
+              {isPreparingPdf ? <span className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Eye className="h-5 w-5 shrink-0" />}
+              {isPreparingPdf ? "Preparing PDF preview…" : "View Maid Bio-data PDF"}
             </button>
           </div>
         </div>
@@ -1294,6 +1311,40 @@ const MaidProfilePage = () => {
       {/* ══ end bond paper ══ */}
 
       {/* ── Delete Dialog ── */}
+      <Dialog open={isPdfPreviewOpen} onOpenChange={(open) => { if (!open) closePdfPreview(); }}>
+        <DialogContent className="max-w-6xl gap-0 overflow-hidden p-0" style={{ width: "min(96vw, 1100px)" }}>
+          <DialogHeader className="flex flex-row items-center justify-between gap-4 border-b px-5 py-4 pr-12 text-left sm:px-6">
+            <div>
+              <DialogTitle className="text-lg font-bold text-slate-900">Bio-data PDF preview</DialogTitle>
+              <DialogDescription className="mt-1 text-sm text-slate-600">
+                Review {maid.fullName}’s bio-data before downloading.
+              </DialogDescription>
+            </div>
+            {pdfPreviewUrl && (
+              <Button asChild className="shrink-0">
+                <a
+                  href={pdfPreviewUrl}
+                  download={`${(maid.referenceCode || maid.fullName || "maid").replace(/[^\w.-]+/g, "-")}-bio-data.pdf`}
+                >
+                  <Download className="mr-2 h-4 w-4" />Download PDF
+                </a>
+              </Button>
+            )}
+          </DialogHeader>
+          <div className="bg-slate-100 p-2 sm:p-4">
+            {pdfPreviewUrl ? (
+              <iframe
+                src={pdfPreviewUrl}
+                title={`Bio-data PDF preview for ${maid.fullName}`}
+                className="h-[72vh] min-h-[420px] w-full rounded-md border border-slate-300 bg-white"
+              />
+            ) : (
+              <div className="flex h-[50vh] items-center justify-center text-sm text-slate-600">Preparing PDF preview…</div>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={isDeleteDialogOpen} onOpenChange={(open) => { if (!isDeleting) setIsDeleteDialogOpen(open); }}>
         <DialogContent className="max-w-sm p-0 overflow-hidden">
           <div className="bg-red-50 px-6 pt-6 pb-4 text-center border-b border-red-200">
@@ -1325,22 +1376,6 @@ const MaidProfilePage = () => {
                 : "Yes, delete permanently"}
             </Button>
           </div>
-        </DialogContent>
-      </Dialog>
-
-      {/* ── Export PDF Confirm Dialog ── */}
-      <Dialog open={confirmExportOpen} onOpenChange={setConfirmExportOpen}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle className="text-base font-bold text-black">Export PDF?</DialogTitle>
-            <DialogDescription className="text-sm text-black">
-              Download bio-data for <span className="font-bold">{maid.fullName}</span> ({maid.referenceCode}) as a PDF file.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirmExportOpen(false)}>Cancel</Button>
-            <Button onClick={() => { setConfirmExportOpen(false); void handleExportPdf(); }}>Export PDF</Button>
-          </DialogFooter>
         </DialogContent>
       </Dialog>
 
