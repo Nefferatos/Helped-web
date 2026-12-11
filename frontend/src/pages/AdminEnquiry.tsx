@@ -16,6 +16,8 @@ import {
   AlertCircle,
   Circle,
   Reply,
+  Send,
+  Paperclip,
   Filter,
   CheckSquare,
   Square,
@@ -322,6 +324,7 @@ function EnquiryCard({
   onDelete,
   isBusy,
   onStatusChange,
+  onReply,
 }: {
   enq: EnquiryRecord;
   displayNumber: number;
@@ -331,6 +334,7 @@ function EnquiryCard({
   onDelete: () => void;
   isBusy: boolean;
   onStatusChange: (id: number, status: Status) => void;
+  onReply: () => void;
 }) {
   const avatar = getAvatarColor(enq.id);
   const initials =
@@ -383,6 +387,15 @@ function EnquiryCard({
 
           {/* Action buttons */}
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={onReply}
+              disabled={!/^\S+@\S+\.\S+$/.test(enq.email.trim())}
+              title={enq.email ? `Reply by email to ${enq.email}` : "This enquiry has no email address"}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-700 px-3 text-[12px] font-bold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Reply className="h-3.5 w-3.5" /> Reply
+            </button>
             <DeleteButton onDelete={onDelete} isBusy={isBusy} />
           </div>
         </div>
@@ -418,6 +431,120 @@ function EnquiryCard({
 }
 
 /* ─── Main component ───────────────────────────────────────────────────── */
+function ReplyToEnquiryModal({
+  enquiry,
+  onClose,
+  onSent,
+}: {
+  enquiry: EnquiryRecord;
+  onClose: () => void;
+  onSent: (updated: EnquiryRecord, statusSaved: boolean) => void;
+}) {
+  const [subject, setSubject] = useState("Re: Your enquiry to At The Agency");
+  const [reply, setReply] = useState(`Dear ${enquiry.username},\n\nThank you for your enquiry.\n\nBest regards,\nAt The Agency`);
+  const [attachment, setAttachment] = useState<File | null>(null);
+  const [isSending, setIsSending] = useState(false);
+  const replyIdRef = useRef(crypto.randomUUID());
+
+  const handleAttachmentChange = (file?: File) => {
+    if (!file) return;
+    if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
+      setAttachment(null);
+      toast.error("Attach a PDF file only");
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setAttachment(null);
+      toast.error("The PDF must be 8 MB or smaller");
+      return;
+    }
+    setAttachment(file);
+  };
+
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isSending) return;
+    const cleanSubject = subject.trim();
+    const cleanReply = reply.trim();
+    if (!cleanSubject || !cleanReply) {
+      toast.error("Enter a subject and reply before sending");
+      return;
+    }
+    setIsSending(true);
+    try {
+      let attachmentPayload: { filename: string; content: string; contentType: string } | undefined;
+      if (attachment) {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Could not read the attachment"));
+          reader.onerror = () => reject(new Error("Could not read the attachment"));
+          reader.readAsDataURL(attachment);
+        });
+        const content = dataUrl.split(",", 2)[1];
+        if (!content) throw new Error("Could not read the attachment");
+        attachmentPayload = { filename: attachment.name, content, contentType: "application/pdf" };
+      }
+
+      const response = await fetch(`/api/enquiries/${enquiry.id}/reply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+        body: JSON.stringify({
+          subject: cleanSubject,
+          body: cleanReply,
+          replyId: replyIdRef.current,
+          ...(attachmentPayload ? { attachment: attachmentPayload } : {}),
+        }),
+      });
+      const result = await readSafeJson<{ error?: string; sent?: boolean; statusSaved?: boolean; enquiry?: EnquiryRecord }>(response);
+      if (!response.ok || !result.sent || !result.enquiry) throw new Error(result.error || "Could not send the reply");
+      onSent(result.enquiry, result.statusSaved !== false);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not send the reply");
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-3 sm:p-6" onMouseDown={(event) => { if (event.target === event.currentTarget && !isSending) onClose(); }}>
+      <section role="dialog" aria-modal="true" aria-labelledby="enquiry-reply-title" className="flex max-h-[94vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <header className="flex items-center justify-between border-b border-gray-100 px-5 py-4 sm:px-6">
+          <h2 id="enquiry-reply-title" className="text-lg font-bold text-slate-900">Reply to Enquiry from {enquiry.username || "Employer"}</h2>
+          <button type="button" onClick={onClose} disabled={isSending} aria-label="Close reply composer" className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-40"><X className="h-6 w-6" /></button>
+        </header>
+        <form onSubmit={(event) => void handleSubmit(event)} className="flex min-h-0 flex-1 flex-col">
+          <div className="space-y-4 overflow-y-auto px-5 py-5 sm:px-7">
+            <label className="block text-sm font-semibold text-slate-800">To:
+              <div className="mt-2 rounded-lg bg-slate-50 px-4 py-3 font-normal text-slate-600">{enquiry.username} &lt;{enquiry.email}&gt;</div>
+            </label>
+            <label className="block text-sm font-semibold text-slate-800">Subject:
+              <input required maxLength={200} value={subject} onChange={(event) => setSubject(event.target.value)} className="mt-2 h-11 w-full rounded-lg border border-slate-200 bg-slate-50 px-4 font-normal text-slate-700 outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100" />
+            </label>
+            <div>
+              <p className="mb-2 text-sm font-semibold text-slate-800">Employer {enquiry.username} enquiry:</p>
+              <div className="max-h-36 overflow-y-auto whitespace-pre-wrap rounded-lg bg-amber-50 px-4 py-3 text-sm leading-6 text-slate-700">{enquiry.message || "No message was included."}</div>
+            </div>
+            <label className="block text-sm font-semibold text-slate-800">Your Reply:
+              <textarea required maxLength={12000} rows={7} value={reply} onChange={(event) => setReply(event.target.value)} className="mt-2 min-h-44 w-full resize-y rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 font-normal leading-6 text-slate-700 outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100" />
+            </label>
+            {attachment && <div className="flex items-center justify-between rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-900"><span className="flex min-w-0 items-center gap-2 truncate"><Paperclip className="h-4 w-4 shrink-0" />{attachment.name}</span><button type="button" onClick={() => setAttachment(null)} className="ml-3 shrink-0 rounded px-2 py-1 font-semibold hover:bg-blue-100">Remove</button></div>}
+          </div>
+          <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 bg-white px-5 py-4 sm:px-7">
+            <label htmlFor="enquiry-reply-biodata-pdf" aria-disabled={isSending} className={`inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-bold text-white ${isSending ? "cursor-not-allowed opacity-50" : "cursor-pointer hover:bg-blue-700"}`}>
+              <Paperclip className="h-4 w-4" /> {attachment ? "Replace biodata PDF" : "Attach biodata PDF"}
+              <input id="enquiry-reply-biodata-pdf" type="file" accept="application/pdf,.pdf" disabled={isSending} className="sr-only" onChange={(event) => { handleAttachmentChange(event.target.files?.[0]); event.currentTarget.value = ""; }} />
+            </label>
+            <div className="ml-auto flex items-center gap-2.5">
+              <button type="button" onClick={onClose} disabled={isSending} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Cancel</button>
+              <button type="submit" disabled={isSending || !enquiry.email} className="inline-flex min-w-32 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:cursor-wait disabled:opacity-60">{isSending ? <><span className="h-4 w-4 animate-spin rounded-full border-2 border-white/50 border-t-white" /> Sending…</> : <><Send className="h-4 w-4" /> Send Reply</>}</button>
+            </div>
+          </footer>
+        </form>
+      </section>
+    </div>
+  );
+}
+
 const AdminEnquiry = () => {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
@@ -431,6 +558,7 @@ const AdminEnquiry = () => {
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [replyingTo, setReplyingTo] = useState<EnquiryRecord | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     let timedOut = false;
@@ -529,6 +657,13 @@ const AdminEnquiry = () => {
     if (!saved) {
       setEnquiries((current) => current.map((enquiry) => enquiry.id === id ? { ...enquiry, status: previousStatus } : enquiry));
     }
+  };
+
+  const handleReplySent = (updated: EnquiryRecord, statusSaved: boolean) => {
+    setEnquiries((current) => current.map((enquiry) => enquiry.id === updated.id ? { ...enquiry, ...updated, status: "replied" } : enquiry));
+    setReplyingTo(null);
+    if (statusSaved) toast.success("Reply email sent");
+    else toast.warning("Reply email sent, but the enquiry status could not be updated. Refresh and check before sending again.");
   };
 
   /* ── Select toggle ── */
@@ -904,6 +1039,7 @@ const AdminEnquiry = () => {
                       onDelete={() => void handleDelete(enq.id)}
                       isBusy={busyId === enq.id}
                       onStatusChange={handleStatusChange}
+                      onReply={() => setReplyingTo(enq)}
                     />
                   ))}
                 </div>
@@ -963,6 +1099,7 @@ const AdminEnquiry = () => {
           </p>
         )}
       </div>
+      {replyingTo && <ReplyToEnquiryModal enquiry={replyingTo} onClose={() => setReplyingTo(null)} onSent={handleReplySent} />}
     </>
   );
 };

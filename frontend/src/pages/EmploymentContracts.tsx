@@ -955,7 +955,7 @@ const EmploymentContracts = () => {
                 }
                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-[14px] font-bold text-white shadow-sm hover:bg-emerald-700 active:scale-95 transition-all"
               >
-                <Plus className="h-4 w-4" /> Add New Contract
+                <Plus className="h-4 w-4" /> Add A New Employer
               </button>
               <button
                 disabled={isLoading || isMutating}
@@ -992,7 +992,7 @@ const EmploymentContracts = () => {
 
             <p className="text-[16px] text-gray-800 leading-relaxed">
               Click{" "}
-              <span className="font-bold text-emerald-700">Add New Contract</span>{" "}
+              <span className="font-bold text-emerald-700">Add A New Employer</span>{" "}
               for a blank form, click a row to{" "}
               <span className="font-bold text-gray-700">view or edit</span> it,
               or check the boxes to{" "}

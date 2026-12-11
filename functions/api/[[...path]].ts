@@ -170,6 +170,15 @@ interface EnquiryRecord {
   maidReferenceCode?: string;
   maidName?: string;
   source?: "maid_profile";
+  repliedAt?: string;
+  lastReplySubject?: string;
+  replyHistory?: Array<{
+    replyId: string;
+    subject: string;
+    body: string;
+    sentAt: string;
+    attachmentFilename?: string;
+  }>;
 }
 
 interface ClientRecord {
@@ -1617,6 +1626,7 @@ const getDashboardActionLabel = (method: string, path: string): string | null =>
   if (method === "POST" && path === "/api/ats/match") return "Matched applicants to a request";
   if (method === "POST" && path === "/api/ai/hr-interview/email") return "Sent an applicant email";
   if (method === "PATCH" && path.startsWith("/api/enquiries/")) return "Updated an enquiry";
+  if (method === "POST" && /^\/api\/enquiries\/\d+\/reply$/.test(path)) return "Replied to an enquiry";
   if (method === "DELETE" && path === "/api/enquiries/bulk") return "Deleted selected enquiries";
   if (method === "DELETE" && path.startsWith("/api/enquiries/")) return "Deleted an enquiry";
   if (method === "PUT" && path.startsWith("/api/employers/") && path.endsWith("/requirements")) return "Updated employer requirements";
@@ -12324,6 +12334,123 @@ app.delete("/api/enquiries/bulk", requireAgencyAdminAuth, async (c) => {
 });
 
 const VALID_ENQUIRY_STATUSES: EnquiryStatus[] = ["new", "in_progress", "replied", "resolved"];
+
+app.post("/api/enquiries/:id/reply", requireAgencyAdminAuth, async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const id = Number(c.req.param("id"));
+  if (!Number.isSafeInteger(id) || id <= 0) return c.json({ error: "Valid enquiry id is required" }, 400);
+
+  const body = await parseBody<{
+    subject?: unknown;
+    body?: unknown;
+    replyId?: unknown;
+    attachment?: { filename?: unknown; content?: unknown; contentType?: unknown };
+  }>(c.req.raw);
+  if (!body || typeof body.subject !== "string" || typeof body.body !== "string" || typeof body.replyId !== "string") {
+    return c.json({ error: "Subject and reply text are required" }, 400);
+  }
+  const subject = body.subject.trim();
+  const replyText = body.body.trim();
+  const replyId = body.replyId.trim();
+  if (!subject || subject.length > 200) return c.json({ error: "Subject must be between 1 and 200 characters" }, 400);
+  if (!replyText || replyText.length > 12_000) return c.json({ error: "Reply must be between 1 and 12,000 characters" }, 400);
+  if (!/^[a-zA-Z0-9-]{16,80}$/.test(replyId)) return c.json({ error: "Invalid reply request id" }, 400);
+
+  const config = getSupabaseAppDataConfig(c.env);
+  let legacyData: AppData | null = null;
+  let enquiry: EnquiryRecord | null = null;
+  if (config && isNormalizedSupabaseEnabled(c.env)) {
+    const [row] = await fetchSupabaseTableRows<{ record_id: number; payload: EnquiryRecord }>(config, "helped_enquiries", {
+      select: "record_id,payload",
+      filters: { app_id: config.rowId },
+      filterExpressions: { record_id: `eq.${id}` },
+      limit: 1,
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (row?.payload) enquiry = { ...row.payload, id: row.record_id };
+  } else {
+    legacyData = await loadData(c.env);
+    enquiry = legacyData.enquiries.find((item) => item.id === id) ?? null;
+  }
+
+  if (!enquiry || (enquiry.agencyId != null && Number(enquiry.agencyId) !== Number(admin.agencyId))) {
+    return c.json({ error: "Enquiry not found" }, 404);
+  }
+  if (!isEmailLike(enquiry.email || "")) return c.json({ error: "This enquiry does not have a valid reply email address" }, 409);
+  if (enquiry.replyHistory?.some((item) => item.replyId === replyId)) {
+    return c.json({ sent: true, statusSaved: true, enquiry, duplicate: true });
+  }
+
+  let attachment: ResendEmailAttachment | undefined;
+  let attachmentFilename = "";
+  if (body.attachment !== undefined) {
+    const filename = typeof body.attachment.filename === "string" ? body.attachment.filename.trim() : "";
+    const content = typeof body.attachment.content === "string" ? body.attachment.content : "";
+    const contentType = typeof body.attachment.contentType === "string" ? body.attachment.contentType.toLowerCase() : "";
+    const isBase64 = /^[A-Za-z0-9+/]+={0,2}$/.test(content);
+    let hasPdfHeader = false;
+    if (isBase64) {
+      try { hasPdfHeader = atob(content.slice(0, 1_368)).includes("%PDF-"); } catch { /* invalid base64 */ }
+    }
+    if (contentType !== "application/pdf" || !filename.toLowerCase().endsWith(".pdf") || !isBase64 || !hasPdfHeader) {
+      return c.json({ error: "Only a valid PDF attachment is allowed" }, 400);
+    }
+    if (content.length > 11_184_812) return c.json({ error: "PDF attachments must be 8 MB or smaller" }, 413);
+    attachmentFilename = filename.replace(/[^a-zA-Z0-9._ -]/g, "_").slice(0, 120) || "biodata.pdf";
+    attachment = { filename: attachmentFilename, content, content_type: "application/pdf" };
+  }
+
+  const emailText = replyText;
+  const sent = await sendEmailViaResend(
+    c.env,
+    enquiry.email,
+    subject,
+    emailText,
+    `enquiry-reply:${admin.agencyId}:${id}:${replyId}`,
+    undefined,
+    attachment ? [attachment] : undefined,
+  );
+  if (!sent.ok) {
+    return c.json({ error: sent.error === "RESEND_NOT_CONFIGURED" ? "Agency email delivery is not configured" : "The reply email could not be sent" }, sent.error === "RESEND_NOT_CONFIGURED" ? 503 : 502);
+  }
+
+  const sentAt = now();
+  const updated: EnquiryRecord = {
+    ...enquiry,
+    status: "replied",
+    repliedAt: sentAt,
+    lastReplySubject: subject,
+    replyHistory: [
+      ...(enquiry.replyHistory ?? []),
+      { replyId, subject, body: replyText, sentAt, ...(attachmentFilename ? { attachmentFilename } : {}) },
+    ].slice(-20),
+  };
+
+  let statusSaved = false;
+  try {
+    if (config && isNormalizedSupabaseEnabled(c.env)) {
+      const query = new URLSearchParams({ app_id: `eq.${config.rowId}`, record_id: `eq.${id}` });
+      const response = await fetch(`${config.baseUrl}/rest/v1/helped_enquiries?${query.toString()}`, {
+        method: "PATCH",
+        headers: supabaseHeaders(config, { "content-type": "application/json", prefer: "return=minimal" }),
+        body: JSON.stringify({ payload: updated }),
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!response.ok) throw new Error(`Could not save reply status (${response.status}): ${await readSupabaseError(response)}`);
+      bustAppDataCache();
+    } else if (legacyData) {
+      const index = legacyData.enquiries.findIndex((item) => item.id === id);
+      if (index < 0) throw new Error("Enquiry disappeared before reply status was saved");
+      legacyData.enquiries[index] = updated;
+      await saveData(c.env, legacyData);
+    }
+    statusSaved = true;
+  } catch (error) {
+    console.error("Enquiry reply sent but status/history could not be saved", id, errMsg(error));
+  }
+
+  return c.json({ sent: true, statusSaved, enquiry: updated });
+});
 
 app.patch("/api/enquiries/:id", requireAgencyAdminAuth, async (c) => {
   const id = Number(c.req.param("id"));

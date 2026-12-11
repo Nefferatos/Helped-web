@@ -891,16 +891,30 @@ const downloadBlob = (filename: string, blob: Blob) => {
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 };
 
+const getMaidExportFilename = (maid: MaidProfile, extension: "doc" | "xls" | "pdf") => {
+  const safePart = (value: unknown) => String(value ?? "")
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[. ]+$/g, "");
+  const nameAndOrigin = [safePart(maid.fullName || maid.referenceCode), safePart(maid.placeOfBirth) ? `from ${safePart(maid.placeOfBirth)}` : ""]
+    .filter(Boolean)
+    .join(" ");
+  const type = safePart(maid.type).replace(/\s+maid$/i, "").trim();
+  const details = [nameAndOrigin, type, safePart(maid.maritalStatus)].filter(Boolean).join(" - ");
+  return `${details || safePart(maid.referenceCode) || "maid-biodata"}.${extension}`;
+};
+
 export const exportMaidProfileToWord = (maid: MaidProfile) => {
   const html = buildMomBiodataHtml(maid);
   const blob = new Blob([html], { type: "application/msword;charset=utf-8" });
-  downloadBlob(`${maid.referenceCode || maid.fullName}-bio-data.doc`, blob);
+  downloadBlob(getMaidExportFilename(maid, "doc"), blob);
 };
 
 export const exportMaidProfileToExcel = (maid: MaidProfile) => {
   const html = buildMomBiodataHtml(maid);
   const blob = new Blob([html], { type: "application/vnd.ms-excel;charset=utf-8" });
-  downloadBlob(`${maid.referenceCode || maid.fullName}-bio-data.xls`, blob);
+  downloadBlob(getMaidExportFilename(maid, "xls"), blob);
 };
 
 // ── A4 dimensions ───────────────────────────────────────────────────────────
@@ -1447,7 +1461,10 @@ const exportMaidProfileFromReference = async (maid: MaidProfile): Promise<Blob> 
       text(ctx,36.9,368.6,maid.fullName,9,280); text(ctx,343.8,368.6,agency.contactPerson,9,180);
     }
     if (pageNo > 1) pdf.addPage();
-    pdf.addImage(canvas.toDataURL("image/png"), "PNG", 0, 0, A4_W_MM, A4_H_MM);
+    // JPEG keeps each full-page raster compressed in the PDF stream. PNGs were
+    // being embedded as raw RGB data (about 6 MB per page) and made exports too
+    // large to attach to enquiry emails.
+    pdf.addImage(canvas.toDataURL("image/jpeg", 0.9), "JPEG", 0, 0, A4_W_MM, A4_H_MM);
   }
   pdf.setProperties({
     title: `${maid.fullName || maid.referenceCode} Bio-data`,
@@ -1467,7 +1484,7 @@ export const createMaidProfilePdf = async (maid: MaidProfile): Promise<Blob> => 
 
 export const exportMaidProfileToPdf = async (maid: MaidProfile) => {
   const blob = await createMaidProfilePdf(maid);
-  downloadBlob(`${maid.referenceCode || maid.fullName}-bio-data.pdf`, blob);
+  downloadBlob(getMaidExportFilename(maid, "pdf"), blob);
 };
 
 export const openMaidProfilePdfPreview = async (maid: MaidProfile) => {
