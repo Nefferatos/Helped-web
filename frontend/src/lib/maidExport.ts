@@ -500,7 +500,7 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
       min-width: 60px;
     }
     .date-digit { display:flex; flex:0 0 17px; box-sizing:border-box; width:17px; min-width:17px; height:18px; align-items:center; justify-content:center; border:1px solid #555; margin:0; padding:0; font:10pt/1 Arial, Helvetica, sans-serif; }
-    .date-digit.date-gap { margin-right:6px; }
+    .date-digit.date-gap { margin-right:14px; }
     .area-note { margin-top:10px; font-size:8.5pt; }
     .area-note-line { display:inline-block; width:75px; border-bottom:1px solid #555; }
     .area-note-value { text-decoration:underline; }
@@ -1354,19 +1354,20 @@ const exportMaidProfileFromReference = async (maid: MaidProfile): Promise<Blob> 
     }
 
     if (pageNo === 1) {
-      [[70,668.6,352],[99,621.2,352],[90,573.8,352],[192,551.5,352],[218,506.1,358],[177,479.2,352],
+      [[70,668.6,352],[99,621.2,352],[90,573.8,352],[192,551.5,352],[177,479.2,352],
        [79,455.5,352],[113,431.8,352],[127,408.2,352],[107,384.6,352],[130,360.9,352],[144,337.3,352]]
         .forEach(([x,y,end]) => fieldLine(ctx,x,y,end));
       text(ctx, 70.9, 668.6, maid.fullName, 9, 280);
       const age = getBiodataAge(maid, dateOfBirth);
       const ageDigits = age == null ? "" : String(age).padStart(2,"0").slice(-2);
-      [[100,186],[116.5,186],[133,186],[149.5,186],[166,186],[182.5,186],[267,186],[284,186]].forEach(([x,y],index) => digitBox(ctx,x,y,index<6?(dob[index] ?? ""):ageDigits[index-6] ?? ""));
+      // Keep the six DOB cells in three visibly separated pairs (DD MM YY).
+      [[100,186],[116.5,186],[139,186],[155.5,186],[178,186],[194.5,186],[267,186],[284,186]].forEach(([x,y],index) => digitBox(ctx,x,y,index<6?(dob[index] ?? ""):ageDigits[index-6] ?? ""));
       text(ctx, 99.2, 621.2, maid.placeOfBirth, 9, 260);
       const heightDigits=String(maid.height ?? "").replace(/\D/g, ""), weightDigits=String(maid.weight ?? "").replace(/\D/g, "");
       [[113,234],[130,234],[147,234],[218,234],[235,234]].forEach(([x,y],index)=>digitBox(ctx,x,y,index<3?(heightDigits[index] ?? ""):(weightDigits[index-3] ?? "")));
       // Replace the template unit labels so they keep a clear gap from the
       // taller numeric cells, especially after the final weight digit.
-      ctx.save(); ctx.fillStyle = "#fff"; ctx.fillRect(166, 233, 20, 19); ctx.fillRect(256, 233, 22, 19);
+      ctx.save(); ctx.fillStyle = "#fff"; ctx.fillRect(166, 233, 20, 19); ctx.fillRect(253, 233, 25, 19);
       ctx.fillStyle = "#111"; ctx.font = "9pt Arial, Helvetica, sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
       ctx.fillText("cm", 169, 247); ctx.fillText("kg", 261, 247); ctx.restore();
       text(ctx,90.7,573.8,String(maid.nationality || "").replace(/\s*maid$/i,""),9,260);
@@ -1377,6 +1378,11 @@ const exportMaidProfileFromReference = async (maid: MaidProfile): Promise<Blob> 
       text(ctx,127.6,409.7,maid.numberOfSiblings,9,210); text(ctx,107.7,387.1,maid.maritalStatus,9,220);
       text(ctx,130.4,361.6,maid.numberOfChildren,9,210); text(ctx,144.6,338.9,intro.agesOfChildren,9,205);
       text(ctx,114.5,286,intro.allergies,9,440); text(ctx,351.5,192,intro.otherIllnesses,9,90);
+      // The source artwork splits the underline after "Others" into three
+      // short strokes. Join them into one continuous write-in line.
+      ctx.save(); ctx.strokeStyle = "#111"; ctx.lineWidth = .45; ctx.beginPath();
+      ctx.moveTo(354, pageHeightPt - 192 + 1.2); ctx.lineTo(535, pageHeightPt - 192 + 1.2);
+      ctx.stroke(); ctx.restore();
       text(ctx,126.1,167.4,intro.physicalDisabilities,9,420); text(ctx,126.1,143.6,intro.dietaryRestrictions,9,420);
       text(ctx,424,120.1,intro.foodHandlingOther ?? "",9,125);
       const checks = [
@@ -1388,7 +1394,7 @@ const exportMaidProfileFromReference = async (maid: MaidProfile): Promise<Blob> 
       checkedBox(ctx,276, pageHeightPt-120.1-7, preferences.includes("beef"));
       if (photoUrl) {
         try {
-          const photo = await drawImage(photoUrl); const bx=375, by=163, bw=180, bh=324; const scale=Math.max(bw/photo.naturalWidth,bh/photo.naturalHeight); const sw=bw/scale, sh=bh/scale;
+          const photo = await drawImage(photoUrl); const bx=375, by=163, bw=180, bh=314; const scale=Math.max(bw/photo.naturalWidth,bh/photo.naturalHeight); const sw=bw/scale, sh=bh/scale;
           ctx.save(); ctx.beginPath(); ctx.rect(bx,by,bw,bh); ctx.clip(); ctx.drawImage(photo,(photo.naturalWidth-sw)/2,(photo.naturalHeight-sh)/2,sw,sh,bx,by,bw,bh);
           // Profile photos imported from the old portal may carry its centered
           // watermark. Apply the agency domain in the same unobtrusive band.
@@ -1397,14 +1403,13 @@ const exportMaidProfileFromReference = async (maid: MaidProfile): Promise<Blob> 
           ctx.fillStyle = "rgba(255,255,255,.92)"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.font = "5.5pt Arial, Helvetica, sans-serif";
           ctx.fillText("rinzinagency.com", bx + bw / 2, markY + markHeight / 2);
           ctx.restore();
-          // The photo extends below the template's frame. Draw the extension
-          // after restoring the photo clip so both frame sides reach its base.
-          ctx.save(); ctx.strokeStyle = "#555"; ctx.lineWidth = .55; ctx.beginPath();
-          ctx.moveTo(364, 153); ctx.lineTo(364, 487.5);
-          ctx.moveTo(566, 153); ctx.lineTo(566, 487.5);
-          ctx.moveTo(364, 487.5); ctx.lineTo(375, 487.5);
-          ctx.moveTo(555, 487.5); ctx.lineTo(566, 487.5);
-          ctx.stroke(); ctx.restore();
+          // Match the reference layout: a complete outer frame surrounds the
+          // photo, with a small, even inset on every side.
+          // Clear the template's old bottom rule first so it does not show as
+          // a second line beneath the rebuilt frame.
+          ctx.save(); ctx.fillStyle = "#fff"; ctx.fillRect(360, 478, 210, 6); ctx.restore();
+          ctx.save(); ctx.strokeStyle = "#333"; ctx.lineWidth = .7;
+          ctx.strokeRect(364, 153, 202, 334); ctx.restore();
         } catch { /* leave the reference photo area blank */ }
       }
       text(ctx,365.7,704.4,`Ref. Code: ${maid.referenceCode}`,12,190);
@@ -1439,14 +1444,34 @@ const exportMaidProfileFromReference = async (maid: MaidProfile): Promise<Blob> 
       ctx.save(); ctx.strokeStyle="#555"; ctx.lineWidth=.45;
       const xLines=[29.5,83.2,135.5,205.5,275.5,477.5,569.5];
       xLines.forEach(x=>{ctx.beginPath();ctx.moveTo(x,163);ctx.lineTo(x,263);ctx.stroke();});
-      [163,181,208,235,263].forEach(y=>{ctx.beginPath();ctx.moveTo(29.5,y);ctx.lineTo(569.5,y);ctx.stroke();});
+      // Give every history row the same height so wrapped duties have room
+      // without shrinking the font or spilling into the Remarks column.
+      [163,188,213,238,263].forEach(y=>{ctx.beginPath();ctx.moveTo(29.5,y);ctx.lineTo(569.5,y);ctx.stroke();});
       ctx.restore();
-      const rows = [[667,164],[649,181],[622,208],[595,235]] as const;
+      const rows = [[666,163],[641,188],[616,213],[591,238]] as const;
+      const dutiesCell = (value: unknown, x: number, top: number, width: number, height: number) => {
+        const content = String(value ?? "").replace(/\s+/g, " ").trim();
+        if (!content) return;
+        ctx.save(); ctx.beginPath(); ctx.rect(x, top, width, height); ctx.clip();
+        ctx.fillStyle = "#111"; ctx.textAlign = "left"; ctx.textBaseline = "top"; ctx.font = "7pt Arial, Helvetica, sans-serif";
+        const words = content.split(" "); const lines: string[] = []; let line = "";
+        for (const word of words) {
+          const next = line ? `${line} ${word}` : word;
+          if (line && ctx.measureText(next).width > width) { lines.push(line); line = word; }
+          else line = next;
+        }
+        if (line) lines.push(line);
+        const lineHeight = 9;
+        lines.slice(0, Math.max(1, Math.floor(height / lineHeight))).forEach((lineText, lineIndex) => ctx.fillText(lineText, x, top + lineIndex * lineHeight));
+        ctx.restore();
+      };
       employment.slice(0,4).forEach((raw,index)=>{
         const row=raw as Record<string,unknown>; const baseline=rows[index][0];
         text(ctx,46.5,baseline,row.from,8.5,45); text(ctx,99.5,baseline,row.to,8.5,45);
         text(ctx,150.1,baseline,row.country,8.5,65); text(ctx,215.5,baseline,row.employer,8.5,64);
-        text(ctx,284.3,baseline,row.duties,8.2,195); text(ctx,485.9,baseline,row.remarks,8.2,67);
+        const rowTop = [163,188,213,238][index]; const rowBottom = [188,213,238,263][index];
+        dutiesCell(row.duties, 284.3, rowTop + 2, 190, rowBottom - rowTop - 4);
+        text(ctx,485.9,baseline,row.remarks,8.2,67);
       });
       const inSingapore=employment.some((entry)=>String((entry as Record<string,unknown>).country ?? "").toLowerCase().includes("singapore"));
       checkedBox(ctx,315,301,inSingapore); checkedBox(ctx,420,301,!inSingapore);

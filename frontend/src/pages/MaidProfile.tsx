@@ -43,7 +43,7 @@ const FRAME_LABEL_BORDER_RATIO = 0.006; // label border thickness relative to ph
  * solid colored background with the photo inset (5% mat on sides/top)
  * and a white label strip at the bottom. For white frames the outer edge
  * gets a purple stroke so the card is still visible on white backgrounds.
- * Returns a new data-URL (PNG).
+ * Returns a compressed JPEG data-URL to keep the upload small.
  */
 const applyPassportBackground = (
   photoDataUrl: string,
@@ -53,8 +53,14 @@ const applyPassportBackground = (
   new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
-      const imgW = img.naturalWidth || 400;
-      const imgH = img.naturalHeight || 500;
+      const sourceW = img.naturalWidth || 400;
+      const sourceH = img.naturalHeight || 500;
+      // The Manage Photos passport slot is displayed at roughly 100×125 CSS
+      // pixels. Cap the raster to 8× that size so huge phone photos don't
+      // force a multi-megapixel canvas encode just to draw the small preview.
+      const scale = Math.min(1, 800 / sourceW, 1000 / sourceH);
+      const imgW = Math.max(1, Math.round(sourceW * scale));
+      const imgH = Math.max(1, Math.round(sourceH * scale));
 
       const BORDER_W = Math.round(imgW * FRAME_BORDER_RATIO);
       const LABEL_H = Math.round(imgH * FRAME_LABEL_RATIO);
@@ -103,9 +109,21 @@ const applyPassportBackground = (
       ctx.textBaseline = "middle";
       ctx.fillText(frameLabel.toUpperCase(), FRAME_W / 2, labelY + LABEL_H / 2);
 
-      resolve(canvas.toDataURL("image/png"));
+      try {
+        canvas.toBlob((blob) => {
+          if (!blob) { reject(new Error("Failed to encode framed photo")); return; }
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = () => reject(new Error("Failed to read framed photo"));
+          reader.readAsDataURL(blob);
+        }, "image/jpeg", 0.92);
+      } catch (error) {
+        reject(error instanceof Error ? error : new Error("Failed to encode framed photo"));
+      }
     };
     img.onerror = () => reject(new Error("Failed to load image"));
+    // Cross-origin storage images must use CORS before drawing to canvas.
+    img.crossOrigin = "anonymous";
     img.src = photoDataUrl;
   });
 
@@ -178,6 +196,7 @@ const detectPassportFrame = (dataUrl: string): Promise<FramePreset | null> =>
       }
     };
     img.onerror = () => resolve(null);
+    img.crossOrigin = "anonymous";
     img.src = dataUrl;
   });
 
@@ -187,8 +206,8 @@ const detectPassportFrame = (dataUrl: string): Promise<FramePreset | null> =>
  * (5% side/top padding, 9% bottom label strip). Returns the input unchanged
  * if no frame is detected, so it's always safe to call.
  */
-const stripPassportFrame = async (dataUrl: string): Promise<string> => {
-  const preset = await detectPassportFrame(dataUrl);
+const stripPassportFrame = async (dataUrl: string, knownPreset?: FramePreset | null): Promise<string> => {
+  const preset = knownPreset === undefined ? await detectPassportFrame(dataUrl) : knownPreset;
   if (!preset) return dataUrl;
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -215,6 +234,7 @@ const stripPassportFrame = async (dataUrl: string): Promise<string> => {
       }
     };
     img.onerror = () => reject(new Error("Failed to load image"));
+    img.crossOrigin = "anonymous";
     img.src = dataUrl;
   });
 };
@@ -714,16 +734,45 @@ const MaidProfilePage = () => {
       // Always strip any existing frame first (a safe no-op if the photo
       // isn't currently framed) so the new frame replaces cleanly instead
       // of stacking on top of whatever was already there.
-      const cleanBase = await stripPassportFrame(passportOrTwoByTwoPhoto);
+      // Frame detection already runs when the photo loads. Reuse its result
+      // instead of decoding and scanning the same full image again.
+      const cleanBase = detectedFramePreset
+        ? await stripPassportFrame(passportOrTwoByTwoPhoto, detectedFramePreset)
+        : passportOrTwoByTwoPhoto;
       const composited = await applyPassportBackground(cleanBase, preset.color, preset.label);
-      const next = [...photos];
-      next[0] = composited;
-      await savePhotos(next);
+      const optimisticPhotos = [...photos];
+      optimisticPhotos[0] = composited;
+      // Show the completed frame as soon as local compositing finishes; the
+      // storage upload can take longer on a slow connection.
+      setMaid({
+        ...maid,
+        photoDataUrl: composited,
+        photoDataUrls: optimisticPhotos,
+        photoThumbnailDataUrls: [],
+        photoPortraitDataUrls: [],
+      });
+      setDetectedFramePreset(preset);
+      setSelectedPassportBg(null);
+      setIsApplyingBg(false);
+      setIsMediaSaving(true);
+      const response = await fetch(`/api/maids/${encodeURIComponent(maid.referenceCode)}/photo-gallery/0`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+        body: JSON.stringify({ photoDataUrl: composited }),
+      });
+      const data = (await response.json().catch(() => ({}))) as { error?: string; maid?: MaidProfile };
+      if (!response.ok || !data.maid) throw new Error(data.error || "Failed to save framed photo");
+      setMaid(data.maid);
       setSelectedPassportBg(null);
       toast.success(`Frame color set to "${preset.label}"`);
     } catch (e) {
+      // Roll back the optimistic preview if the server could not save it.
+      setMaid(maid);
+      setDetectedFramePreset(detectedFramePreset);
+      setSelectedPassportBg(selectedPassportBg);
       toast.error(e instanceof Error ? e.message : "Failed to apply background");
     } finally {
+      setIsMediaSaving(false);
       setIsApplyingBg(false);
     }
   };
@@ -1002,7 +1051,14 @@ const MaidProfilePage = () => {
 
           {/* Agency contact */}
           <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <p className="mb-2 text-base font-bold text-slate-900 leading-snug">Agency contact</p>
+            <div className="mb-2 flex items-start justify-between gap-4">
+              <p className="text-base font-bold text-slate-900 leading-snug">Agency contact</p>
+              <img
+                src={String(agencyContact.logoUrl || "/maid_agency_logo_81.jpg")}
+                alt={`${String(agencyContact.companyName || "Agency")} logo`}
+                className="h-12 max-w-36 shrink-0 object-contain"
+              />
+            </div>
             <p className="text-sm font-semibold text-slate-800 leading-snug">
               {String(agencyContact.companyName || "At The Agency (formerly Rinzin Agency Pte. Ltd)")}
             </p>
@@ -1313,7 +1369,7 @@ const MaidProfilePage = () => {
       {/* ── Delete Dialog ── */}
       <Dialog open={isPdfPreviewOpen} onOpenChange={(open) => { if (!open) closePdfPreview(); }}>
         <DialogContent className="max-w-6xl gap-0 overflow-hidden p-0" style={{ width: "min(96vw, 1100px)" }}>
-          <DialogHeader className="flex flex-row items-center justify-between gap-4 border-b px-5 py-4 pr-12 text-left sm:px-6">
+          <DialogHeader className="flex flex-row items-center justify-between gap-4 border-b px-5 py-4 pr-14 text-left sm:px-6 sm:pr-16">
             <div>
               <DialogTitle className="text-lg font-bold text-slate-900">Bio-data PDF preview</DialogTitle>
               <DialogDescription className="mt-1 text-sm text-slate-600">
@@ -1675,7 +1731,7 @@ const MaidProfilePage = () => {
                   <div className="flex items-center gap-2.5 flex-wrap">
                     <button
                       type="button"
-                      disabled={!selectedPassportBg || !passportOrTwoByTwoPhoto || isApplyingBg || isMediaSaving}
+                      disabled={!selectedPassportBg || !passportOrTwoByTwoPhoto || isApplyingBg || isMediaSaving || isDetectingFrame}
                       onClick={() => void handleApplyPassportBg()}
                       className="inline-flex items-center gap-2 text-[13px] font-bold px-5 py-2.5 rounded-xl transition-all disabled:opacity-40 disabled:cursor-not-allowed"
                       style={{
@@ -1685,8 +1741,8 @@ const MaidProfilePage = () => {
                         minWidth: 140,
                       }}
                     >
-                      {isApplyingBg ? (
-                        <><span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white" />Applying…</>
+                      {isApplyingBg || isMediaSaving ? (
+                        <><span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white" />{isApplyingBg ? "Applying…" : "Saving…"}</>
                       ) : (
                         <><Check className="w-4 h-4" />Apply Frame</>
                       )}

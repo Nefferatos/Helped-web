@@ -556,6 +556,12 @@ const SectionHeader = ({ children }: { children: React.ReactNode }) => (
   </div>
 );
 
+const PhotoWatermark = () => (
+  <span aria-hidden="true" className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap bg-black/35 px-2 py-0.5 text-[10px] font-medium text-white/90">
+    rinzinagency.com
+  </span>
+);
+
 const ProfileFact = ({
   label,
   value,
@@ -1246,6 +1252,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
         <div role="dialog" aria-modal="true" aria-label="Photo viewer" className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm" onClick={() => setLightboxPhoto(null)}>
           <div className="relative" onClick={(e) => e.stopPropagation()}>
             <img src={lightboxPhoto} alt="Full size" className="max-h-[90vh] max-w-[90vw] rounded-lg object-contain" />
+            <PhotoWatermark />
             <button type="button" aria-label="Close" className="absolute -top-3 -right-3 flex h-10 w-10 items-center justify-center rounded-full bg-white text-black text-base font-bold shadow" onClick={() => setLightboxPhoto(null)}>✕</button>
           </div>
         </div>
@@ -1320,7 +1327,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
             <section className="grid min-w-0 items-start gap-5 rounded-2xl border border-slate-100 bg-white p-5 shadow-sm md:grid-cols-[300px_minmax(0,1fr)] sm:p-6">
                 <div className="min-w-0">
                   <button type="button" disabled={!mainProfilePhoto || !isLoggedIn} onClick={() => void handleOpenProfilePhoto(fullBodyPhoto ? 1 : 0)} className={`group relative block aspect-[3/5] w-full overflow-hidden rounded-xl bg-slate-100 ${!isLoggedIn ? "blur-sm" : ""}`} aria-label="Open maid full-body photo">
-                    {mainProfilePhoto ? <img src={mainProfilePhoto} alt={`${maid.fullName} full-body photo`} className="h-full w-full object-contain" /> : <span className="flex h-full items-center justify-center text-base text-black">{authenticatedPhotosLoading ? "Loading photo…" : "Photo unavailable"}</span>}
+                    {mainProfilePhoto ? <><img src={mainProfilePhoto} alt={`${maid.fullName} full-body photo`} className="h-full w-full object-contain" /><PhotoWatermark /></> : <span className="flex h-full items-center justify-center text-base text-black">{authenticatedPhotosLoading ? "Loading photo…" : "Photo unavailable"}</span>}
                     {mainProfilePhoto && isLoggedIn && <span className="absolute inset-x-0 bottom-0 bg-slate-950/55 py-2 text-center text-base font-semibold text-white opacity-0 transition group-hover:opacity-100">View full-body photo</span>}
                   </button>
                   {alternateProfilePhotos.length > 0 && <div className="mt-3 flex gap-2 overflow-x-auto">{alternateProfilePhotos.map((photo, index) => <button key={`${photo}-${index}`} type="button" disabled={!isLoggedIn} onClick={() => void handleOpenProfilePhoto(index + 2)} className="h-16 w-14 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-white"><img src={photo} alt={`${maid.fullName} alternate photo ${index + 1}`} className="h-full w-full object-cover" /></button>)}</div>}
@@ -1496,6 +1503,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
                     {passportOrTwoByTwoPhoto ? (
                       <>
                         <img src={passportOrTwoByTwoPhoto} alt="passport" className="h-full w-full object-contain" />
+                        <PhotoWatermark />
                         <span className="absolute inset-0 flex items-end justify-center bg-black/20 pb-1 opacity-0 transition-opacity group-hover:opacity-100">
                           <span className="rounded bg-black/60 px-1.5 py-0.5 text-base text-white">View</span>
                         </span>
@@ -1511,6 +1519,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
                     {fullBodyPhoto ? (
                       <>
                         <img src={fullBodyPhoto} alt="full body" className="h-full w-full object-contain" />
+                        <PhotoWatermark />
                         <span className="absolute inset-0 flex items-end justify-center bg-black/20 pb-1 opacity-0 transition-opacity group-hover:opacity-100">
                           <span className="rounded bg-black/60 px-1.5 py-0.5 text-base text-white">View</span>
                         </span>
@@ -1526,6 +1535,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
                       onClick={() => setLightboxPhoto(photo)}
                       className="group relative h-16 w-16 overflow-hidden rounded-md border border-gray-200 bg-gray-50 transition hover:border-primary/40 disabled:cursor-default">
                       <img src={photo} alt={`extra ${index + 1}`} className="h-full w-full object-contain" />
+                      <PhotoWatermark />
                       <span className="absolute inset-0 bg-black/20 opacity-0 transition-opacity group-hover:opacity-100" />
                     </button>
                   ))}

@@ -2067,7 +2067,8 @@ const loadDataFromSupabaseNormalized = async (
     config,
     "load_helped_app_data",
     { p_app_id: config.rowId },
-    AbortSignal.timeout(12_000),
+    AbortSignal.timeout(25_000),
+    { statementTimeoutMs: 20_000 },
   );
   return mergeAppData((payload ?? {}) as Partial<AppData>);
 };
@@ -2328,7 +2329,7 @@ const callSupabaseRpc = async <T>(
   fnName: string,
   payload: Record<string, unknown>,
   signal?: AbortSignal,
-  options: { retryOnStatementTimeout?: boolean } = {},
+  options: { retryOnStatementTimeout?: boolean; statementTimeoutMs?: number } = {},
 ): Promise<T> => {
   const url = `${config.baseUrl}/rest/v1/rpc/${encodeURIComponent(fnName)}`;
   // RPCs use POST and may have committed even if the caller sees a timeout.
@@ -2344,7 +2345,7 @@ const callSupabaseRpc = async <T>(
       headers: supabaseHeaders(config, {
         "content-type": "application/json",
         accept: "application/json",
-        prefer: "statement_timeout=5000",
+        prefer: `statement_timeout=${options.statementTimeoutMs ?? 5_000}`,
       }),
       body: JSON.stringify(payload),
       ...(signal ? { signal } : {}),
@@ -2842,8 +2843,9 @@ const updateMaidMediaInSupabaseNormalized = async (
   config: SupabaseAppDataConfig,
   referenceCode: string,
   media: Pick<MaidRecord, "photoDataUrl" | "photoDataUrls" | "photoThumbnailDataUrls" | "photoPortraitDataUrls" | "hasPhoto" | "videoDataUrl">,
+  currentMaid?: MaidRecord,
 ) => {
-  const existing = await getMaidFromSupabaseNormalized(config, referenceCode);
+  const existing = currentMaid ?? await getMaidFromSupabaseNormalized(config, referenceCode);
   if (!existing) return null;
 
   const updatedAt = now();
@@ -10893,6 +10895,72 @@ app.patch(
       photoDataUrls: photos,
       photoDataUrl: photos[0] ?? "",
       hasPhoto: photos.length > 0,
+      updatedAt: now(),
+    };
+    await saveData(c.env, data);
+    return c.json({ maid: data.maids[index] });
+  }),
+);
+
+app.patch(
+  "/api/maids/:referenceCode/photo-gallery/:photoIndex",
+  requireAgencyAdminAuth,
+  safeApi(async (c) => {
+    const body = await parseBody<{ photoDataUrl?: string }>(c.req.raw);
+    if (typeof body?.photoDataUrl !== "string" || !body.photoDataUrl.trim()) {
+      return c.json({ error: "photoDataUrl string is required" }, 400);
+    }
+    const photoIndex = Number(c.req.param("photoIndex"));
+    if (!Number.isInteger(photoIndex) || photoIndex < 0 || photoIndex > 4) {
+      return c.json({ error: "photoIndex must be between 0 and 4" }, 400);
+    }
+
+    const referenceCode = normalizeReferenceCode(c.req.param("referenceCode"));
+    const config = getSupabaseAppDataConfig(c.env);
+    if (config && isNormalizedSupabaseEnabled(c.env)) {
+      try {
+        const existing = await getMaidFromSupabaseNormalized(config, referenceCode);
+        if (!existing) return c.json({ error: "Maid not found" }, 404);
+        const photos = Array.isArray(existing.photoDataUrls)
+          ? [...existing.photoDataUrls]
+          : existing.photoDataUrl ? [existing.photoDataUrl] : [];
+        while (photos.length <= photoIndex) photos.push("");
+        photos[photoIndex] = await uploadMaidMediaToSupabaseStorage(
+          c.env, body.photoDataUrl, existing.agencyId, existing.referenceCode, "photos", photoIndex,
+        );
+        const maid = await updateMaidMediaInSupabaseNormalized(config, referenceCode, {
+          photoDataUrl: photos[0] ?? "",
+          photoDataUrls: photos,
+          // The old derived variants no longer match the newly framed source.
+          photoThumbnailDataUrls: [],
+          photoPortraitDataUrls: [],
+          hasPhoto: photos.some(Boolean),
+          videoDataUrl: existing.videoDataUrl,
+        }, existing);
+        return c.json({ maid });
+      } catch (error) {
+        console.warn("Fast maid photo slot update failed; falling back to app data", error);
+      }
+    }
+
+    const data = await loadData(c.env);
+    const index = data.maids.findIndex((maid) => maid.referenceCode === referenceCode);
+    if (index === -1) return c.json({ error: "Maid not found" }, 404);
+    const existing = data.maids[index];
+    const photos = Array.isArray(existing.photoDataUrls)
+      ? [...existing.photoDataUrls]
+      : existing.photoDataUrl ? [existing.photoDataUrl] : [];
+    while (photos.length <= photoIndex) photos.push("");
+    photos[photoIndex] = await uploadMaidMediaToSupabaseStorage(
+      c.env, body.photoDataUrl, existing.agencyId, existing.referenceCode, "photos", photoIndex,
+    );
+    data.maids[index] = {
+      ...existing,
+      photoDataUrls: photos,
+      photoDataUrl: photos[0] ?? "",
+      photoThumbnailDataUrls: [],
+      photoPortraitDataUrls: [],
+      hasPhoto: photos.some(Boolean),
       updatedAt: now(),
     };
     await saveData(c.env, data);
@@ -30317,6 +30385,37 @@ app.get("/api/whatsapp-broadcast/campaigns", requireAgencyAdminAuth, safeApi(asy
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const rows = await (await whatsappMarketingDb(c.env, `whatsapp_marketing_campaigns?select=*&agency_id=eq.${admin.agencyId}&order=created_at.desc&limit=250`)).json();
   return c.json({ campaigns: rows });
+}));
+app.post("/api/whatsapp-broadcast/translate", requireAgencyAdminAuth, safeApi(async (c) => {
+  const body = await parseBody<any>(c.req.raw);
+  const text = String(body?.text ?? "").trim();
+  const targetLanguage = String(body?.targetLanguage ?? "").trim().toLowerCase();
+  const sourceLanguage = String(body?.sourceLanguage ?? "en").trim().toLowerCase();
+  const supportedLanguages: Record<string, string> = {
+    en: "English", tl: "Filipino", es: "Spanish", zh: "Chinese", ar: "Arabic", hi: "Hindi",
+    fr: "French", id: "Indonesian", ms: "Malay", ja: "Japanese", ko: "Korean", pt: "Portuguese",
+    th: "Thai", vi: "Vietnamese",
+  };
+  if (!text || text.length > 4096) return c.json({ error: "Enter a message up to 4,096 characters before translating." }, 400);
+  if (!supportedLanguages[targetLanguage] || !supportedLanguages[sourceLanguage]) return c.json({ error: "Choose a supported source and target language." }, 400);
+  if (!c.env.AI) return c.json({ error: "Workers AI translation is not available in this environment." }, 503);
+  if (sourceLanguage === targetLanguage) return c.json({ translatedText: text, sourceLanguage, targetLanguage });
+
+  const protectedValues: string[] = [];
+  const protectedText = text.replace(/\{\{\s*[a-zA-Z0-9_]+\s*\}\}|https?:\/\/[^\s]+|\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, (value) => {
+    const marker = `__KEEP_${protectedValues.length}_TOKEN__`;
+    protectedValues.push(value);
+    return marker;
+  });
+  const output = await c.env.AI.run("@cf/meta/m2m100-1.2b", {
+    text: protectedText,
+    source_lang: sourceLanguage,
+    target_lang: targetLanguage,
+  });
+  const rawTranslation = String(output?.translated_text ?? output?.translation ?? output?.text ?? "").trim();
+  if (!rawTranslation) return c.json({ error: "The translation model returned an empty message. Nothing was changed." }, 502);
+  const translatedText = rawTranslation.replace(/__KEEP_(\d+)_TOKEN__/g, (marker, index: string) => protectedValues[Number(index)] ?? marker);
+  return c.json({ translatedText, sourceLanguage, targetLanguage });
 }));
 app.post("/api/whatsapp-broadcast/campaigns", requireAgencyAdminAuth, safeApi(async (c) => {
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
