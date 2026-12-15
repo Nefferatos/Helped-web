@@ -1,14 +1,18 @@
 # WhatsApp broadcast and AI replies
 
-This setup uses WasenderAPI for WhatsApp sends. The dashboard talks only to the authenticated Cloudflare Worker; Make claims approved recipients and sends one message per recipient. Apply the SQL migration before opening the page:
+This setup uses WasenderAPI for WhatsApp sends. The dashboard talks only to the authenticated Cloudflare Worker; Make claims approved recipients and sends one message per recipient. Apply the SQL migrations in order before opening the page:
 
 ```text
 supabase/20261123_whatsapp_broadcast.sql
+supabase/20261125_whatsapp_campaign_media.sql
+supabase/20261126_broadcast_scheduling.sql
+supabase/20261214_whatsapp_group_rename.sql
+supabase/20261215_whatsapp_contact_nationality.sql
 ```
 
-It creates agency-scoped contacts, campaigns, recipients, message logs, webhook deduplication, and AI reply settings. Tables have RLS enabled and deny browser roles; only the Worker's server-side Supabase service role can access them.
+They create agency-scoped contacts, campaigns, recipients, message logs, webhook deduplication, AI reply settings, media fields, scheduled-send fields (`scheduled_at` and `contact_tags`), the secured group-tag rename function, and contact nationality storage. Tables have RLS enabled and deny browser roles; only the Worker's server-side Supabase service role can access them.
 
-If the broadcast database was already set up with scheduled campaigns, also apply `supabase/20261124_whatsapp_campaigns_remove_scheduling.sql`. It converts existing scheduled campaigns to drafts and removes the schedule field.
+For installations that previously applied `supabase/20261124_whatsapp_campaigns_remove_scheduling.sql`, apply `supabase/20261126_broadcast_scheduling.sql` afterward. The latter restores the approved scheduling fields and status constraint. Do not leave the database at the intermediate 20261124 schema: campaign scheduling and group targeting depend on the 20261126 migration.
 
 ## Import the Make scenarios
 

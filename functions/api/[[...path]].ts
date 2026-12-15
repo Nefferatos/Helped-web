@@ -4260,8 +4260,17 @@ const safeApi =
       if (/whatsapp_marketing_(campaigns|recipients)/i.test(message) && /media_(type|url|mime_type|file_name)/i.test(message) && /PGRST204|schema cache|column .* does not exist|Could not find the .* column/i.test(message)) {
         return jsonError("WhatsApp campaign media fields are missing from the database. Run supabase/20261125_whatsapp_campaign_media.sql in the Supabase SQL Editor, wait for the schema cache to refresh, then retry the launch.", 503);
       }
+      if (/whatsapp_marketing_campaigns/i.test(message) && /(scheduled_at|contact_tags|campaign_status_check)/i.test(message) && /PGRST204|schema cache|column .* does not exist|Could not find the .* column|check constraint/i.test(message)) {
+        return jsonError("WhatsApp scheduling and group targeting storage is out of date. Run supabase/20261126_broadcast_scheduling.sql in the Supabase SQL Editor, wait for the schema cache to refresh, then retry.", 503);
+      }
+      if (/rename_whatsapp_marketing_contact_tag/i.test(message) && /PGRST202|schema cache|could not find the function/i.test(message)) {
+        return jsonError("Group renaming is not installed in the database yet. Run supabase/20261214_whatsapp_group_rename.sql in the Supabase SQL Editor, wait for the schema cache to refresh, then retry.", 503);
+      }
       if (/whatsapp_marketing_contacts/i.test(message) && /conversation_status/i.test(message) && /PGRST204|schema cache|column .* does not exist|Could not find the .* column/i.test(message)) {
         return jsonError("WhatsApp handover storage is out of date. Run supabase/20261124_whatsapp_conversation_handover.sql in the Supabase SQL Editor, then retry.", 503);
+      }
+      if (/whatsapp_marketing_contacts/i.test(message) && /nationality/i.test(message) && /PGRST204|schema cache|column .* does not exist|Could not find the .* column/i.test(message)) {
+        return jsonError("Contact nationality storage is not installed yet. Run supabase/20261215_whatsapp_contact_nationality.sql in the Supabase SQL Editor, then retry.", 503);
       }
       if (/whatsapp_marketing_/i.test(message) && /PGRST205|could not find the table|schema cache/i.test(message)) {
         return jsonError("WhatsApp broadcast tables are missing. Run supabase/20261123_whatsapp_broadcast.sql and the subsequent WhatsApp migrations in the Supabase SQL Editor, then retry.", 503);
@@ -30314,7 +30323,12 @@ app.get("/api/whatsapp-broadcast/status", requireAgencyAdminAuth, safeApi(async 
 
 app.get("/api/whatsapp-broadcast/contacts", requireAgencyAdminAuth, safeApi(async (c) => {
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
-  const rows = await (await whatsappMarketingDb(c.env, `whatsapp_marketing_contacts?select=*&agency_id=eq.${admin.agencyId}&tags=not.cs.{__archived_contact__}&order=created_at.desc&limit=1000`)).json();
+  const rows: Array<Record<string, unknown>> = [];
+  for (let offset = 0; offset < 10_000; offset += 1000) {
+    const batch = await (await whatsappMarketingDb(c.env, `whatsapp_marketing_contacts?select=*&agency_id=eq.${admin.agencyId}&tags=not.cs.{__archived_contact__}&order=created_at.desc,id.asc&limit=1000&offset=${offset}`)).json() as Array<Record<string, unknown>>;
+    rows.push(...batch);
+    if (batch.length < 1000) break;
+  }
   return c.json({ contacts: rows });
 }));
 
@@ -30329,7 +30343,7 @@ app.post("/api/whatsapp-broadcast/contacts", requireAgencyAdminAuth, safeApi(asy
     const consent_source = String(item.consent_source ?? item.consentSource ?? "").trim().slice(0, 240);
     if (consent_status === "subscribed" && consent_source.length < 5) return null;
     if (!phone_number) return null;
-    return { agency_id: admin.agencyId, full_name: String(item.full_name ?? item.name ?? "").trim().slice(0, 120), phone_number, email: String(item.email ?? "").trim().slice(0, 240), company: String(item.company ?? "").trim().slice(0, 160), tags: Array.isArray(item.tags) ? item.tags.map(String).filter(tag => tag !== "__archived_contact__").slice(0, 30) : [], consent_status, consent_source, consent_timestamp: consent_status === "subscribed" ? item.consent_timestamp ?? item.consentTimestamp ?? now() : null, opted_out_at: consent_status === "opted_out" ? now() : null, updated_at: now() };
+    return { agency_id: admin.agencyId, full_name: String(item.full_name ?? item.name ?? "").trim().slice(0, 120), phone_number, email: String(item.email ?? "").trim().slice(0, 240), company: String(item.company ?? "").trim().slice(0, 160), nationality: String(item.nationality ?? "").trim().slice(0, 80), tags: Array.isArray(item.tags) ? item.tags.map(String).filter(tag => tag !== "__archived_contact__").slice(0, 30) : [], consent_status, consent_source, consent_timestamp: consent_status === "subscribed" ? item.consent_timestamp ?? item.consentTimestamp ?? now() : null, opted_out_at: consent_status === "opted_out" ? now() : null, updated_at: now() };
   }).filter(Boolean);
   if (rows.length !== incoming.length) return c.json({ error: "Every phone must be valid and every subscribed contact must include a consent source of at least five characters." }, 400);
   const saved = await (await whatsappMarketingDb(c.env, "whatsapp_marketing_contacts?on_conflict=agency_id,phone_number", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=representation" }, body: JSON.stringify(rows) })).json();
@@ -30340,7 +30354,7 @@ app.patch("/api/whatsapp-broadcast/contacts/:id", requireAgencyAdminAuth, safeAp
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const body = await parseBody<any>(c.req.raw);
   const patch: Record<string, unknown> = { updated_at: now() };
-  for (const field of ["full_name", "email", "company", "tags"] as const) if (field in (body ?? {})) patch[field] = body[field];
+  for (const field of ["full_name", "email", "company", "nationality", "tags"] as const) if (field in (body ?? {})) patch[field] = field === "nationality" ? String(body[field] ?? "").trim().slice(0, 80) : body[field];
   if (body?.phone_number) { const phone = whatsappPhone(body.phone_number); if (!phone) return c.json({ error: "Enter a valid international phone number." }, 400); patch.phone_number = phone; }
   if (body?.consent_status === "subscribed") {
     const source = String(body.consent_source ?? "").trim();
@@ -30379,6 +30393,26 @@ app.delete("/api/whatsapp-broadcast/contacts/:id", requireAgencyAdminAuth, safeA
   const tags = [...new Set([...(contactRows[0].tags ?? []), "__archived_contact__"])];
   const rows = await (await whatsappMarketingDb(c.env, `whatsapp_marketing_contacts?id=eq.${c.req.param("id")}&agency_id=eq.${admin.agencyId}`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ tags, consent_status: "opted_out", opted_out_at: now(), updated_at: now() }) })).json() as unknown[];
   return rows.length ? c.json({ deleted: true, archived: true }) : c.json({ error: "Contact not found." }, 404);
+}));
+
+app.post("/api/whatsapp-broadcast/groups/rename", requireAgencyAdminAuth, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const body = await parseBody<{ oldTag?: string; newTag?: string }>(c.req.raw);
+  const oldTag = String(body?.oldTag ?? "").trim();
+  const newTag = String(body?.newTag ?? "").trim();
+  if (!oldTag || !newTag || oldTag.length > 80 || newTag.length > 80 || oldTag.startsWith("__") || newTag.startsWith("__")) {
+    return c.json({ error: "Enter a group name from 1 to 80 characters." }, 400);
+  }
+  if (oldTag === newTag) return c.json({ error: "Choose a different group name." }, 400);
+
+  const response = await whatsappMarketingDb(c.env, "rpc/rename_whatsapp_marketing_contact_tag", {
+    method: "POST",
+    body: JSON.stringify({ p_agency_id: admin.agencyId, p_old_tag: oldTag, p_new_tag: newTag }),
+  });
+  const renamedCount = Number(await response.json());
+  if (!Number.isFinite(renamedCount)) throw new Error("WhatsApp group rename returned an invalid result.");
+  if (!renamedCount) return c.json({ error: "This group no longer has any contacts. Refresh and try again." }, 409);
+  return c.json({ renamedCount });
 }));
 
 app.get("/api/whatsapp-broadcast/campaigns", requireAgencyAdminAuth, safeApi(async (c) => {
@@ -30470,7 +30504,7 @@ app.delete("/api/whatsapp-broadcast/campaigns/:id", requireAgencyAdminAuth, safe
   const existing = await (await whatsappMarketingDb(c.env, `whatsapp_marketing_campaigns?select=id,campaign_status&id=eq.${encodeURIComponent(id)}&agency_id=eq.${admin.agencyId}&limit=1`)).json() as Array<{ id: string; campaign_status: string }>;
   const campaign = existing[0];
   if (!campaign) return c.json({ error: "Campaign not found." }, 404);
-  if (["queued", "sending", "paused"].includes(campaign.campaign_status)) {
+  if (["scheduled", "queued", "sending", "paused"].includes(campaign.campaign_status)) {
     const cancelled = await (await whatsappMarketingDb(c.env, `whatsapp_marketing_campaigns?id=eq.${encodeURIComponent(id)}&agency_id=eq.${admin.agencyId}&campaign_status=eq.${campaign.campaign_status}`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ campaign_status: "cancelled", updated_at: now() }) })).json() as unknown[];
     if (!cancelled.length) return c.json({ error: "Campaign changed before it could be stopped. Refresh and try again." }, 409);
   } else if (!["draft", "completed", "cancelled", "failed"].includes(campaign.campaign_status)) return c.json({ error: "This campaign cannot be deleted in its current state." }, 409);
