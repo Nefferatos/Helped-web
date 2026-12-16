@@ -1,6 +1,6 @@
 import { copyFile, mkdir, readFile, writeFile } from 'fs/promises'
 import path from 'path'
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'crypto'
+import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'crypto'
 import {
   countMaidRecordsSql,
   createMaidSql,
@@ -372,6 +372,21 @@ export interface EmployerContractFileRecord {
   createdAt: string
 }
 
+export interface EmployerDocumentEmailAccessRecord {
+  tokenHash: string
+  agencyId: number
+  refCode: string
+  email: string
+  fileIds: number[]
+  expiresAt: string
+  codeHash: string
+  codeExpiresAt: string
+  codeSentAt: string
+  attempts: number
+  grantHash: string
+  grantExpiresAt: string
+}
+
 export interface EmploymentContractRecord {
   id: number
   agencyId?: number
@@ -455,6 +470,7 @@ interface AppData {
   employers: EmployerContractRecord[]
   employmentContracts: EmploymentContractRecord[]
   employerContractFiles: EmployerContractFileRecord[]
+  employerDocumentEmailAccesses: EmployerDocumentEmailAccessRecord[]
   counters: {
     momPersonnel: number
     testimonials: number
@@ -850,6 +866,7 @@ const defaultData = (): AppData => ({
   employers: [],
   employmentContracts: [],
   employerContractFiles: [],
+  employerDocumentEmailAccesses: [],
   counters: {
     momPersonnel: 1,
     testimonials: 1,
@@ -1834,6 +1851,22 @@ const mergeAppData = (raw: Partial<AppData>): AppData => {
       refCode: String((record as { refCode?: unknown }).refCode ?? ''),
       createdAt: record.createdAt ?? now(),
     })),
+    employerDocumentEmailAccesses: Array.isArray(raw.employerDocumentEmailAccesses)
+      ? raw.employerDocumentEmailAccesses.map((record) => ({
+          tokenHash: String(record.tokenHash ?? ''),
+          agencyId: normalizeAgencyId(record.agencyId),
+          refCode: String(record.refCode ?? ''),
+          email: String(record.email ?? ''),
+          fileIds: Array.isArray(record.fileIds) ? record.fileIds.map(Number).filter(Number.isSafeInteger) : [],
+          expiresAt: String(record.expiresAt ?? ''),
+          codeHash: String(record.codeHash ?? ''),
+          codeExpiresAt: String(record.codeExpiresAt ?? ''),
+          codeSentAt: String(record.codeSentAt ?? ''),
+          attempts: Number(record.attempts ?? 0),
+          grantHash: String(record.grantHash ?? ''),
+          grantExpiresAt: String(record.grantExpiresAt ?? ''),
+        }))
+      : [],
     counters: {
       momPersonnel:
         raw.counters?.momPersonnel ??
@@ -4854,4 +4887,67 @@ export const deleteEmployerContractFileStore = async (
   )
   await saveData(data)
   return existing
+}
+
+export const createEmployerDocumentEmailAccessStore = async (record: EmployerDocumentEmailAccessRecord) => {
+  const data = await loadData()
+  const nowMs = Date.now()
+  data.employerDocumentEmailAccesses = data.employerDocumentEmailAccesses.filter(
+    (item) => new Date(item.expiresAt).getTime() > nowMs,
+  )
+  data.employerDocumentEmailAccesses.unshift(record)
+  await saveData(data)
+}
+
+export const getEmployerDocumentEmailAccessStore = async (tokenHash: string) => {
+  const data = await loadData()
+  const record = data.employerDocumentEmailAccesses.find((item) => item.tokenHash === tokenHash)
+  return record && new Date(record.expiresAt).getTime() > Date.now() ? record : null
+}
+
+export const setEmployerDocumentEmailCodeStore = async (tokenHash: string, codeHash: string) => {
+  const data = await loadData()
+  const record = data.employerDocumentEmailAccesses.find((item) => item.tokenHash === tokenHash)
+  if (!record || new Date(record.expiresAt).getTime() <= Date.now()) return 'expired' as const
+  const lastSentAt = new Date(record.codeSentAt).getTime()
+  if (Number.isFinite(lastSentAt) && Date.now() - lastSentAt < 60_000) return 'throttled' as const
+  record.codeHash = codeHash
+  record.codeExpiresAt = new Date(Date.now() + 10 * 60_000).toISOString()
+  record.codeSentAt = now()
+  record.attempts = 0
+  record.grantHash = ''
+  record.grantExpiresAt = ''
+  await saveData(data)
+  return 'ok' as const
+}
+
+export const verifyEmployerDocumentEmailCodeStore = async (tokenHash: string, code: string, grantHash: string) => {
+  const data = await loadData()
+  const record = data.employerDocumentEmailAccesses.find((item) => item.tokenHash === tokenHash)
+  if (!record || new Date(record.expiresAt).getTime() <= Date.now()) return 'expired' as const
+  if (!record.codeHash || new Date(record.codeExpiresAt).getTime() <= Date.now()) return 'code_expired' as const
+  if (record.attempts >= 5) return 'locked' as const
+  const submittedHash = createHash('sha256').update(code).digest()
+  const expectedHash = Buffer.from(record.codeHash, 'hex')
+  if (expectedHash.length !== submittedHash.length || !timingSafeEqual(expectedHash, submittedHash)) {
+    record.attempts += 1
+    await saveData(data)
+    return 'invalid' as const
+  }
+  record.codeHash = ''
+  record.codeExpiresAt = ''
+  record.grantHash = grantHash
+  record.grantExpiresAt = new Date(Date.now() + 5 * 60_000).toISOString()
+  await saveData(data)
+  return 'ok' as const
+}
+
+export const consumeEmployerDocumentEmailGrantStore = async (grantHash: string, tokenHash: string) => {
+  const data = await loadData()
+  const record = data.employerDocumentEmailAccesses.find((item) => item.grantHash === grantHash && item.tokenHash === tokenHash)
+  if (!record || new Date(record.grantExpiresAt).getTime() <= Date.now()) return null
+  record.grantHash = ''
+  record.grantExpiresAt = ''
+  await saveData(data)
+  return record
 }

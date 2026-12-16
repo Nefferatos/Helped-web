@@ -13,7 +13,7 @@ import { toast } from "@/components/ui/sonner";
 import {
   Eye, Download, Upload, Search, X, Check, Plus, User, Loader2,
   ArrowUp, FileText, FileCheck2, Printer, ChevronRight, ChevronLeft,
-  Save, Users, Building2, Home, FilePlus2, AlertCircle, Wand2, Lock,
+  Save, Users, Building2, Home, FilePlus2, AlertCircle, Wand2, Lock, Mail,
 } from "lucide-react";
 import { downloadEmployerDocuments, downloadMergedEmployerPdf, openEmployerDocument, printMergedEmployerPdf } from "@/lib/employerPdf";
 import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
@@ -555,6 +555,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const [familyMembers, setFamilyMembers] = useState([emptyFamilyMember()]);
   const [selectedDocs, setSelectedDocs] = useState<Set<string>>(new Set());
   const [isDownloadingSelected, setIsDownloadingSelected] = useState(false);
+  const [isSendingDocuments, setIsSendingDocuments] = useState(false);
 
   // Unsaved-changes guard: becomes true once the user edits any form field.
   const [dirty, setDirty] = useState(false);
@@ -578,6 +579,26 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     } finally {
       setIsDownloadingSelected(false);
     }
+  };
+  const handleEmailSelected = async () => {
+    const selected = uploadedDocuments.filter((file) => selectedDocs.has(docKey(file)));
+    if (!refCode || isCreateMode) { toast.error("Save the employer contract before emailing documents."); return; }
+    if (!selected.length) { toast.error("Select at least one document to email."); return; }
+    const fileIds = selected.map((file) => file.url.match(/\/api\/employer-files\/(\d+)\/(?:view|download)/)?.[1]);
+    if (fileIds.some((id) => !id)) { toast.error("One or more selected documents must be uploaded again before emailing."); return; }
+    setIsSendingDocuments(true);
+    try {
+      const response = await fetch(`/api/employer-contract-files/email/${encodeURIComponent(refCode)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+        body: JSON.stringify({ fileIds }),
+      });
+      const result = await response.json().catch(() => ({})) as { error?: string; message?: string };
+      if (!response.ok) throw new Error(result.error || "Could not email the selected documents.");
+      toast.success(result.message || `Documents sent to ${employer.email}.`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not email the selected documents.");
+    } finally { setIsSendingDocuments(false); }
   };
 
   const applyMaidResult = useCallback(async (selectedMaid: MaidSearchResult) => {
@@ -1538,6 +1559,11 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                     {isDownloadingSelected ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
                     {isDownloadingSelected ? "Preparing…" : "Download"}
                     {selectedDocs.size > 0 && <span className="rounded-full bg-sky-200 px-1.5 py-0.5 text-[11px] font-black">{selectedDocs.size}</span>}
+                  </button>
+                  <button type="button" onClick={() => void handleEmailSelected()} disabled={selectedDocs.size === 0 || isSendingDocuments}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-[13px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40 disabled:cursor-default transition-colors">
+                    {isSendingDocuments ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
+                    {isSendingDocuments ? "Sending…" : "Email to Employer"}
                   </button>
                 </div>
                 <button type="button" onClick={() => void submitContract()} disabled={isSubmitting}

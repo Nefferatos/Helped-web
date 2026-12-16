@@ -307,6 +307,56 @@ export const sendTellFriendEmail = async ({
   }
 }
 
+export const sendAgencyEnquiryNotification = async (enquiry: {
+  id: number
+  agencyId: number
+  username: string
+  date: string
+  email: string
+  phone: string
+  message: string
+  createdAt: string
+}) => {
+  const subject = `New agency enquiry #${enquiry.id} from ${normalizeHeaderValue(enquiry.username, DEFAULT_NAME_LENGTH)}`
+  const text = [
+    'A new enquiry was submitted in the agency portal.',
+    '',
+    `Enquiry ID: ${enquiry.id}`,
+    `Agency ID: ${enquiry.agencyId}`,
+    `Name: ${enquiry.username}`,
+    `Email: ${enquiry.email}`,
+    `Phone: ${enquiry.phone}`,
+    `Submitted: ${enquiry.date}`,
+    `Recorded: ${enquiry.createdAt}`,
+    '',
+    'Message:',
+    enquiry.message,
+  ].join('\n')
+  const mailProvider = getOptionalEnv('MAIL_PROVIDER').toLowerCase()
+
+  if (mailProvider === 'resend' || (getOptionalEnv('RESEND_API_KEY') && getOptionalEnv('RESEND_FROM'))) {
+    await sendEmailViaResend({
+      toEmail: 'enquiries.j1@gmail.com',
+      fromEmail: enquiry.email,
+      subject,
+      text,
+    })
+    return
+  }
+
+  const transporter = await getTransporter()
+  const result = await transporter.sendMail({
+    from: process.env.SMTP_FROM?.trim() || getRequiredEnv('SMTP_USER'),
+    to: 'enquiries.j1@gmail.com',
+    replyTo: enquiry.email,
+    subject,
+    text,
+  })
+  if (result.rejected?.length || result.pending?.length) {
+    throw new MailDeliveryError('Enquiry notification was not accepted for delivery', 'DELIVERY_FAILED')
+  }
+}
+
 type MarketingEmailInput = {
   toEmail: string
   toName?: string

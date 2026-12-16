@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ElementType } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import PublicSiteNavbar from "@/components/PublicSiteNavbar";
 import MaidReferralChatbot from "@/components/MaidReferralChatbot";
@@ -8,7 +8,6 @@ import { Input } from "@/components/ui/input";
 import { PhoneNumberInput } from "@/components/ui/phone-input";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/sonner";
-import { fetchAgencyOptions } from "@/lib/agencies";
 import { submitPublicAtsApplication } from "@/lib/ats";
 import { MAID_APPLICATION_DRAFT_KEY, MAID_DRAFT_SOURCE_CHAT } from "@/lib/maidApplicationDraft";
 import {
@@ -133,6 +132,54 @@ type FieldErrors = Record<string, string>;
 // Shared with the FDW chat (frontend/src/lib/maidApplicationDraft.ts) so a
 // finished chat can pre-fill this form.
 const DRAFT_KEY = MAID_APPLICATION_DRAFT_KEY;
+const DRAFT_FILES_DB = "helped-fdw-application-drafts";
+
+const openDraftFilesDb = (): Promise<IDBDatabase> => new Promise((resolve, reject) => {
+  const request = indexedDB.open(DRAFT_FILES_DB, 1);
+  request.onupgradeneeded = () => {
+    if (!request.result.objectStoreNames.contains("files")) {
+      request.result.createObjectStore("files");
+    }
+  };
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+});
+
+const saveDraftFiles = async (files: Record<string, File[]>) => {
+  const db = await openDraftFilesDb();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction("files", "readwrite");
+    transaction.objectStore("files").put(files, DRAFT_KEY);
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error);
+  });
+  db.close();
+};
+
+const loadDraftFiles = async (): Promise<Record<string, File[]>> => {
+  const db = await openDraftFilesDb();
+  const files = await new Promise<Record<string, File[]> | undefined>((resolve, reject) => {
+    const transaction = db.transaction("files", "readonly");
+    const request = transaction.objectStore("files").get(DRAFT_KEY);
+    request.onsuccess = () => resolve(request.result as Record<string, File[]> | undefined);
+    request.onerror = () => reject(request.error);
+  });
+  db.close();
+  return files ?? {};
+};
+
+const deleteDraftFiles = async () => {
+  const db = await openDraftFilesDb();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction("files", "readwrite");
+    transaction.objectStore("files").delete(DRAFT_KEY);
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error);
+  });
+  db.close();
+};
 
 const initialState: ApplicantFormState = {
   agencyId: "1",
@@ -236,27 +283,6 @@ const photoUploadConfig = [
   { key: "fullBodyPhoto", kind: "full_body_photo", title: "SLOT 2 · FULL BODY", label: "Full-body photo", width: 240, height: 400 },
 ] as const;
 
-const photoMinimumDimensions: Record<string, { width: number; height: number }> = {
-  passportPhoto: { width: 300, height: 375 },
-  fullBodyPhoto: { width: 480, height: 800 },
-};
-
-const readImageDimensions = (file: File) => new Promise<{ width: number; height: number }>((resolve, reject) => {
-  const url = URL.createObjectURL(file);
-  const image = new Image();
-  const cleanup = () => URL.revokeObjectURL(url);
-  image.onload = () => {
-    const dimensions = { width: image.naturalWidth, height: image.naturalHeight };
-    cleanup();
-    resolve(dimensions);
-  };
-  image.onerror = () => {
-    cleanup();
-    reject(new Error("This file could not be opened as an image."));
-  };
-  image.src = url;
-});
-
 const cropAndResizePhoto = (file: File, width: number, height: number) => new Promise<File>((resolve, reject) => {
   const url = URL.createObjectURL(file);
   const image = new Image();
@@ -294,15 +320,13 @@ type PhotoUploadCardProps = {
   label: string;
   width: number;
   height: number;
-  minimumWidth: number;
-  minimumHeight: number;
   file?: File;
   validationMessage?: string;
   isValidating?: boolean;
   onChange: (file: File | undefined) => void;
 };
 
-const PhotoUploadCard = ({ title, label, width, height, minimumWidth, minimumHeight, file, validationMessage, isValidating, onChange }: PhotoUploadCardProps) => {
+const PhotoUploadCard = ({ title, label, width, height, file, validationMessage, isValidating, onChange }: PhotoUploadCardProps) => {
   const [previewUrl, setPreviewUrl] = useState("");
 
   useEffect(() => {
@@ -318,7 +342,7 @@ const PhotoUploadCard = ({ title, label, width, height, minimumWidth, minimumHei
   return (
     <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <p className="mb-4 text-sm font-bold tracking-[0.12em] text-teal-700">{title}</p>
-      <p className="mb-3 text-xs font-medium text-slate-600">Use a clear image at least {minimumWidth} × {minimumHeight} pixels. The form will crop and resize it.</p>
+      <p className="mb-3 text-xs font-medium text-slate-600">Use any image size. The form will crop and resize it.</p>
       <div className="flex flex-wrap items-center gap-5">
         <div className={`flex ${width === 100 ? "h-[240px] w-[192px]" : "h-[250px] w-[150px]"} shrink-0 items-center justify-center overflow-hidden rounded-2xl border-2 border-dashed border-slate-300 bg-slate-100`}>
           {previewUrl ? (
@@ -337,7 +361,7 @@ const PhotoUploadCard = ({ title, label, width, height, minimumWidth, minimumHei
             <input
               className="sr-only"
               type="file"
-              accept="image/jpeg,image/png"
+              accept="image/jpeg,image/png,image/webp"
               disabled={isValidating}
               onChange={(event) => {
                 onChange(event.currentTarget.files?.[0]);
@@ -345,9 +369,9 @@ const PhotoUploadCard = ({ title, label, width, height, minimumWidth, minimumHei
               }}
             />
           </label>
-          <p className="text-sm text-slate-500">{width} × {height} px · JPG/PNG</p>
+          <p className="text-sm text-slate-500">{width} × {height} px · JPG/PNG/WebP</p>
           <p className={`text-xs font-semibold ${validationMessage || (!file && !isValidating) ? "text-rose-700" : file ? "text-emerald-700" : "text-slate-600"}`} role={validationMessage || (!file && !isValidating) ? "alert" : "status"}>
-            {isValidating ? "Checking image…" : validationMessage || (file ? "✓ Image validated and ready to submit" : "Required · JPG/PNG, max 5 MB · Image dimensions are checked on selection")}
+            {isValidating ? "Checking image…" : validationMessage || (file ? "✓ Image validated and ready to submit" : "Required · JPG/PNG/WebP · Image dimensions are checked on selection")}
           </p>
           {file && <p className="max-w-full break-all text-xs font-medium text-emerald-700">{file.name}</p>}
         </div>
@@ -879,11 +903,6 @@ const PublicMaidApplicationPage = () => {
   const formChanged = useRef(false);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
 
-  const agenciesQuery = useQuery({
-    queryKey: ["public-agency-options"],
-    queryFn: fetchAgencyOptions,
-  });
-
   // ── localStorage draft management ──────────────────────────────────────────
 
   useEffect(() => {
@@ -921,12 +940,15 @@ const PublicMaidApplicationPage = () => {
         savedAt: new Date().toISOString(),
       };
       localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+      void saveDraftFiles(files).catch(() => {
+        // Keep the text and form draft even when browser storage blocks attachments.
+      });
     } catch {
       // ignore quota errors
     }
   };
 
-  const restoreDraft = () => {
+  const restoreDraft = async () => {
     try {
       const saved = localStorage.getItem(DRAFT_KEY);
       if (!saved) return;
@@ -934,6 +956,11 @@ const PublicMaidApplicationPage = () => {
       if (parsed.form) setForm({ ...initialState, ...parsed.form });
       if (parsed.selectedLanguages) setSelectedLanguages(parsed.selectedLanguages);
       if (parsed.employmentHistory) setEmploymentHistory(parsed.employmentHistory);
+      try {
+        setFiles(await loadDraftFiles());
+      } catch {
+        // The form draft can still be restored if attachment storage is unavailable.
+      }
       const restoredTermsAccepted = parsed.termsAccepted === true;
       setTermsAccepted(restoredTermsAccepted);
       // Consent is the source of truth for access to all later steps. A stale
@@ -951,6 +978,7 @@ const PublicMaidApplicationPage = () => {
 
   const dismissDraft = () => {
     localStorage.removeItem(DRAFT_KEY);
+    void deleteDraftFiles().catch(() => {});
     setHasDraft(false);
   };
 
@@ -960,23 +988,25 @@ const PublicMaidApplicationPage = () => {
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
     saveTimeoutRef.current = setTimeout(() => {
       saveDraft();
-    }, 800);
+    }, 300);
     return () => {
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form, selectedLanguages, employmentHistory, termsAccepted, introCompleted, activeStep]);
+  }, [form, selectedLanguages, employmentHistory, termsAccepted, introCompleted, activeStep, files]);
 
   // Warn before leaving with unsaved data
   useEffect(() => {
     const handler = (e: BeforeUnloadEvent) => {
+      if (formChanged.current) saveDraft();
       if (form.fullName || form.email || form.contactNumber) {
         e.preventDefault();
+        e.returnValue = "";
       }
     };
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
-  }, [form.fullName, form.email, form.contactNumber]);
+  }, [form, files, selectedLanguages, employmentHistory, termsAccepted, introCompleted, activeStep]);
 
   // ── Validation ─────────────────────────────────────────────────────────────
 
@@ -1071,6 +1101,7 @@ const PublicMaidApplicationPage = () => {
     onSuccess: (data) => {
       try {
         localStorage.removeItem(DRAFT_KEY);
+        void deleteDraftFiles().catch(() => {});
       } catch (error) {
         console.warn("Application submitted, but the local draft could not be cleared", error);
       }
@@ -1144,26 +1175,11 @@ const PublicMaidApplicationPage = () => {
     if (photoConfig && next[0]) {
       const photo = next[0];
       setPhotoValidation((current) => ({ ...current, [field]: { checking: true } }));
-      const isJpegOrPng =
-        ["image/jpeg", "image/png"].includes(photo.type) ||
-        /\.(jpe?g|png)$/i.test(photo.name);
-      if (!isJpegOrPng || photo.size > 5 * 1024 * 1024) {
-        const error = "Choose a JPG or PNG image no larger than 5 MB.";
-        setPhotoValidation((current) => ({ ...current, [field]: { error } }));
-        toast.error(error);
-        return;
-      }
-      try {
-        const dimensions = await readImageDimensions(photo);
-        const minimum = photoMinimumDimensions[field];
-        if (dimensions.width < minimum.width || dimensions.height < minimum.height) {
-          const error = `Image is ${dimensions.width} × ${dimensions.height}px; minimum is ${minimum.width} × ${minimum.height}px.`;
-          setPhotoValidation((current) => ({ ...current, [field]: { error } }));
-          toast.error(error);
-          return;
-        }
-      } catch {
-        const error = "This file could not be opened. Choose a valid JPG or PNG image.";
+      const isSupportedImage =
+        ["image/jpeg", "image/png", "image/webp"].includes(photo.type.toLowerCase()) ||
+        /\.(jpe?g|png|webp)$/i.test(photo.name);
+      if (!isSupportedImage) {
+        const error = "Choose a JPG, PNG, or WebP image.";
         setPhotoValidation((current) => ({ ...current, [field]: { error } }));
         toast.error(error);
         return;
@@ -1174,7 +1190,7 @@ const PublicMaidApplicationPage = () => {
         setPhotoValidation((current) => ({ ...current, [field]: {} }));
         markChanged();
       } catch {
-        const error = "We couldn't prepare this photo. Please try another JPG or PNG image.";
+        const error = "We couldn't prepare this photo. Please try another JPG, PNG, or WebP image.";
         setPhotoValidation((current) => ({ ...current, [field]: { error } }));
         toast.error(error);
       }
@@ -1318,7 +1334,12 @@ const PublicMaidApplicationPage = () => {
         Object.keys(stepErrors).forEach((k) => (next[k] = true));
         return next;
       });
-      toast.error("Please fix the highlighted fields before continuing.");
+      const validationMessages = Object.values(stepErrors);
+      const additionalCount = validationMessages.length - 2;
+      toast.error([
+        ...validationMessages.slice(0, 2),
+        ...(additionalCount > 0 ? [`${additionalCount} more field${additionalCount === 1 ? "" : "s"} need attention.`] : []),
+      ].join(" "));
       // Scroll to first error
       const firstErrorKey = Object.keys(stepErrors)[0];
       setTimeout(() => {
@@ -1711,23 +1732,6 @@ const PublicMaidApplicationPage = () => {
                   )}
 
                   <div className="grid gap-4 sm:grid-cols-2">
-                    <label className="space-y-1.5">
-                      <FieldLabel>Agency</FieldLabel>
-                      {agenciesQuery.isLoading ? (
-                        <div className="h-11 rounded-lg border border-slate-200 bg-slate-50 animate-pulse" />
-                      ) : (
-                        <select
-                          className={selectCls}
-                          value={form.agencyId}
-                          onChange={(e) => updateField("agencyId", e.target.value)}
-                        >
-                          {(agenciesQuery.data ?? [{ id: 1, name: "Default Agency" }]).map((a) => (
-                            <option key={a.id} value={a.id}>{a.name}</option>
-                          ))}
-                        </select>
-                      )}
-                    </label>
-
                     <label className="space-y-1.5" id="field-fullName">
                       <FieldLabel required>Full name</FieldLabel>
                       <Input
@@ -2322,8 +2326,6 @@ const PublicMaidApplicationPage = () => {
                         label={photo.label}
                         width={photo.width}
                         height={photo.height}
-                        minimumWidth={photoMinimumDimensions[photo.key].width}
-                        minimumHeight={photoMinimumDimensions[photo.key].height}
                         file={files[photo.key]?.[0]}
                         validationMessage={photoValidation[photo.key]?.error}
                         isValidating={photoValidation[photo.key]?.checking}

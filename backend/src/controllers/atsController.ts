@@ -191,20 +191,16 @@ const toRequiredPhotoInput = async (
   if (!(entry instanceof File) || entry.size === 0) {
     throw new Error(`${label} is required`)
   }
-  if (entry.size > 5 * 1024 * 1024) {
-    throw new Error(`${label} must be no larger than 5 MB`)
-  }
-
   const source = Buffer.from(await entry.arrayBuffer())
   const image = sharp(source, { limitInputPixels: 40_000_000 })
   let metadata
   try {
     metadata = await image.metadata()
   } catch {
-    throw new Error(`${label} must be a valid JPG or PNG image`)
+    throw new Error(`${label} must be a valid JPG, PNG, or WebP image`)
   }
-  if (metadata.format !== 'jpeg' && metadata.format !== 'png') {
-    throw new Error(`${label} must be a JPG or PNG image`)
+  if (metadata.format !== 'jpeg' && metadata.format !== 'png' && metadata.format !== 'webp') {
+    throw new Error(`${label} must be a JPG, PNG, or WebP image`)
   }
 
   let buffer: Buffer
@@ -624,8 +620,20 @@ export const createPublicAtsApplicationController = async (req: Request, res: Re
     if (error instanceof DuplicatePublicAtsApplicantError) {
       return res.status(409).json({ error: error.message })
     }
-    console.error('Error creating public ATS application:', error)
-    res.status(500).json({ error: 'Failed to submit application' })
+    const referenceId = randomUUID().slice(0, 8).toUpperCase()
+    const technicalMessage = error instanceof Error ? error.message.toLowerCase() : ''
+    const issue = /sharp|image|photo/.test(technicalMessage)
+      ? 'A photo could not be processed.'
+      : /upload|storage|bucket|file/.test(technicalMessage)
+        ? 'An uploaded file could not be saved.'
+        : /database|postgres|sql|query/.test(technicalMessage)
+          ? 'The application record could not be saved.'
+          : 'A technical server error prevented the application from being saved.'
+    console.error(`Error creating public ATS application [${referenceId}]:`, error)
+    res.status(500).json({
+      error: `${issue} Your draft is still saved on this device. Please retry; if it happens again, contact the agency and share reference ${referenceId}.`,
+      referenceId,
+    })
   }
 }
 

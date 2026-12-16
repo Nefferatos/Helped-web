@@ -274,9 +274,25 @@ export const submitPublicAtsApplication = async (formData: FormData) => {
     if (error instanceof DOMException && error.name === "TimeoutError") {
       throw new Error("We couldn't confirm your submission before the connection timed out. Check your email or contact the agency before submitting again.");
     }
+    if (error instanceof TypeError) {
+      throw new Error("We couldn't reach the application server. Check your internet connection and try again. Your saved draft should still be available on this device.");
+    }
     throw error;
   }
-  return ensureOk<PublicAtsApplicationCreated & { error?: string }>(response);
+  const data = await readSafeJson<PublicAtsApplicationCreated & { error?: string }>(response);
+  if (!response.ok) {
+    if (response.status === 413) {
+      throw new Error("The server rejected the upload because the request was too large. Try reducing the size of the attached files and submit again.");
+    }
+    if (response.status === 415) {
+      throw new Error("The server could not read one of the uploaded file types. Use the file formats listed beside each upload field.");
+    }
+    if (response.status >= 500 && (!data.error || /^failed to submit application$/i.test(data.error) || /^server error \(/i.test(data.error) || /^server returned an invalid response/i.test(data.error))) {
+      throw new Error(`The application server returned error ${response.status}. Your draft should still be saved on this device. Please retry; if it continues, contact the agency with this error code.`);
+    }
+    throw new Error(data.error || `The application could not be saved (error ${response.status}).`);
+  }
+  return data;
 };
 
 export const submitMaidReferral = async (payload: {

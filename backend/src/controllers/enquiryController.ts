@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { sendAgencyEnquiryNotification } from "../email";
 import { getAuthenticatedClient, getRequestAgencyId } from "../auth";
 import {
   addEnquiryStore,
@@ -122,6 +123,12 @@ export const createEnquiry = async (req: Request, res: Response) => {
       },
       agencyId,
     );
+
+    // Email is a best-effort notification; the saved enquiry remains successful
+    // if the mail provider is temporarily unavailable.
+    void sendAgencyEnquiryNotification(enquiry).catch((error) => {
+      console.error("Failed to email agency enquiry notification:", error);
+    });
 
     const extracted = extractEnquiry(message);
     const ticket = await createSupportConversationFromEnquiry({

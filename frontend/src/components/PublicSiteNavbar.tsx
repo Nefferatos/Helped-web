@@ -196,11 +196,11 @@ const PublicSiteNavbar = () => {
       <span className="_pnb_dot h-2 w-2 rounded-full bg-[#3d2800]/50 flex-shrink-0" />
       {compact ? (
         <>
-          <span className="hidden sm:inline">Apply as FDW</span>
+          <span className="hidden sm:inline">Apply as Maid</span>
           <span className="sm:hidden">FDW Apply</span>
         </>
       ) : (
-        <span>Apply as FDW</span>
+        <span>Apply as Maid</span>
       )}
     </Link>
   );

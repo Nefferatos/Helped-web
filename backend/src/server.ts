@@ -26,6 +26,7 @@ import chatRoutes from "./routes/chatRoutes";
 import dashboardRoutes from "./routes/dashboardRoutes";
 import employerRoutes from "./routes/employerRoutes";
 import employerContractFileRoutes from "./routes/employerContractFileRoutes";
+import publicEmployerDocumentRoutes from "./routes/publicEmployerDocumentRoutes";
 import leadWorkflowRoutes from "./routes/leadWorkflowRoutes";
 import inquiryWorkflowRoutes from "./routes/inquiryWorkflowRoutes";
 import matchingWorkflowRoutes from "./routes/matchingWorkflowRoutes";
@@ -167,6 +168,7 @@ app.post('/api/mcp', handleMcp);
 // /api with no prefix — if they're registered first, they can shadow
 // /api/tell-friend and return 404 before shareRoutes ever runs.
 app.use("/api", shareRoutes);
+app.use("/api/public/employer-documents", publicEmployerDocumentRoutes);
 
 // ─── Generic /api routers (after all named routes) ────────────────────────────
 app.use("/api", dashboardRoutes);

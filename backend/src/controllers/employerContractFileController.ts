@@ -2,16 +2,24 @@ import { Request, Response } from 'express'
 import { createWriteStream } from 'fs'
 import { mkdir, readFile, rm } from 'fs/promises'
 import path from 'path'
-import { randomUUID } from 'crypto'
+import { createHash, randomBytes, randomInt, randomUUID } from 'crypto'
 import { Readable } from 'stream'
+import JSZip from 'jszip'
 import { getRequestAgencyId } from '../auth'
 import {
   addEmployerContractFilesStore,
   deleteEmployerContractFileStore,
   getEmployerContractFileStore,
   getEmployerContractFilesStore,
+  createEmployerDocumentEmailAccessStore,
+  getEmployerDocumentEmailAccessStore,
+  setEmployerDocumentEmailCodeStore,
+  verifyEmployerDocumentEmailCodeStore,
+  consumeEmployerDocumentEmailGrantStore,
 } from '../store'
 import { downloadPrivateObject, isPrivateStorageRef } from '../services/privateStorageService'
+import { sendMarketingEmail } from '../email'
+import { getEmployerContractStore } from '../store'
 
 const MAX_FILES = 10
 const MAX_BYTES_PER_FILE = 100 * 1024 * 1024
@@ -403,5 +411,142 @@ export const deleteEmployerContractFile = async (req: Request, res: Response) =>
   } catch (error) {
     console.error('Error deleting contract file:', error)
     res.status(500).json({ error: 'Failed to delete contract file' })
+  }
+}
+
+export const emailEmployerContractFiles = async (req: Request, res: Response) => {
+  try {
+    const agencyId = await getRequestAgencyId(req)
+    const refCode = String(req.params.refCode ?? '').trim()
+    const { fileIds } = req.body as { fileIds?: unknown }
+    if (!Array.isArray(fileIds) || fileIds.length < 1 || fileIds.length > 10) {
+      return res.status(400).json({ error: 'Select between 1 and 10 documents.' })
+    }
+    const ids = [...new Set(fileIds.map((value) => Number(value)))]
+    if (ids.length !== fileIds.length || ids.some((id) => !Number.isSafeInteger(id) || id < 1)) {
+      return res.status(400).json({ error: 'Invalid document selection.' })
+    }
+    const contract = await getEmployerContractStore(refCode, agencyId)
+    if (!contract) return res.status(404).json({ error: 'Employer contract not found.' })
+    const toEmail = String(contract.employer.email ?? '').trim()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
+      return res.status(400).json({ error: 'Add a valid employer email address and save the contract first.' })
+    }
+    const files = await Promise.all(ids.map((id) => getEmployerContractFileStore(id, agencyId)))
+    if (files.some((file) => !file || file.refCode !== refCode)) {
+      return res.status(404).json({ error: 'One or more selected documents do not belong to this employer.' })
+    }
+    const token = randomBytes(32).toString('base64url')
+    const tokenHash = createHash('sha256').update(token).digest('hex')
+    const linkBase = (process.env.PUBLIC_SITE_URL || process.env.SITE_URL || process.env.PUBLIC_APP_URL || process.env.FRONTEND_URL || 'https://rinzinagency.com').replace(/\/$/, '')
+    const accessUrl = `${linkBase}/employer-documents/${token}`
+    await createEmployerDocumentEmailAccessStore({
+      tokenHash, agencyId, refCode, email: toEmail, fileIds: ids,
+      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60_000).toISOString(),
+      codeHash: '', codeExpiresAt: '', codeSentAt: '', attempts: 0, grantHash: '', grantExpiresAt: '',
+    })
+    const employerName = String(contract.employer.name ?? 'Employer').trim()
+    const agencyName = String(contract.agency.name ?? 'Your employment agency').trim()
+    await sendMarketingEmail({
+      toEmail,
+      toName: employerName,
+      subject: `Documents for your employment contract ${refCode}`,
+      text: `Dear ${employerName},\n\nYour documents for employment contract ${refCode} are ready. Open this secure link to request a one time password and download them:\n${accessUrl}\n\nThe link expires in 7 days.\n\nRegards,\n${agencyName}`,
+      html: `<p>Dear ${employerName.replace(/[&<>\"]/g, '')},</p><p>Your documents for employment contract ${refCode.replace(/[&<>\"]/g, '')} are ready.</p><p><a href="${accessUrl}">Access documents securely</a></p><p>The link expires in 7 days. You will need a one time password sent to this email address to download the documents.</p><p>Regards,<br />${agencyName.replace(/[&<>\"]/g, '')}</p>`,
+    })
+    return res.status(200).json({ message: `Secure document link sent to ${toEmail}.`, sentCount: ids.length })
+  } catch (error) {
+    console.error('Error emailing employer documents:', error)
+    return res.status(500).json({ error: 'Could not send documents. Check the email service configuration and try again.' })
+  }
+}
+
+const hashValue = (value: string) => createHash('sha256').update(value).digest('hex')
+const getPublicAccess = async (token: string) => getEmployerDocumentEmailAccessStore(hashValue(token))
+
+export const requestEmployerDocumentEmailCode = async (req: Request, res: Response) => {
+  try {
+    const token = String(req.params.token ?? '')
+    if (!/^[A-Za-z0-9_-]{40,60}$/.test(token)) return res.status(404).json({ error: 'This document link is invalid or expired.' })
+    const access = await getPublicAccess(token)
+    if (!access) return res.status(404).json({ error: 'This document link is invalid or expired.' })
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0')
+    const result = await setEmployerDocumentEmailCodeStore(access.tokenHash, hashValue(code))
+    if (result === 'throttled') return res.status(429).json({ error: 'A code was just sent. Please wait a minute before requesting another.' })
+    if (result !== 'ok') return res.status(410).json({ error: 'This document link is invalid or expired.' })
+    await sendMarketingEmail({
+      toEmail: access.email,
+      subject: 'Your one time password for employer documents',
+      text: `Your one time password is ${code}. It expires in 10 minutes. If you did not request this code, you can ignore this email.`,
+      html: `<p>Your one time password is:</p><p style="font-size:28px;font-weight:bold;letter-spacing:6px">${code}</p><p>It expires in 10 minutes. If you did not request this code, you can ignore this email.</p>`,
+    })
+    return res.status(200).json({ message: 'A one time password was sent to the employer email address.', emailHint: access.email.replace(/^(.).+(@.*)$/, '$1••••$2') })
+  } catch (error) {
+    console.error('Error sending employer document OTP:', error)
+    return res.status(500).json({ error: 'Could not send the one time password. Please try again later.' })
+  }
+}
+
+export const verifyEmployerDocumentEmailCode = async (req: Request, res: Response) => {
+  const token = String(req.params.token ?? '')
+  const code = String((req.body as { code?: unknown })?.code ?? '').trim()
+  if (!/^[A-Za-z0-9_-]{40,60}$/.test(token) || !/^\d{6}$/.test(code)) {
+    return res.status(400).json({ error: 'Enter the 6 digit one time password.' })
+  }
+  try {
+    const access = await getPublicAccess(token)
+    if (!access) return res.status(404).json({ error: 'This document link is invalid or expired.' })
+    const grant = randomBytes(32).toString('base64url')
+    const result = await verifyEmployerDocumentEmailCodeStore(access.tokenHash, code, hashValue(grant))
+    if (result !== 'ok') {
+      const status = result === 'locked' ? 429 : result === 'expired' ? 410 : 400
+      const error = result === 'locked' ? 'Too many incorrect attempts. Request a new code in a minute.' : result === 'code_expired' ? 'The one time password expired. Request a new one.' : result === 'expired' ? 'This document link is invalid or expired.' : 'The one time password is incorrect.'
+      return res.status(status).json({ error })
+    }
+    return res.status(200).json({ grant })
+  } catch (error) {
+    console.error('Error verifying employer document OTP:', error)
+    return res.status(500).json({ error: 'Could not verify the one time password.' })
+  }
+}
+
+export const downloadEmployerDocumentsWithOtp = async (req: Request, res: Response) => {
+  const token = String(req.params.token ?? '')
+  const grant = String(req.query.grant ?? '')
+  if (!/^[A-Za-z0-9_-]{40,60}$/.test(token) || !/^[A-Za-z0-9_-]{40,60}$/.test(grant)) {
+    return res.status(400).json({ error: 'A valid verification is required.' })
+  }
+  try {
+    const access = await getPublicAccess(token)
+    if (!access) return res.status(404).json({ error: 'This document link is invalid or expired.' })
+    const authorized = await consumeEmployerDocumentEmailGrantStore(hashValue(grant), access.tokenHash)
+    if (!authorized) return res.status(403).json({ error: 'Verify the one time password before downloading.' })
+    const files = await Promise.all(authorized.fileIds.map((id) => getEmployerContractFileStore(id, authorized.agencyId)))
+    if (files.some((file) => !file || file.refCode !== authorized.refCode)) return res.status(404).json({ error: 'One or more documents are no longer available.' })
+    const zip = new JSZip()
+    let totalBytes = 0
+    for (const file of files) {
+      if (!file) continue
+      let content: Buffer
+      if (file.storagePath && isPrivateStorageRef(file.storagePath)) content = (await downloadPrivateObject(file.storagePath)) ?? Buffer.alloc(0)
+      else if (file.storagePath) {
+        const resolvedPath = path.resolve(uploadsRoot, file.storagePath)
+        if (!resolvedPath.startsWith(uploadsRoot + path.sep)) return res.status(400).json({ error: 'Invalid document path.' })
+        content = await readFile(resolvedPath)
+      } else content = Buffer.from(file.dataBase64, 'base64')
+      totalBytes += content.length
+      if (!content.length || totalBytes > 100 * 1024 * 1024) return res.status(413).json({ error: 'Selected documents exceed the 100 MB download limit.' })
+      const safeName = file.name.replace(/[\\/\r\n]+/g, '_').slice(0, 180) || `document-${file.id}`
+      zip.file(`${file.id}-${safeName}`, content)
+    }
+    const archive = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+    const safeRef = authorized.refCode.replace(/[^a-zA-Z0-9_-]/g, '_')
+    return res.status(200).setHeader('Content-Type', 'application/zip')
+      .setHeader('Content-Disposition', `attachment; filename="employer-documents-${safeRef}.zip"`)
+      .setHeader('Cache-Control', 'no-store')
+      .send(archive)
+  } catch (error) {
+    console.error('Error preparing OTP protected employer documents:', error)
+    return res.status(500).json({ error: 'Could not prepare the documents for download.' })
   }
 }
