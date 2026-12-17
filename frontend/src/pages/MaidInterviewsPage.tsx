@@ -290,30 +290,30 @@ const MaidInterviewsPage = () => {
   };
 
   return (
-    <main className="space-y-6 p-4 text-slate-950 md:p-8">
+    <main className="space-y-6 p-4 text-black md:p-8">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-sm font-semibold text-violet-800">Maid profile management</p>
+          <p className="text-sm font-semibold text-black">Maid profile management</p>
           <h1 className="mt-1 text-3xl font-bold">Maid interviews</h1>
-          <p className="mt-2 max-w-3xl text-sm text-slate-600">Schedule and track interviews for profiles created in Add Maid. Recruitment ATS applicants are managed separately.</p>
+          <p className="mt-2 max-w-3xl text-sm text-black">Schedule and track interviews for profiles created in Add Maid. Recruitment ATS applicants are managed separately.</p>
         </div>
         <Button type="button" variant="outline" onClick={() => void loadPage()} disabled={loading}>
           <RefreshCw className={`mr-2 h-4 w-4 ${loading ? "animate-spin" : ""}`} />Refresh
         </Button>
       </header>
 
-      {error && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900">{error}</div>}
-      {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">{notice}</div>}
+      {error && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-black">{error}</div>}
+      {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-black">{notice}</div>}
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex items-center gap-3">
-          <CalendarDays className="h-5 w-5 text-violet-700" />
+          <CalendarDays className="h-5 w-5 text-black" />
           <div>
             <h2 className="text-lg font-bold">Schedule an interview</h2>
-            <p className="text-sm text-slate-600">Choose a maid profile from the public list. Email is entered here because Add Maid profiles do not store an email address.</p>
+            <p className="text-sm text-black">Choose a maid profile from the public list. Email is entered here because Add Maid profiles do not store an email address.</p>
           </div>
         </div>
-        {requestedCandidateReferences.length > 0 && <div className="mb-4 rounded-xl border border-violet-200 bg-violet-50 p-3"><p className="text-sm font-semibold text-violet-950">Shortlist loaded from hiring request{hiringRequestId ? ` · ${hiringRequestId.slice(0, 8)}` : ""}</p><p className="mt-1 text-xs text-violet-900">Choose each requested profile below to schedule it. Confirm the time and contact details with the employer and candidate before sending any invitation.</p><div className="mt-2 flex flex-wrap gap-2">{requestedCandidateReferences.map((reference) => { const available = maids.some((maid) => maid.referenceCode === reference); return <button key={reference} type="button" disabled={!available} onClick={() => setSelectedMaid(reference)} className={`rounded-full border px-3 py-1 text-xs font-semibold ${selectedMaid === reference ? "border-violet-700 bg-violet-700 text-white" : available ? "border-violet-300 bg-white text-violet-950" : "border-slate-300 bg-slate-100 text-slate-500"}`}>{reference}{!available ? " · unavailable" : ""}</button>; })}</div></div>}
+        {requestedCandidateReferences.length > 0 && <div className="mb-4 rounded-xl border border-violet-200 bg-violet-50 p-3"><p className="text-sm font-semibold text-black">Shortlist loaded from hiring request{hiringRequestId ? ` · ${hiringRequestId.slice(0, 8)}` : ""}</p><p className="mt-1 text-xs text-black">Choose each requested profile below to schedule it. Confirm the time and contact details with the employer and candidate before sending any invitation.</p><div className="mt-2 flex flex-wrap gap-2">{requestedCandidateReferences.map((reference) => { const available = maids.some((maid) => maid.referenceCode === reference); return <button key={reference} type="button" disabled={!available} onClick={() => setSelectedMaid(reference)} className={`rounded-full border px-3 py-1 text-xs font-semibold ${selectedMaid === reference ? "border-violet-700 bg-violet-700 text-white" : available ? "border-violet-300 bg-white text-black" : "border-slate-300 bg-slate-100 text-black"}`}>{reference}{!available ? " · unavailable" : ""}</button>; })}</div></div>}
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           <label className="text-sm font-semibold">Maid profile
             <select value={selectedMaid} onChange={(event) => setSelectedMaid(event.target.value)} className="mt-1 block h-11 w-full rounded-lg border border-slate-300 bg-white px-3 font-normal" disabled={loading || maids.length === 0}>
@@ -329,23 +329,23 @@ const MaidInterviewsPage = () => {
               {modes.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
             </select>
           </label>
-          <label className="text-sm font-semibold">Maid email <span className="font-normal text-slate-500">(optional; sends the maid invitation)</span>
+          <label className="text-sm font-semibold">Maid email <span className="font-normal text-black">(optional; sends the maid invitation)</span>
             <input type="email" value={candidateEmail} onChange={(event) => setCandidateEmail(event.target.value)} placeholder="name@example.com" className="mt-1 block h-11 w-full rounded-lg border border-slate-300 bg-white px-3 font-normal" />
           </label>
-          <label className="text-sm font-semibold">Employer contact name <span className="font-normal text-slate-500">(optional)</span>
+          <label className="text-sm font-semibold">Employer contact name <span className="font-normal text-black">(optional)</span>
             <input value={employerName} onChange={(event) => setEmployerName(event.target.value)} maxLength={120} placeholder="Employer name" className="mt-1 block h-11 w-full rounded-lg border border-slate-300 bg-white px-3 font-normal" />
           </label>
-          <label className="text-sm font-semibold">Employer email <span className="font-normal text-slate-500">(needed for employer invitation)</span>
+          <label className="text-sm font-semibold">Employer email <span className="font-normal text-black">(needed for employer invitation)</span>
             <input type="email" value={employerEmail} onChange={(event) => { setEmployerEmail(event.target.value); setEmployerContactVerified(false); }} maxLength={254} placeholder="employer@example.com" className="mt-1 block h-11 w-full rounded-lg border border-slate-300 bg-white px-3 font-normal" />
           </label>
-          <label className={`flex items-start gap-2 rounded-lg border p-3 text-sm font-normal ${employerEmail.trim() && isValidEmail(employerEmail) ? "border-slate-200 bg-slate-50" : "border-slate-100 bg-slate-50/50 text-slate-500"}`}>
+          <label className={`flex items-start gap-2 rounded-lg border p-3 text-sm font-normal ${employerEmail.trim() && isValidEmail(employerEmail) ? "border-slate-200 bg-slate-50" : "border-slate-100 bg-slate-50/50 text-black"}`}>
             <input type="checkbox" className="mt-0.5" checked={employerContactVerified} disabled={!employerEmail.trim() || !isValidEmail(employerEmail)} onChange={(event) => setEmployerContactVerified(event.target.checked)} />
             <span>I verified this employer email and may send interview details to it.</span>
           </label>
-          <label className="text-sm font-semibold">Existing meeting link <span className="font-normal text-slate-500">(optional)</span>
+          <label className="text-sm font-semibold">Existing meeting link <span className="font-normal text-black">(optional)</span>
             <input type="url" value={meetingUrl} onChange={(event) => setMeetingUrl(event.target.value)} placeholder="https://..." className="mt-1 block h-11 w-full rounded-lg border border-slate-300 bg-white px-3 font-normal" />
           </label>
-          <label className="text-sm font-semibold">Staff notes <span className="font-normal text-slate-500">(optional)</span>
+          <label className="text-sm font-semibold">Staff notes <span className="font-normal text-black">(optional)</span>
             <input value={notes} onChange={(event) => setNotes(event.target.value)} maxLength={4000} className="mt-1 block h-11 w-full rounded-lg border border-slate-300 bg-white px-3 font-normal" />
           </label>
         </div>
@@ -364,10 +364,10 @@ const MaidInterviewsPage = () => {
       <section className="space-y-4">
         <div>
           <h2 className="text-xl font-bold">Scheduled and previous interviews</h2>
-          <p className="text-sm text-slate-600">Send employer confirmation invitations, optionally invite the maid, reschedule, and record outcomes.</p>
+          <p className="text-sm text-black">Send employer confirmation invitations, optionally invite the maid, reschedule, and record outcomes.</p>
         </div>
-        {loading && interviews.length === 0 ? <div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600">Loading interviews…</div>
-          : interviews.length === 0 ? <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-sm text-slate-600">No maid interviews yet. Schedule the first one above.</div>
+        {loading && interviews.length === 0 ? <div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-black">Loading interviews…</div>
+          : interviews.length === 0 ? <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-sm text-black">No maid interviews yet. Schedule the first one above.</div>
             : <div className="space-y-4">{interviews.map((interview) => {
               const draft = drafts[interview.id];
               if (!draft) return null;
@@ -380,13 +380,13 @@ const MaidInterviewsPage = () => {
               const maidInvitationNeedsSending = !interview.candidate_invitation_sent_at
                 || draft.candidateEmail !== interview.candidate_email
                 || scheduleChanged;
-              return <article key={interview.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              return <article key={interview.id} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
                 <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <h3 className="text-lg font-bold">{displayName}</h3>
-                    <p className="text-xs text-slate-500">{interview.maid_reference_code}</p>
-                    <p className="mt-1 flex items-center gap-2 text-sm text-slate-700"><Clock3 className="h-4 w-4" />{new Date(interview.scheduled_at).toLocaleString()}</p>
-                    {interview.meeting_url && <a className="mt-1 inline-block text-sm font-medium text-blue-700 underline" href={interview.meeting_url} target="_blank" rel="noreferrer">Open meeting link</a>}
+                    <p className="text-xs text-black">{interview.maid_reference_code}</p>
+                    <p className="mt-1 flex items-center gap-2 text-sm text-black"><Clock3 className="h-4 w-4" />{new Date(interview.scheduled_at).toLocaleString()}</p>
+                    {interview.meeting_url && <a className="mt-1 inline-block text-sm font-medium text-black underline" href={interview.meeting_url} target="_blank" rel="noreferrer">Open meeting link</a>}
                   </div>
                   <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-bold">{interview.status.replace(/_/g, " ")}</span>
                 </div>
@@ -413,7 +413,7 @@ const MaidInterviewsPage = () => {
                   <label className="text-sm font-semibold">Employer email
                     <input type="email" value={draft.employerEmail} onChange={(event) => updateDraft(interview.id, { employerEmail: event.target.value, employerContactVerified: false })} maxLength={254} className="mt-1 block h-10 w-full rounded-lg border border-slate-300 px-3 font-normal" placeholder="employer@example.com" />
                   </label>
-                  <label className={`flex items-start gap-2 rounded-lg border p-3 text-sm font-normal ${draft.employerEmail.trim() && isValidEmail(draft.employerEmail) ? "border-slate-200 bg-slate-50" : "border-slate-100 bg-slate-50/50 text-slate-500"}`}>
+                  <label className={`flex items-start gap-2 rounded-lg border p-3 text-sm font-normal ${draft.employerEmail.trim() && isValidEmail(draft.employerEmail) ? "border-slate-200 bg-slate-50" : "border-slate-100 bg-slate-50/50 text-black"}`}>
                     <input type="checkbox" className="mt-0.5" checked={draft.employerContactVerified} disabled={!draft.employerEmail.trim() || !isValidEmail(draft.employerEmail)} onChange={(event) => updateDraft(interview.id, { employerContactVerified: event.target.checked })} />
                     <span>I verified this employer email and may send interview details to it.</span>
                   </label>
@@ -430,28 +430,28 @@ const MaidInterviewsPage = () => {
                 <section className="mt-4 rounded-xl border border-violet-200 bg-violet-50/60 p-4" aria-label="AI interview coordination assistant">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <h4 className="font-semibold text-violet-950">Agent 4 · Interview coordination</h4>
-                      <p className="mt-1 text-xs text-violet-900">Prepare reviewable drafts and a staff checklist. Nothing is sent and the interview status is not changed.</p>
+                      <h4 className="font-semibold text-black">Agent 4 · Interview coordination</h4>
+                      <p className="mt-1 text-xs text-black">Prepare reviewable drafts and a staff checklist. Nothing is sent and the interview status is not changed.</p>
                     </div>
                     <Button type="button" variant="outline" disabled={coordinationLoadingId === interview.id || savingId === interview.id} onClick={() => void prepareCoordinationDraft(interview)}>
                       {coordinationLoadingId === interview.id ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Mail className="mr-2 h-4 w-4" />}
                       Prepare coordination drafts
                     </Button>
                   </div>
-                  <label className="mt-3 block text-xs font-semibold text-violet-950">Availability and approved agency guidance <span className="font-normal">(optional; don’t include contact details)</span>
-                    <textarea maxLength={2000} rows={2} value={coordinationGuidance[interview.id] || ""} onChange={(event) => setCoordinationGuidance((current) => ({ ...current, [interview.id]: event.target.value }))} placeholder="Add confirmed availability windows or approved interview instructions" className="mt-1 w-full rounded-lg border border-violet-200 bg-white p-2 text-sm font-normal text-slate-900" />
+                  <label className="mt-3 block text-xs font-semibold text-black">Availability and approved agency guidance <span className="font-normal">(optional; don’t include contact details)</span>
+                    <textarea maxLength={2000} rows={2} value={coordinationGuidance[interview.id] || ""} onChange={(event) => setCoordinationGuidance((current) => ({ ...current, [interview.id]: event.target.value }))} placeholder="Add confirmed availability windows or approved interview instructions" className="mt-1 w-full rounded-lg border border-violet-200 bg-white p-2 text-sm font-normal text-black" />
                   </label>
                   {coordinationDrafts[interview.id] && <div className="mt-3 space-y-3">
-                    <p role="status" className="text-xs font-semibold text-violet-900">Staff review required before sending.</p>
-                    <label className="block text-xs font-semibold text-violet-950">Employer draft<textarea readOnly rows={3} value={coordinationDrafts[interview.id].employerMessage} className="mt-1 w-full rounded-lg border border-violet-200 bg-white p-2 text-sm font-normal text-slate-900" /></label>
-                    <label className="block text-xs font-semibold text-violet-950">Applicant draft<textarea readOnly rows={3} value={coordinationDrafts[interview.id].applicantMessage} className="mt-1 w-full rounded-lg border border-violet-200 bg-white p-2 text-sm font-normal text-slate-900" /></label>
-                    {coordinationDrafts[interview.id].knowledgeSources.length > 0 && <p className="text-xs text-violet-900">Grounded in: {coordinationDrafts[interview.id].knowledgeSources.join(", ")}</p>}
-                    <div className="text-xs text-violet-950"><p className="font-semibold">Staff checklist</p><ul className="mt-1 list-disc pl-5">{coordinationDrafts[interview.id].checklist.map((item, index) => <li key={`${interview.id}-coord-${index}`}>{item}</li>)}</ul></div>
+                    <p role="status" className="text-xs font-semibold text-black">Staff review required before sending.</p>
+                    <label className="block text-xs font-semibold text-black">Employer draft<textarea readOnly rows={3} value={coordinationDrafts[interview.id].employerMessage} className="mt-1 w-full rounded-lg border border-violet-200 bg-white p-2 text-sm font-normal text-black" /></label>
+                    <label className="block text-xs font-semibold text-black">Applicant draft<textarea readOnly rows={3} value={coordinationDrafts[interview.id].applicantMessage} className="mt-1 w-full rounded-lg border border-violet-200 bg-white p-2 text-sm font-normal text-black" /></label>
+                    {coordinationDrafts[interview.id].knowledgeSources.length > 0 && <p className="text-xs text-black">Grounded in: {coordinationDrafts[interview.id].knowledgeSources.join(", ")}</p>}
+                    <div className="text-xs text-black"><p className="font-semibold">Staff checklist</p><ul className="mt-1 list-disc pl-5">{coordinationDrafts[interview.id].checklist.map((item, index) => <li key={`${interview.id}-coord-${index}`}>{item}</li>)}</ul></div>
                   </div>}
                 </section>
                 {interview.employer_email && <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
                   <p className="font-semibold">Employer participant: {interview.employer_name || "Employer"} · {interview.employer_email}</p>
-                  <p className="mt-1 text-xs text-slate-600">
+                  <p className="mt-1 text-xs text-black">
                     {interview.employer_contact_verified_at ? "Email verified by agency staff" : "Email not verified"} · {interview.employer_invitation_sent_at
                       ? `Invitation sent ${new Date(interview.employer_invitation_sent_at).toLocaleString()}`
                       : "Invitation not sent"}
@@ -469,7 +469,7 @@ const MaidInterviewsPage = () => {
                     {savingId === interview.id ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Video className="mr-2 h-4 w-4" />}Save interview
                   </Button>
                 </div>
-                {interview.candidate_invitation_sent_at && <p className="mt-3 text-right text-xs text-emerald-700">Invitation sent {new Date(interview.candidate_invitation_sent_at).toLocaleString()}</p>}
+                {interview.candidate_invitation_sent_at && <p className="mt-3 text-right text-xs text-black">Invitation sent {new Date(interview.candidate_invitation_sent_at).toLocaleString()}</p>}
               </article>;
             })}</div>}
       </section>

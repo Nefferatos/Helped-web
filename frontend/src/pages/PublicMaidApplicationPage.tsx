@@ -265,7 +265,7 @@ const createEmptyEntry = (): EmploymentEntry => ({
 const fileConfig = [
   { key: "resume", label: "Resume / CV", icon: FileText, hint: "PDF, DOC, DOCX, JPG, PNG", maxSizeMB: 10 },
   { key: "passport", label: "Passport copy", icon: CreditCard, hint: "PDF, JPG, PNG", maxSizeMB: 10 },
-  { key: "workPermit", label: "Work Permit card", icon: CreditCard, hint: "Required for transfer and ex-Singapore applicants · PDF, JPG, PNG", maxSizeMB: 10 },
+  { key: "workPermit", label: "Work Permit card", icon: CreditCard, hint: "PDF, JPG, PNG", maxSizeMB: 10 },
   { key: "certificates", label: "Certificates / training records", icon: Award, hint: "PDF, DOC, DOCX, JPG, PNG", maxSizeMB: 10 },
   { key: "medical", label: "Medical documents", icon: Stethoscope, hint: "PDF, JPG, PNG", maxSizeMB: 10 },
   { key: "references", label: "Reference letters", icon: ClipboardList, hint: "PDF, DOC, DOCX", maxSizeMB: 10 },
@@ -273,15 +273,19 @@ const fileConfig = [
   { key: "otherDocuments", label: "Other supporting documents", icon: Paperclip, hint: "PDF, DOC, DOCX, JPG, PNG", maxSizeMB: 10 },
 ] as const;
 
-const requiresWorkPermitCard = (form: Pick<ApplicantFormState, "employmentPreference" | "workedInSingapore">) =>
-  form.employmentPreference.toLowerCase().includes("transfer") ||
-  form.employmentPreference.toLowerCase().includes("singapore") ||
-  form.workedInSingapore.toLowerCase() === "yes";
+const MAX_FILES_PER_DOCUMENT_TYPE = 10;
+const MAX_TOTAL_APPLICATION_UPLOAD_BYTES = 60 * 1024 * 1024;
 
 const photoUploadConfig = [
   { key: "passportPhoto", kind: "passport_photo", title: "SLOT 1 · PASSPORT SIZE", label: "Passport-size photo", width: 100, height: 125 },
   { key: "fullBodyPhoto", kind: "full_body_photo", title: "SLOT 2 · FULL BODY", label: "Full-body photo", width: 240, height: 400 },
 ] as const;
+
+type DetectedFace = { boundingBox: { y: number; height: number } };
+type NativeFaceDetector = { detect: (image: HTMLImageElement) => Promise<DetectedFace[]> };
+type FaceDetectorWindow = Window & {
+  FaceDetector?: new (options?: { fastMode?: boolean; maxDetectedFaces?: number }) => NativeFaceDetector;
+};
 
 const cropAndResizePhoto = (file: File, width: number, height: number) => new Promise<File>((resolve, reject) => {
   const url = URL.createObjectURL(file);
@@ -289,6 +293,7 @@ const cropAndResizePhoto = (file: File, width: number, height: number) => new Pr
   const cleanup = () => URL.revokeObjectURL(url);
   image.onerror = () => { cleanup(); reject(new Error("This image could not be processed.")); };
   image.onload = () => {
+    void (async () => {
     try {
       const canvas = document.createElement("canvas");
       canvas.width = width;
@@ -299,7 +304,24 @@ const cropAndResizePhoto = (file: File, width: number, height: number) => new Pr
       const sourceWidth = width / scale;
       const sourceHeight = height / scale;
       const sourceX = (image.naturalWidth - sourceWidth) / 2;
-      const sourceY = (image.naturalHeight - sourceHeight) / 2;
+      // Keep the crop biased toward the top so a tall portrait does not lose
+      // the applicant's head when the source aspect ratio requires vertical crop.
+      let sourceY = (image.naturalHeight - sourceHeight) * 0.12;
+      const Detector = (window as FaceDetectorWindow).FaceDetector;
+      if (Detector) {
+        try {
+          const faces = await new Detector({ fastMode: true, maxDetectedFaces: 1 }).detect(image);
+          const face = faces[0]?.boundingBox;
+          if (face && Number.isFinite(face.y) && face.height > 0) {
+            const faceCenterY = face.y + face.height / 2;
+            // Place the face in the upper third of the portrait crop.
+            sourceY = faceCenterY - sourceHeight * 0.28;
+          }
+        } catch {
+          // Face detection is an enhancement; keep the safe top-biased crop.
+        }
+      }
+      sourceY = Math.max(0, Math.min(image.naturalHeight - sourceHeight, sourceY));
       context.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, width, height);
       canvas.toBlob((blob) => {
         cleanup();
@@ -311,6 +333,7 @@ const cropAndResizePhoto = (file: File, width: number, height: number) => new Pr
       cleanup();
       reject(error);
     }
+    })();
   };
   image.src = url;
 });
@@ -423,9 +446,12 @@ const educationLevelOptions = [
 const languageOptions = [
   "English",
   "Mandarin / Chinese Dialect",
+  "Bahasa Indonesia / Malaysia",
   "Hindi",
   "Tamil",
-  "Bahasa Indonesia / Malaysia",
+  "Malayalam",
+  "Telugu",
+  "Karnataka",
   "Cantonese",
   "Arabic",
   "Tagalog",
@@ -476,6 +502,7 @@ const applicationTerms = [
   "I agree that the agency may contact me by WhatsApp, phone call, or email about recruitment opportunities.",
   "I understand that incomplete, false, or misleading information may affect my application status.",
   "I agree that my application details will be stored in the agency recruitment system for review and follow-up.",
+  "I understand that, if I accept these terms, identity documents may be checked by the agency’s service providers using automated tools to compare my name, date of birth, and nationality. This check does not verify document authenticity or decide hiring. A profile stays hidden unless I separately agree to public display below.",
 ];
 
 const publicInfoChecklist = [
@@ -891,8 +918,10 @@ const PublicMaidApplicationPage = () => {
   const photoSectionRef = useRef<HTMLDivElement>(null);
   const [activeStep, setActiveStep] = useState(0);
   const [termsAccepted, setTermsAccepted] = useState(false);
+  const [publicProfileConsent, setPublicProfileConsent] = useState(false);
   const [showTermsAlert, setShowTermsAlert] = useState(false);
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>([]);
+  const [languageRatings, setLanguageRatings] = useState<Record<string, string>>({});
   const [languageDraft, setLanguageDraft] = useState("");
   const [employmentHistory, setEmploymentHistory] = useState<EmploymentEntry[]>([createEmptyEntry()]);
   const [introCompleted, setIntroCompleted] = useState(false);
@@ -916,6 +945,7 @@ const PublicMaidApplicationPage = () => {
           if (parsed.source === MAID_DRAFT_SOURCE_CHAT) {
             setForm({ ...initialState, ...parsed.form });
             if (parsed.selectedLanguages) setSelectedLanguages(parsed.selectedLanguages);
+            if (parsed.languageRatings) setLanguageRatings(parsed.languageRatings);
             setHasDraft(false);
             toast.success("We pre-filled your details from the chat — please review and continue.");
           } else {
@@ -933,8 +963,10 @@ const PublicMaidApplicationPage = () => {
       const draft = {
         form,
         selectedLanguages,
+        languageRatings,
         employmentHistory,
         termsAccepted,
+        publicProfileConsent,
         introCompleted,
         activeStep,
         savedAt: new Date().toISOString(),
@@ -955,6 +987,7 @@ const PublicMaidApplicationPage = () => {
       const parsed = JSON.parse(saved);
       if (parsed.form) setForm({ ...initialState, ...parsed.form });
       if (parsed.selectedLanguages) setSelectedLanguages(parsed.selectedLanguages);
+      if (parsed.languageRatings) setLanguageRatings(parsed.languageRatings);
       if (parsed.employmentHistory) setEmploymentHistory(parsed.employmentHistory);
       try {
         setFiles(await loadDraftFiles());
@@ -963,6 +996,7 @@ const PublicMaidApplicationPage = () => {
       }
       const restoredTermsAccepted = parsed.termsAccepted === true;
       setTermsAccepted(restoredTermsAccepted);
+      setPublicProfileConsent(parsed.publicProfileConsent === true);
       // Consent is the source of truth for access to all later steps. A stale
       // draft must never reopen the form beyond the consent screen unchecked.
       setIntroCompleted(restoredTermsAccepted && parsed.introCompleted === true);
@@ -993,7 +1027,7 @@ const PublicMaidApplicationPage = () => {
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form, selectedLanguages, employmentHistory, termsAccepted, introCompleted, activeStep, files]);
+  }, [form, selectedLanguages, languageRatings, employmentHistory, termsAccepted, publicProfileConsent, introCompleted, activeStep, files]);
 
   // Warn before leaving with unsaved data
   useEffect(() => {
@@ -1006,7 +1040,7 @@ const PublicMaidApplicationPage = () => {
     };
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
-  }, [form, files, selectedLanguages, employmentHistory, termsAccepted, introCompleted, activeStep]);
+  }, [form, files, selectedLanguages, languageRatings, employmentHistory, termsAccepted, publicProfileConsent, introCompleted, activeStep]);
 
   // ── Validation ─────────────────────────────────────────────────────────────
 
@@ -1089,6 +1123,9 @@ const PublicMaidApplicationPage = () => {
       const referralCode = searchParams.get("ref")?.trim();
       if (referralCode) formData.set("referralCode", referralCode);
       Object.entries(form).forEach(([key, value]) => formData.set(key, value));
+      formData.set("languageProficiencies", JSON.stringify(languageRatings));
+      formData.set("automatedDocumentReviewConsent", termsAccepted ? "true" : "false");
+      formData.set("publicProfileConsent", publicProfileConsent ? "true" : "false");
       Object.entries(serializeEmploymentHistory()).forEach(([key, value]) =>
         formData.set(key, value)
       );
@@ -1166,10 +1203,18 @@ const PublicMaidApplicationPage = () => {
   };
 
   const removeLanguage = (lang: string) =>
-    syncLanguages(selectedLanguages.filter((l) => l !== lang));
+    {
+      syncLanguages(selectedLanguages.filter((l) => l !== lang));
+      setLanguageRatings((current) => {
+        const next = { ...current };
+        delete next[lang];
+        return next;
+      });
+    };
 
   const handleFileChange = async (field: string, fileList: FileList | File[] | null) => {
     const next = fileList ? Array.from(fileList) : [];
+    if (!next.length) return;
 
     const photoConfig = photoUploadConfig.find((photo) => photo.key === field);
     if (photoConfig && next[0]) {
@@ -1219,14 +1264,32 @@ const PublicMaidApplicationPage = () => {
         });
         if (!valid) {
           toast.error("Introduction video must be 1 minute or less.");
-          setFiles((c) => ({ ...c, [field]: [] }));
           return;
         }
       } finally {
         URL.revokeObjectURL(url);
       }
     }
-    setFiles((c) => ({ ...c, [field]: next }));
+    const currentForField = files[field] || [];
+    const additions = field === "introVideo"
+      ? next.slice(0, 1)
+      : next.filter((candidate) => !currentForField.some((existing) =>
+          existing.name === candidate.name && existing.size === candidate.size && existing.lastModified === candidate.lastModified,
+        ));
+    if (field !== "introVideo" && currentForField.length + additions.length > MAX_FILES_PER_DOCUMENT_TYPE) {
+      toast.error(`You can add up to ${MAX_FILES_PER_DOCUMENT_TYPE} files in this document category.`);
+      return;
+    }
+    const combinedForField = field === "introVideo" ? additions : [...currentForField, ...additions];
+    const totalBytes = Object.entries(files).reduce((total, [key, selected]) =>
+      total + (key === field ? combinedForField : selected).reduce((subtotal, file) => subtotal + file.size, 0),
+      field in files ? 0 : combinedForField.reduce((subtotal, file) => subtotal + file.size, 0),
+    );
+    if (totalBytes > MAX_TOTAL_APPLICATION_UPLOAD_BYTES) {
+      toast.error("Combined uploads must be 60 MB or less. Remove a file before adding more.");
+      return;
+    }
+    setFiles((current) => ({ ...current, [field]: combinedForField }));
     markChanged();
   };
 
@@ -1460,12 +1523,6 @@ const PublicMaidApplicationPage = () => {
               const documentsStep = stepItems.findIndex((step) => step.id === "documents");
               if (documentsStep >= 0 && activeStep !== documentsStep) setActiveStep(documentsStep);
               window.setTimeout(() => photoSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }), 80);
-              return;
-            }
-            if (requiresWorkPermitCard(form) && !files.workPermit?.length) {
-              toast.error("A Work Permit card is required for transfer and ex-Singapore applicants.");
-              setActiveStep(stepItems.findIndex((step) => step.id === "documents"));
-              scrollToTop();
               return;
             }
             submitMutation.mutate();
@@ -2089,6 +2146,20 @@ const PublicMaidApplicationPage = () => {
                                 ))
                               )}
                             </div>
+                            {selectedLanguages.map((lang) => (
+                              <label key={`rating-${lang}`} className="mb-2 flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900">
+                                <span className="font-medium">{lang}</span>
+                                <select
+                                  className="h-9 rounded-md border border-slate-200 bg-white px-2 text-sm text-slate-900"
+                                  aria-label={`${lang} proficiency`}
+                                  value={languageRatings[lang] || ""}
+                                  onChange={(event) => setLanguageRatings((current) => ({ ...current, [lang]: event.target.value }))}
+                                >
+                                  <option value="">Select rating</option>
+                                  {["Zero", "Poor", "Little", "Fair", "Good"].map((rating) => <option key={rating} value={rating}>{rating}</option>)}
+                                </select>
+                              </label>
+                            ))}
                             <div className="flex gap-2">
                               <select
                                 className={`${selectCls} flex-1`}
@@ -2341,17 +2412,16 @@ const PublicMaidApplicationPage = () => {
                     <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
                       <div>
                         <p className="text-sm font-bold text-slate-900">Upload documents</p>
-                        <p className="mt-0.5 text-xs text-slate-500">Attach supporting documents recruiters usually request with the FDW form.</p>
+                        <p className="mt-0.5 text-xs text-slate-500">Documents are optional. You can submit without a resume and add multiple files in any document category.</p>
                       </div>
                       <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 shrink-0">
-                        Photos required · Work Permit card required for transfer / ex-Singapore
+                        Photos are required · Documents are optional
                       </span>
                     </div>
                     <div className="grid gap-2">
                       {fileConfig.map(({ key, label, icon: Icon, hint, maxSizeMB }) => {
                         const selectedFiles = files[key] || [];
                         const hasFiles = selectedFiles.length > 0;
-                        const isRequired = key === "resume" || (key === "workPermit" && requiresWorkPermitCard(form));
                         return (
                           <div key={key}>
                             <label
@@ -2384,14 +2454,12 @@ const PublicMaidApplicationPage = () => {
                                     ? `${selectedFiles.length} file${selectedFiles.length > 1 ? "s" : ""} selected`
                                     : hint}
                                 </p>
-                                {key === "workPermit" && (
-                                  <p className={`mt-1 text-[11px] font-semibold ${isRequired ? "text-rose-600" : "text-slate-500"}`}>
-                                    {isRequired ? "Required for this application" : "Optional for other applicants"}
-                                  </p>
-                                )}
+                                <p className="mt-0.5 text-[11px] font-medium text-slate-500">
+                                  Optional · {key === "introVideo" ? "One video" : `${hasFiles ? "Choose again to add files" : "Multiple files allowed"} · up to ${MAX_FILES_PER_DOCUMENT_TYPE}`}
+                                </p>
                               </div>
                               <span className="shrink-0 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 transition-colors hover:border-emerald-400 hover:text-emerald-700 min-h-[44px] flex items-center">
-                                {hasFiles ? "Change" : "Choose"}
+                                {hasFiles ? key === "introVideo" ? "Change" : "Add files" : "Choose"}
                               </span>
                               <input
                                 type="file"
@@ -2403,8 +2471,8 @@ const PublicMaidApplicationPage = () => {
                                     ? ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
                                     : ".pdf,.doc,.docx,.jpg,.jpeg,.png"
                                 }
-                                multiple={key !== "introVideo" && key !== "workPermit"}
-                                onChange={(e) => void handleFileChange(key, e.target.files)}
+                                multiple={key !== "introVideo"}
+                                onChange={(e) => { const selected = e.currentTarget.files; void handleFileChange(key, selected); e.currentTarget.value = ""; }}
                               />
                             </label>
 
@@ -2481,7 +2549,7 @@ const PublicMaidApplicationPage = () => {
                     <ReviewSection title="Skills & history" icon={BriefcaseBusiness} onEdit={() => handleStepClick(3)}>
                       <ReviewRow label="Years of experience" value={form.yearsOfExperience} />
                       <ReviewRow label="Countries worked in" value={form.previousCountriesWorkedIn} />
-                      <ReviewRow label="Languages" value={form.languageSkills} />
+                      <ReviewRow label="Languages" value={selectedLanguages.map((language) => languageRatings[language] ? `${language} (${languageRatings[language]})` : language).join(", ")} />
                       <ReviewRow label="Cooking skills" value={form.cookingSkills} />
 
                       {/* Skill ratings */}
@@ -2560,6 +2628,21 @@ const PublicMaidApplicationPage = () => {
                         </div>
                       </div>
                     </div>
+                    <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-white p-4 text-slate-900">
+                      <input
+                        type="checkbox"
+                        checked={publicProfileConsent}
+                        onChange={(event) => {
+                          setPublicProfileConsent(event.target.checked);
+                          markChanged();
+                        }}
+                        className="mt-1 h-4 w-4 shrink-0 accent-emerald-600"
+                      />
+                      <span className="text-sm leading-6">
+                        <span className="block font-semibold">Optional: allow my profile to be shown publicly</span>
+                        If my passport details exactly match my application, I agree that my profile—including my name, date of birth, nationality, work history, profile information, and uploaded profile photos—may be displayed on the agency website to prospective employers. I can still submit my application without agreeing.
+                      </span>
+                    </label>
                   </div>
                 </>
               )}

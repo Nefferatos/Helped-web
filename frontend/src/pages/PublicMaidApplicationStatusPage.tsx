@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { fetchPublicAtsApplicationSummary, fetchPublicAtsDataSubjectRequests, fetchPublicAtsProfileWorkflow, submitPublicAtsDataSubjectRequest, updatePublicAtsProfileWorkflow, type PublicAtsDataSubjectRequest, type PublicAtsProfileWorkflow } from "@/lib/ats";
-import { Bot, Check, CheckCircle2, Clock3, Copy, FileCheck2, LoaderCircle, Mail, MessageSquareText, Send, ShieldCheck, Star, UserRound } from "lucide-react";
+import { Bot, Check, CheckCircle2, Clock3, Copy, FileCheck2, LoaderCircle, MessageSquareText, Send, ShieldCheck, Star, UserRound } from "lucide-react";
 
 const formatDate = (value?: string) => {
   if (!value) return "N/A";
@@ -54,8 +54,11 @@ const ProfileAssistantPanel = ({ applicationId, token }: { applicationId: string
       if (reply) setChatMessages((current) => [...current, { role: "assistant", content: reply }]);
       await workflowQuery.refetch();
     } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : "The profile assistant could not respond");
-      setChatMessages((current) => [...current, { role: "assistant", content: "I couldn’t process that message just now. Please try sending it again." }]);
+      const detail = submitError instanceof Error ? submitError.message : "The profile assistant could not respond";
+      setError(/Applicant profile assistant returned HTTP 5\d\d after \d+ attempts?/i.test(detail)
+        ? "The profile assistant service is temporarily failing. Your message is still in the box; please retry shortly or continue with agency staff."
+        : detail);
+      setChatMessages((current) => current.filter((item, index) => !(index === current.length - 1 && item.role === "user" && item.content === submittedMessage)));
       setMessage(submittedMessage);
     }
     finally { setBusy(false); }
@@ -98,7 +101,7 @@ const ProfileAssistantPanel = ({ applicationId, token }: { applicationId: string
           <span className="grid h-9 w-9 place-items-center rounded-full bg-violet-100 text-violet-700"><Bot className="h-5 w-5" /></span>
           <div><p className="text-sm font-bold text-slate-900">Application assistant</p><p className="text-xs text-slate-500">Here to help clarify your application</p></div>
         </div>
-        <span className={`flex items-center gap-1.5 text-xs font-medium ${workflowQuery.isLoading ? "text-slate-500" : workflowQuery.data?.agents.collectorConfigured ? "text-emerald-700" : "text-amber-700"}`}><span className={`h-2 w-2 rounded-full ${workflowQuery.isLoading ? "bg-slate-400" : workflowQuery.data?.agents.collectorConfigured ? "bg-emerald-500" : "bg-amber-500"}`} />{workflowQuery.isLoading ? "Connecting" : workflowQuery.data?.agents.collectorConfigured ? "Ready" : "Unavailable"}</span>
+        <span className={`flex items-center gap-1.5 text-xs font-medium ${workflowQuery.isLoading ? "text-slate-500" : workflowQuery.data?.agents.collectorConfigured ? "text-slate-600" : "text-amber-700"}`}><span className={`h-2 w-2 rounded-full ${workflowQuery.isLoading ? "bg-slate-400" : workflowQuery.data?.agents.collectorConfigured ? "bg-slate-400" : "bg-amber-500"}`} />{workflowQuery.isLoading ? "Connecting" : workflowQuery.data?.agents.collectorConfigured ? "Configured" : "Unavailable"}</span>
       </div>
       <div className="max-h-[26rem] min-h-64 space-y-4 overflow-y-auto p-4 sm:p-6" aria-live="polite" aria-label="Chat messages">
         {chatMessages.length === 0 && <div className="flex items-end gap-2.5">
@@ -145,46 +148,6 @@ const ProfileAssistantPanel = ({ applicationId, token }: { applicationId: string
     {workflow?.draftStatus === "pending_staff_review" && <p className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-950">Your profile draft is waiting for staff review. It has not been published.</p>}
     {workflow?.publicationConsent && ["pending_staff_review", "approved", "rejected"].includes(workflow.draftStatus) && <Button variant="outline" className="mt-3" disabled={busy} onClick={() => void runAction({ action: "withdraw_publication_consent" })}>Withdraw profile preparation permission</Button>}
     {workflow?.processingConsent && <Button variant="ghost" size="sm" className="mt-3 text-slate-600" disabled={busy} onClick={() => void runAction({ action: "withdraw_processing_consent" })}>Stop using the profile assistant</Button>}
-    {error && <p role="alert" className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
-  </Card>;
-};
-
-type PublicInterview = { id: string; scheduled_at: string; duration_minutes: number; mode: string; meeting_url: string | null; status: string; applicant_confirmed_at: string | null };
-
-const ApplicantInterviewConfirmation = ({ applicationId, token }: { applicationId: string; token: string }) => {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const interviewQuery = useQuery({
-    queryKey: ["public-ats-interview", applicationId, token],
-    enabled: Boolean(applicationId && token),
-    queryFn: async () => {
-      const response = await fetch(`/api/ats/public/applications/${encodeURIComponent(applicationId)}/interview?token=${encodeURIComponent(token)}`);
-      const data = await response.json().catch(() => ({})) as { interview?: PublicInterview | null; error?: string };
-      if (!response.ok) throw new Error(data.error || "Unable to load interview details");
-      return data.interview ?? null;
-    },
-  });
-  const interview = interviewQuery.data;
-  const confirm = async () => {
-    if (!interview) return;
-    setBusy(true); setError("");
-    try {
-      const response = await fetch(`/api/ats/public/applications/${encodeURIComponent(applicationId)}/interview/confirm`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, interviewId: interview.id }),
-      });
-      const data = await response.json().catch(() => ({})) as { error?: string };
-      if (!response.ok) throw new Error(data.error || "Unable to confirm this interview");
-      await interviewQuery.refetch();
-    } catch (confirmError) { setError(confirmError instanceof Error ? confirmError.message : "Unable to confirm this interview"); }
-    finally { setBusy(false); }
-  };
-
-  return <Card className="rounded-[2rem] border-slate-200 bg-white p-6">
-    <div className="flex items-center gap-3"><div className="rounded-2xl bg-sky-100 p-3 text-sky-700"><Clock3 className="h-5 w-5" /></div><div><h2 className="text-2xl font-black text-slate-950">Interview</h2><p className="text-sm text-slate-600">Review the scheduled time and confirm that you can attend.</p></div></div>
-    {interviewQuery.isLoading && <p className="mt-4 text-sm text-slate-600">Checking for a scheduled interview…</p>}
-    {interviewQuery.isError && <p role="alert" className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">{interviewQuery.error instanceof Error ? interviewQuery.error.message : "Interview details are unavailable."}</p>}
-    {!interviewQuery.isLoading && !interviewQuery.isError && !interview && <p className="mt-4 rounded-xl border border-dashed border-slate-300 p-4 text-sm text-slate-600">No upcoming interview is scheduled yet.</p>}
-    {interview && <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-4"><p className="font-bold text-slate-950">{formatDate(interview.scheduled_at)}</p><p className="mt-1 text-sm text-slate-700">{interview.mode.replace(/_/g, " ")} · {interview.duration_minutes} minutes · {interview.status.replace(/_/g, " ")}</p>{interview.meeting_url && <a href={interview.meeting_url} target="_blank" rel="noreferrer" className="mt-2 inline-block text-sm font-semibold text-emerald-800 underline">Open meeting link</a>}{interview.applicant_confirmed_at ? <p className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">You confirmed this interview on {formatDate(interview.applicant_confirmed_at)}. Contact agency staff if you need to change the time.</p> : <Button className="mt-3 bg-emerald-700 text-white hover:bg-emerald-800" disabled={busy || Date.parse(interview.scheduled_at) <= Date.now()} onClick={() => void confirm()}>{busy ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : null}Confirm I can attend</Button>}</div>}
     {error && <p role="alert" className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
   </Card>;
 };
@@ -267,7 +230,7 @@ const PublicMaidApplicationStatusPage = () => {
           {summary && <div className="mt-5 flex flex-col gap-3 rounded-2xl border border-emerald-100 bg-emerald-50/70 p-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <p className="text-sm font-bold text-emerald-950">Save your private tracking link</p>
-              <p className="mt-1 text-sm text-emerald-900">Use it to return to your application, chatbot, documents, and interview updates. Anyone with this link can view your application.</p>
+            <p className="mt-1 text-sm text-emerald-900">Use it to return to your application status, documents, timeline, and profile updates. Anyone with this link can view your application.</p>
             </div>
             <Button type="button" variant="outline" className="shrink-0 border-emerald-300 bg-white text-emerald-900 hover:bg-emerald-100" onClick={() => void copyTrackingLink()}>
               {trackingLinkCopied ? <Check className="mr-2 h-4 w-4" /> : <Copy className="mr-2 h-4 w-4" />}
@@ -275,8 +238,6 @@ const PublicMaidApplicationStatusPage = () => {
             </Button>
           </div>}
         </section>
-
-        {summary && <TelegramApplicantInvite />}
 
         {summaryQuery.isError ? (
           <Card className="rounded-[2rem] border-rose-200 bg-white p-6">
@@ -380,7 +341,6 @@ const PublicMaidApplicationStatusPage = () => {
                 </div>
               </Card>
 
-              <ApplicantInterviewConfirmation applicationId={applicationId} token={token} />
               <ApplicantDataRightsPanel applicationId={applicationId} token={token} />
             </div>
 
@@ -406,48 +366,12 @@ const PublicMaidApplicationStatusPage = () => {
                 </div>
               </Card>
 
-              <Card className="rounded-[2rem] border-slate-200 bg-slate-950 p-6 text-white">
-                <div className="flex items-center gap-3">
-                  <div className="rounded-2xl bg-white/10 p-3 text-emerald-300">
-                    <MessageSquareText className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <h2 className="text-2xl font-black">Notifications Logged</h2>
-                    <p className="text-sm text-slate-300">Confirmation activity captured by the system.</p>
-                  </div>
-                </div>
-                <div className="mt-5 space-y-3">
-                  {summary.notifications.map((item) => (
-                    <div key={item.id} className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                      <div className="flex items-center gap-2">
-                        {item.channel === "email" ? <Mail className="h-4 w-4 text-emerald-300" /> : <MessageSquareText className="h-4 w-4 text-emerald-300" />}
-                        <p className="text-sm font-semibold uppercase tracking-[0.14em] text-emerald-300">{item.channel}</p>
-                      </div>
-                      <p className="mt-2 text-sm text-slate-100">{item.message}</p>
-                      <p className="mt-2 text-xs uppercase tracking-[0.16em] text-slate-400">{formatDate(item.createdAt)}</p>
-                    </div>
-                  ))}
-                </div>
-                <div className="mt-6">
-                  <Button asChild className="w-full bg-emerald-500 text-white hover:bg-emerald-600">
-                    <Link to="/apply-as-maid">Submit another application</Link>
-                  </Button>
-                </div>
-              </Card>
-
             </div>
           </div>
         ) : null}
       </div>
     </div>
   );
-};
-
-const TelegramApplicantInvite = () => {
-  const [link, setLink] = useState("");
-  useEffect(() => { void fetch("/api/telegram/invitation").then((response) => response.json()).then((data: { invitationLink?: string }) => setLink(data.invitationLink || "")).catch(() => undefined); }, []);
-  if (!link) return null;
-  return <Card className="rounded-2xl border-sky-200 bg-sky-50 p-5"><h2 className="font-bold text-slate-950">Get application updates on Telegram</h2><p className="mt-1 text-sm text-slate-700">You can choose to start our Telegram bot for recruitment updates and applicant support. Starting the bot is voluntary.</p><Button asChild className="mt-3 bg-sky-600 text-white hover:bg-sky-700"><a href={link} target="_blank" rel="noreferrer">Open Telegram bot</a></Button></Card>;
 };
 
 export default PublicMaidApplicationStatusPage;

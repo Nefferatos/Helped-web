@@ -30,8 +30,6 @@ import {
   updateAtsStage,
   type AtsApplicationListItem,
 } from "@/lib/ats";
-import RecruiterAiAssistant from "@/components/RecruiterAiAssistant";
-import RecruiterCalendar from "@/components/RecruiterCalendar";
 import AtsProfileDraftReviewQueue from "@/components/AtsProfileDraftReviewQueue";
 import AtsDataSubjectRequestQueue from "@/components/AtsDataSubjectRequestQueue";
 import {
@@ -67,8 +65,7 @@ import {
   Zap,
 } from "lucide-react";
 
-// ─── Types ──────────────────────────────────────────────────────────────────
-
+// âââ Types ââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 type AtsDocument = {
   id: string;
   type: string;
@@ -83,18 +80,8 @@ type ApplicantWorkflowTarget = {
   name: string;
   email: string;
   status: string;
-  scheduledInterview?: AtsApplicationListItem["scheduledInterview"];
 };
-
-type WorkflowActivity = {
-  tone: "success" | "warning";
-  title: string;
-  detail: string;
-  meetingLink?: string;
-  calendarEventUrl?: string;
-};
-
-// ─── Constants ───────────────────────────────────────────────────────────────
+// âââ Constants âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
 const READY_TO_POST_PUBLIC_STAGE = "Ready to Configure Public Profile";
 
@@ -212,11 +199,6 @@ const stageHoverGuide: Record<string, { title: string; description: string }> = 
 
 const quickFilters = [
   {
-    label: "WhatsApp + Score 70+",
-    key: "whatsapp-70",
-    filter: { hasWhatsApp: true, minScore: 70 },
-  },
-  {
     label: "Childcare Shortlist",
     key: "childcare",
     filter: { minExperience: 3, childcareExperience: true, hasWhatsApp: true },
@@ -244,15 +226,7 @@ const quickFilters = [
 const ALL_STAGE_TAB = "All Applicants";
 const ATS_TABLE_PAGE_SIZE = 15;
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-const scoreTone = (score?: number | null) => {
-  if ((score ?? 0) >= 90) return "bg-emerald-100 text-emerald-800 border-emerald-200";
-  if ((score ?? 0) >= 75) return "bg-sky-100 text-sky-800 border-sky-200";
-  if ((score ?? 0) >= 60) return "bg-amber-100 text-amber-800 border-amber-200";
-  if ((score ?? 0) >= 40) return "bg-orange-100 text-orange-800 border-orange-200";
-  return "bg-rose-100 text-rose-800 border-rose-200";
-};
+// âââ Helpers âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
 const formatDate = (value?: string) => {
   if (!value) return "N/A";
@@ -298,7 +272,8 @@ const getApplicantDisplayName = (item: AtsApplicationListItem) =>
   item.applicationCode ||
   "Unnamed applicant";
 
-const getStageDisplayLabel = (stage: string) => stage;
+const getStageDisplayLabel = (stage: string) =>
+  stage === "Resume Parsed" ? "Resume Reviewed" : stage;
 
 const buildPublicProfileSetupPath = (item: {
   id: string;
@@ -361,10 +336,10 @@ const getNextApplicantAction = (item: AtsApplicationListItem) => {
       };
     case "Documents Submitted":
       return {
-        title: "Validate documents",
+        title: "Review documents",
         detail:
-          "Check biodata, file uploads, and work history so the profile is ready for recruiter review.",
-        cta: "Send to resume parsing",
+          "Review the biodata, resume, uploads, and work history, then mark the document review complete.",
+        cta: "Mark resume reviewed",
         nextStage: "Resume Parsed",
       };
     case "Resume Parsed":
@@ -402,9 +377,12 @@ const getNextApplicantAction = (item: AtsApplicationListItem) => {
       };
     case READY_TO_POST_PUBLIC_STAGE:
       return {
-        title: "Awaiting public profile setup",
-        detail:
-          "This candidate is ready for the agency to configure the public profile before it is posted live.",
+        title: item.publicProfilePublished
+          ? "Public profile is live"
+          : "Awaiting public profile setup",
+        detail: item.publicProfilePublished
+          ? "This applicant’s maid profile is published and visible on the public website."
+          : "This candidate is ready for the agency to configure the public profile before it is posted live.",
         cta: "Open profile",
       };
     case "Placed":
@@ -445,24 +423,9 @@ const statusTone = (status: AtsApplicationListItem["status"]) => {
   }
 };
 
-// ─── Sub-components ───────────────────────────────────────────────────────────
+// âââ Sub-components âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
-const ScoreBar = ({ label, value }: { label: string; value: number }) => (
-  <div>
-    <div className="mb-1 flex items-center justify-between text-xs text-slate-600">
-      <span className="font-medium">{label}</span>
-      <span className="font-semibold tabular-nums">{value}%</span>
-    </div>
-    <div className="h-1.5 rounded-full bg-slate-100">
-      <div
-        className="h-1.5 rounded-full bg-gradient-to-r from-emerald-400 to-emerald-600 transition-all duration-500"
-        style={{ width: `${Math.min(100, Math.max(0, value))}%` }}
-      />
-    </div>
-  </div>
-);
-
-// ─── Main Component ───────────────────────────────────────────────────────────
+// âââ Main Component âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
 const AtsRecruitmentPage = () => {
   const navigate = useNavigate();
@@ -476,30 +439,10 @@ const AtsRecruitmentPage = () => {
   const [deletingApplicants, setDeletingApplicants] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [sopModalOpen, setSopModalOpen] = useState(false);
-  const [calendarDialogOpen, setCalendarDialogOpen] = useState(false);
-  const [interviewTarget, setInterviewTarget] = useState<ApplicantWorkflowTarget | null>(null);
   const [decisionTarget, setDecisionTarget] = useState<(ApplicantWorkflowTarget & { decision: "approve" | "reject" }) | null>(null);
-  const [interviewDateTime, setInterviewDateTime] = useState("");
-  const [interviewMode, setInterviewMode] = useState("video");
-  const [interviewMeetingLink, setInterviewMeetingLink] = useState("");
-  const [employerParticipantName, setEmployerParticipantName] = useState("");
-  const [employerParticipantEmail, setEmployerParticipantEmail] = useState("");
-  const [employerContactVerified, setEmployerContactVerified] = useState(false);
-  const [sendEmployerInvitation, setSendEmployerInvitation] = useState(false);
   const [decisionNote, setDecisionNote] = useState("");
   const [sendApplicantEmail, setSendApplicantEmail] = useState(true);
-  const [sendInterviewReminders, setSendInterviewReminders] = useState(false);
   const [workflowSaving, setWorkflowSaving] = useState(false);
-  const [workflowActivity, setWorkflowActivity] = useState<WorkflowActivity | null>(null);
-  const [scheduledInterview, setScheduledInterview] = useState<{
-    applicationId: string;
-    applicantName: string;
-    date: string;
-    time?: string;
-    meetingLink?: string;
-    calendarEventId?: string;
-    calendarEventUrl?: string;
-  } | null>(null);
   const [activeDocumentIndex, setActiveDocumentIndex] = useState(0);
   const [activeQuickFilter, setActiveQuickFilter] = useState<string | null>(null);
   const [activeStageTab, setActiveStageTab] = useState<string>(ALL_STAGE_TAB);
@@ -507,14 +450,14 @@ const AtsRecruitmentPage = () => {
   const [showFilters, setShowFilters] = useState(false);
   const [showMoreFilters, setShowMoreFilters] = useState(false);
   const [filters, setFilters] = useState<Record<string, unknown>>({});
-  const [sort, setSort] = useState("qualificationScore:desc");
+  const [sort, setSort] = useState("applicationDate:desc");
 
   useEffect(() => {
     const timeout = window.setTimeout(() => setDebouncedSearch(search), 250);
     return () => window.clearTimeout(timeout);
   }, [search]);
 
-  // ─── Queries ────────────────────────────────────────────────────────────────
+  // âââ Queries ââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
   const dashboardQuery = useQuery({
     queryKey: ["ats-dashboard"],
@@ -624,7 +567,6 @@ const AtsRecruitmentPage = () => {
     name: getApplicantDisplayName(applicant),
     email: applicant.profile.email?.trim() || "",
     status: applicant.status,
-    scheduledInterview: applicant.scheduledInterview,
   });
 
   const refreshApplicantData = () => {
@@ -660,190 +602,10 @@ const AtsRecruitmentPage = () => {
     return data;
   };
 
-  const openInterviewScheduler = (applicant: AtsApplicationListItem) => {
-    const tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    tomorrow.setHours(10, 0, 0, 0);
-    setInterviewTarget(workflowTargetFromApplicant(applicant));
-    setInterviewDateTime(applicant.scheduledInterview?.scheduledAt
-      ? toDateTimeLocalInput(applicant.scheduledInterview.scheduledAt)
-      : toDateTimeLocalInput(tomorrow));
-    setInterviewMode(applicant.scheduledInterview?.mode ?? "video");
-    setInterviewMeetingLink(applicant.scheduledInterview?.meetingUrl ?? "");
-    setEmployerParticipantName(applicant.scheduledInterview?.employerName ?? "");
-    setEmployerParticipantEmail(applicant.scheduledInterview?.employerEmail ?? "");
-    setEmployerContactVerified(applicant.scheduledInterview?.employerContactVerified ?? false);
-    setSendEmployerInvitation(false);
-    setSendApplicantEmail(Boolean(applicant.profile.email?.trim()));
-    setSendInterviewReminders(applicant.scheduledInterview?.remindersEnabled ?? false);
-  };
-
   const openDecisionDialog = (applicant: AtsApplicationListItem, decision: "approve" | "reject") => {
     setDecisionTarget({ ...workflowTargetFromApplicant(applicant), decision });
     setDecisionNote("");
     setSendApplicantEmail(Boolean(applicant.profile.email?.trim()));
-  };
-
-  const saveInterviewAndInvitation = async () => {
-    if (!interviewTarget || !interviewDateTime) {
-      toast.error("Choose an interview date and time first");
-      return;
-    }
-    if (!Number.isFinite(new Date(interviewDateTime).getTime()) || new Date(interviewDateTime).getTime() <= Date.now()) {
-      toast.error("Choose a valid interview time in the future");
-      return;
-    }
-    setWorkflowSaving(true);
-    let interviewSaved = false;
-    let applicantStageUpdated = false;
-    let generatedMeetLink: string | undefined;
-    let meetingLinkToSave = interviewMeetingLink.trim();
-    try {
-      const scheduledDate = interviewDateTime.slice(0, 10);
-      const scheduledTime24 = interviewDateTime.slice(11, 16);
-      const scheduledTime = new Date(`${interviewDateTime}:00`).toLocaleTimeString("en-US", {
-        hour: "numeric",
-        minute: "2-digit",
-        hour12: true,
-      });
-      const scheduleResponse = await fetch("/api/ai/hr-interview/schedule", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
-        body: JSON.stringify({
-          applicationId: interviewTarget.id,
-          interviewId: interviewTarget.scheduledInterview?.id,
-          scheduledAt: new Date(interviewDateTime).toISOString(),
-          mode: interviewMode,
-          meetingUrl: interviewMeetingLink.trim() || undefined,
-          remindersEnabled: sendInterviewReminders,
-          employerName: employerParticipantName.trim() || undefined,
-          employerEmail: employerParticipantEmail.trim() || undefined,
-          employerContactVerified,
-          sendEmployerInvitation,
-        }),
-      });
-      const scheduleData = await scheduleResponse.json().catch(() => ({})) as { error?: string; interview?: { id?: number | string; calendar_event_id?: string | null; calendar_event_url?: string | null; calendar_sheet_row_number?: number | null } };
-      if (!scheduleResponse.ok) throw new Error(scheduleData.error || "Could not save the interview schedule");
-      interviewSaved = true;
-      await updateAtsStage(interviewTarget.id, "Screening Interview", `Interview scheduled for ${interviewDateTime.replace("T", " ")}`);
-      applicantStageUpdated = true;
-      setActiveStageTab((current) => current === interviewTarget.status ? "Screening Interview" : current);
-      setScheduledInterview({ applicationId: interviewTarget.id, applicantName: interviewTarget.name, date: scheduledDate, time: scheduledTime24, meetingLink: interviewMeetingLink.trim() || undefined, calendarEventId: interviewTarget.scheduledInterview?.calendarEventId || undefined, calendarEventUrl: interviewTarget.scheduledInterview?.calendarEventUrl || undefined });
-      let calendarSyncConfirmed = false;
-      let makeResultCalendarEventSaved = false;
-      let calendarEventUrl = interviewTarget.scheduledInterview?.calendarEventUrl || undefined;
-      if (sendApplicantEmail && interviewTarget.email) {
-        const makeResult = await deliverApplicantEmail({
-          to: interviewTarget.email,
-          candidateName: interviewTarget.name,
-          type: "interview_invitation",
-          subject: "Interview invitation",
-          // Keep an ISO-like date and explicit 24-hour time for Make mappings.
-          scheduledDate,
-          scheduledTime,
-          scheduledTime24,
-          meetingUrl: interviewMeetingLink.trim() || undefined,
-          interviewMode,
-          applicationId: interviewTarget.id,
-          interviewId: String(scheduleData.interview.id),
-          durationMinutes: 30,
-          calendarEventId: scheduleData.interview.calendar_event_id || interviewTarget.scheduledInterview?.calendarEventId || undefined,
-          sheetRowNumber: scheduleData.interview.calendar_sheet_row_number || interviewTarget.scheduledInterview?.calendarSheetRowNumber || undefined,
-          body: `Dear ${interviewTarget.name},\n\nWe would like to invite you to an interview on ${new Date(interviewDateTime).toLocaleString()}. Interview format: ${{ video: "Video call", phone: "Phone call", in_person: "In-person" }[interviewMode] ?? interviewMode}.${interviewMeetingLink.trim() ? `\nMeeting link: ${interviewMeetingLink.trim()}` : " Our recruitment team will send the joining details."}\n\nBest regards,\nRecruitment Team`,
-        });
-        const makeMeetLink = makeResult.meetLink?.trim();
-        calendarSyncConfirmed = makeResult.calendarSynced === true;
-        makeResultCalendarEventSaved = makeResult.calendarEventSaved === true;
-        calendarEventUrl = makeResult.eventUrl || calendarEventUrl;
-        if (makeMeetLink) {
-          generatedMeetLink = makeMeetLink;
-          meetingLinkToSave = makeMeetLink;
-          setInterviewMeetingLink(makeMeetLink);
-          setScheduledInterview({ applicationId: interviewTarget.id, applicantName: interviewTarget.name, date: scheduledDate, time: scheduledTime24, meetingLink: makeMeetLink, calendarEventId: makeResult.eventId, calendarEventUrl: makeResult.eventUrl });
-        } else if (makeResult.calendarEventSaved) {
-          setScheduledInterview({ applicationId: interviewTarget.id, applicantName: interviewTarget.name, date: scheduledDate, time: scheduledTime24, meetingLink: interviewMeetingLink.trim() || undefined, calendarEventId: makeResult.eventId, calendarEventUrl: makeResult.eventUrl });
-        }
-        if (!scheduleData.interview.id) throw new Error("The interview invitation was sent but the saved interview ID is missing. Contact the agency before retrying.");
-        const invitationRecordResponse = await fetch(`/api/ats/interviews/${encodeURIComponent(String(scheduleData.interview.id))}/invitation-sent`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
-          body: JSON.stringify({ applicationId: interviewTarget.id }),
-        });
-        const invitationRecordData = await invitationRecordResponse.json().catch(() => ({})) as { error?: string };
-        if (!invitationRecordResponse.ok) throw new Error(invitationRecordData.error || "The invitation was sent but its delivery record could not be saved. Do not resend; contact the agency.");
-      }
-      if (meetingLinkToSave && scheduleData.interview?.id) {
-        const saveMeetResponse = await fetch(`/api/ai/hr-interview/schedule/${encodeURIComponent(String(scheduleData.interview.id))}/meeting-link`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
-          body: JSON.stringify({
-            meetingUrl: meetingLinkToSave,
-            candidateName: interviewTarget.name,
-            candidateEmail: interviewTarget.email,
-            scheduledDate,
-            scheduledTime,
-            interviewMode,
-          }),
-        });
-        const alertData = await saveMeetResponse.json().catch(() => ({})) as { error?: string; staffAlertSent?: boolean };
-        if (!saveMeetResponse.ok) {
-          toast.warning("Interview saved, but the Meet link or staff alert could not be saved.");
-        } else if (!alertData.staffAlertSent) {
-          toast.warning("The Meet link was saved, but the staff alert was not sent. Check the Make scenario and run history.");
-        }
-      }
-      if (sendEmployerInvitation && scheduleData.interview?.id) {
-        const employerInviteResponse = await fetch(`/api/operations-board/interviews/${encodeURIComponent(String(scheduleData.interview.id))}/employer-invitation`, {
-          method: "POST",
-          headers: getAgencyAdminAuthHeaders(),
-        });
-        const employerInviteData = await employerInviteResponse.json().catch(() => ({})) as { error?: string };
-        if (!employerInviteResponse.ok) throw new Error(employerInviteData.error || "The employer invitation could not be sent");
-      }
-      setWorkflowActivity({
-        tone: "success",
-        title: sendApplicantEmail && interviewTarget.email ? calendarSyncConfirmed ? "Interview booked and invitation sent" : "Interview saved and invitation sent" : "Interview schedule saved",
-        detail: sendApplicantEmail && interviewTarget.email
-          ? meetingLinkToSave
-            ? `The meeting link is ready for ${interviewTarget.name}. Open it now, or find it later in Recruiter Calendar.`
-            : calendarSyncConfirmed
-              ? `The invitation and calendar event were created, and the interview sheet row was saved for ${interviewTarget.name}.`
-              : makeResultCalendarEventSaved
-                ? `The invitation was sent and a Calendar event was created for ${interviewTarget.name}.`
-              : `The interview invitation was sent to ${interviewTarget.name}. The email includes an importable calendar file; no connected Calendar and Sheets sync was confirmed.`
-          : meetingLinkToSave
-            ? `The interview for ${interviewTarget.name} is saved with its meeting link.`
-            : `The interview for ${interviewTarget.name} is saved. You can send the invitation later when the email workflow is ready.`,
-        meetingLink: meetingLinkToSave || undefined,
-        calendarEventUrl,
-      });
-      toast.success(interviewTarget.scheduledInterview
-        ? "Interview rescheduled"
-        : sendApplicantEmail && interviewTarget.email ? "Interview scheduled and invitation sent" : "Interview scheduled");
-      setInterviewTarget(null);
-      refreshApplicantData();
-    } catch (error) {
-      if (interviewSaved) {
-        setWorkflowActivity({
-          tone: "warning",
-          title: applicantStageUpdated ? "Interview saved — invitation needs attention" : "Interview saved — applicant stage needs attention",
-          detail: applicantStageUpdated
-            ? error instanceof Error ? error.message : "The Make workflow could not create the calendar invitation. Fix the workflow, then send the invitation again."
-            : "The interview was saved, but the applicant stage was not updated. Refresh the applicant list and check the stage before retrying.",
-        });
-        toast.warning(applicantStageUpdated ? "Interview was saved, but the invitation needs attention." : "Interview was saved, but the applicant stage needs attention.", {
-          description: applicantStageUpdated
-            ? error instanceof Error ? error.message : "Configure the HR interview email Make webhook and try sending again."
-            : "The interview remains saved. Check the applicant stage before retrying.",
-        });
-        setInterviewTarget(null);
-        refreshApplicantData();
-      } else {
-        toast.error(error instanceof Error ? error.message : "Could not save the interview");
-      }
-    } finally {
-      setWorkflowSaving(false);
-    }
   };
 
   const saveDecisionAndEmail = async () => {
@@ -868,24 +630,12 @@ const AtsRecruitmentPage = () => {
             : `Dear ${decisionTarget.name},\n\nThank you for your application. After review, we are unable to proceed at this time.${decisionNote.trim() ? `\n\nNote: ${decisionNote.trim()}` : ""}\n\nWe appreciate your interest and wish you well.\n\nBest regards,\nRecruitment Team`,
         });
       }
-      setWorkflowActivity({
-        tone: "success",
-        title: approved ? "Applicant approved" : "Applicant rejected",
-        detail: sendApplicantEmail && decisionTarget.email
-          ? `The ${approved ? "approval" : "rejection"} was saved and Make sent the applicant email.`
-          : `The applicant stage was updated. No email was requested.`,
-      });
-      toast.success(sendApplicantEmail && decisionTarget.email ? `${approved ? "Approval" : "Rejection"} saved and email sent` : `${approved ? "Approval" : "Rejection"} saved`);
+toast.success(sendApplicantEmail && decisionTarget.email ? `${approved ? "Approval" : "Rejection"} saved and email sent` : `${approved ? "Approval" : "Rejection"} saved`);
       setDecisionTarget(null);
       refreshApplicantData();
     } catch (error) {
       if (decisionSaved) {
-        setWorkflowActivity({
-          tone: "warning",
-          title: `${approved ? "Approval" : "Rejection"} saved — email needs attention`,
-          detail: error instanceof Error ? error.message : "Make could not send the applicant email. Fix the workflow and send the email again.",
-        });
-        toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email was not sent.`);
+toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email was not sent.`);
         setDecisionTarget(null);
         refreshApplicantData();
       } else {
@@ -896,7 +646,7 @@ const AtsRecruitmentPage = () => {
     }
   };
 
-  // ─── Derived state ───────────────────────────────────────────────────────────
+  // âââ Derived state âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
   const dashboard = dashboardQuery.data;
   const applications = useMemo(
@@ -953,28 +703,6 @@ const AtsRecruitmentPage = () => {
   const automatedRecommendations = useMemo(
     () => [
       {
-        key: "auto-ready",
-        label: "High Score Ready",
-        detail: `${
-          applications.filter(
-            (item) =>
-              (item.score?.score ?? 0) >= 80 &&
-              item.status !== "Placed" &&
-              item.status !== "Rejected"
-          ).length
-        } active applicants scoring 80+`,
-        filter: {
-          minScore: 80,
-          status: [
-            "Resume Parsed",
-            "Screening Interview",
-            "Background Check",
-            "Approved",
-            READY_TO_POST_PUBLIC_STAGE,
-          ],
-        },
-      },
-      {
         key: "auto-screen",
         label: "Interview Queue",
         detail: `${
@@ -1005,7 +733,7 @@ const AtsRecruitmentPage = () => {
     [applications]
   );
 
-  // ─── Handlers ────────────────────────────────────────────────────────────────
+  // âââ Handlers ââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
   const toggleSelect = (id: string) =>
     setSelectedIds((current) =>
@@ -1056,17 +784,6 @@ const AtsRecruitmentPage = () => {
     navigate(adminPath("/recruitment"));
   };
 
-  const scoreFactors = detail?.score?.factors
-    ? [
-        ["Experience", detail.score.factors.experience],
-        ["Skill Match", detail.score.factors.skillMatch],
-        ["Certifications", detail.score.factors.certifications],
-        ["References", detail.score.factors.references],
-        ["Languages", detail.score.factors.languageSkills],
-        ["Interview", detail.score.factors.interviewRating],
-      ]
-    : [];
-
   const activeDocument = documents[activeDocumentIndex] ?? null;
   const activeDocumentKind = getDocumentKind(
     activeDocument?.name,
@@ -1077,7 +794,7 @@ const AtsRecruitmentPage = () => {
       ["image", "pdf", "video"].includes(activeDocumentKind)
   );
 
-  // ─── Effects ──────────────────────────────────────────────────────────────────
+  // âââ Effects ââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
   useEffect(() => {
     setActiveDocumentIndex(0);
@@ -1133,11 +850,11 @@ const AtsRecruitmentPage = () => {
     }
   };
 
-  // ─── Render ───────────────────────────────────────────────────────────────────
+  // âââ Render âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
   return (
     <div className="space-y-5">
-      {/* ── SOP Modal ────────────────────────────────────────────────────── */}
+      {/* ââ SOP Modal ââââââââââââââââââââââââââââââââââââââââââââââââââââââ */}
       <Dialog open={sopModalOpen} onOpenChange={setSopModalOpen}>
         <DialogContent className="flex max-h-[86vh] max-w-3xl flex-col overflow-hidden rounded-3xl border border-slate-100 bg-white p-0 shadow-[0_32px_80px_rgba(15,23,42,0.15)]">
           {/* Header */}
@@ -1158,7 +875,7 @@ const AtsRecruitmentPage = () => {
             <div className="relative mt-3 flex items-center gap-2.5 rounded-xl border border-emerald-100 bg-emerald-50 px-4 py-2.5">
               <div className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
               <p className="text-xs font-medium text-slate-600">
-                Apply → review → contact → verify → approve → configure profile → place or close
+                Apply â review â contact â verify â approve â configure profile â place or close
               </p>
             </div>
           </div>
@@ -1201,7 +918,7 @@ const AtsRecruitmentPage = () => {
         </DialogContent>
       </Dialog>
 
-      {/* ── Page Header ──────────────────────────────────────────────────── */}
+      {/* ââ Page Header ââââââââââââââââââââââââââââââââââââââââââââââââââââ */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex flex-col gap-5 xl:flex-row xl:items-center xl:justify-between">
           <div className="space-y-4">
@@ -1287,7 +1004,7 @@ const AtsRecruitmentPage = () => {
               )}
               <span className="hidden sm:inline">
                 {aiIsLoading
-                  ? "Checking AI setup…"
+                  ? "Checking AI setupâ¦"
                   : aiStatusUnavailable
                     ? "AI status unavailable"
                     : aiIsConfigured
@@ -1309,7 +1026,7 @@ const AtsRecruitmentPage = () => {
             {/* <Button asChild variant="outline" size="sm" className="bg-white/80">
               <Link to="/apply-as-maid">Open Portal</Link>
             </Button> */}
-            <Button size="sm" variant="outline" onClick={() => setCalendarDialogOpen(true)} className="bg-white">
+            <Button size="sm" variant="outline" onClick={() => navigate(adminPath("/dashboard"))} className="bg-white">
               <CalendarDays className="mr-1.5 h-3.5 w-3.5" />
               Calendar
             </Button>
@@ -1335,7 +1052,7 @@ const AtsRecruitmentPage = () => {
       <section className="grid gap-3 rounded-2xl border border-emerald-100 bg-emerald-50/60 p-4 md:grid-cols-3">
         {[
           { step: "1", title: "Review the profile", detail: "Check experience, documents, score, and contact details before making a decision." },
-          { step: "2", title: "Schedule & invite", detail: "The website saves the interview and sends an invitation. Calendar event creation depends on the dedicated Make workflow; the direct email fallback includes an importable calendar file." },
+          { step: "2", title: "Continue screening", detail: "Record the screening outcome and move qualified applicants to background verification." },
           { step: "3", title: "Approve or reject", detail: "Choose the decision. The website updates the stage, then sends the matching applicant email through the configured agency email route." },
         ].map((item) => (
           <div key={item.step} className="flex gap-3 rounded-xl bg-white/80 p-3">
@@ -1348,15 +1065,7 @@ const AtsRecruitmentPage = () => {
       <AtsProfileDraftReviewQueue />
       <AtsDataSubjectRequestQueue />
 
-      {workflowActivity && (
-        <section className={`flex items-start gap-3 rounded-2xl border p-4 ${workflowActivity.tone === "success" ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
-          {workflowActivity.tone === "success" ? <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" /> : <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />}
-          <div className="min-w-0 flex-1"><p className="text-sm font-bold text-slate-900">{workflowActivity.title}</p><p className="mt-0.5 text-sm text-slate-600">{workflowActivity.detail}</p><div className="mt-3 flex flex-wrap gap-2"><Button size="sm" variant="outline" className="bg-white" onClick={() => setCalendarDialogOpen(true)}><CalendarDays className="mr-1.5 h-3.5 w-3.5" />Open Recruiter Calendar</Button>{workflowActivity.meetingLink && <a href={workflowActivity.meetingLink} target="_blank" rel="noreferrer" className="inline-flex h-9 items-center rounded-md bg-violet-700 px-3 text-xs font-bold text-white hover:bg-violet-800"><Video className="mr-1.5 h-3.5 w-3.5" />Join Google Meet</a>}{workflowActivity.calendarEventUrl && <a href={workflowActivity.calendarEventUrl} target="_blank" rel="noreferrer" className="inline-flex h-9 items-center rounded-md border border-emerald-300 bg-white px-3 text-xs font-bold text-emerald-800 hover:bg-emerald-50"><ExternalLink className="mr-1.5 h-3.5 w-3.5" />Open Google Calendar event</a>}</div></div>
-          <button type="button" onClick={() => setWorkflowActivity(null)} className="text-slate-400 hover:text-slate-700" aria-label="Dismiss workflow status"><X className="h-4 w-4" /></button>
-        </section>
-      )}
-
-      {/* ── Applicants Table Card ─────────────────────────────────────────── */}
+      {/* ââ Applicants Table Card âââââââââââââââââââââââââââââââââââââââââââ */}
       <section>
         <Card className="overflow-hidden border border-slate-200 bg-white shadow-sm">
           {/* Search & Sort */}
@@ -1368,7 +1077,7 @@ const AtsRecruitmentPage = () => {
                   className="h-10 rounded-xl border-slate-200 bg-slate-50 pl-9 pr-9 text-sm"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search name, nationality, language, email, or WhatsApp…"
+                  placeholder="Search name, nationality, language, email, or WhatsAppâ¦"
                 />
                 {search && (
                   <button
@@ -1386,13 +1095,12 @@ const AtsRecruitmentPage = () => {
                   value={sort}
                   onChange={(e) => setSort(e.target.value)}
                 >
-                  <option value="qualificationScore:desc">Best score first</option>
                   <option value="applicationDate:desc">Newest first</option>
                   <option value="applicationDate:asc">Oldest first</option>
                   <option value="experience:desc">Most experience</option>
                   <option value="clientMatchScore:desc">Best client match</option>
                   <option value="expectedSalary:asc">Lowest salary</option>
-                  <option value="name:asc">Name A–Z</option>
+                  <option value="name:asc">Name A-Z</option>
                 </select>
                 <Button
                   variant="outline"
@@ -1721,7 +1429,7 @@ const AtsRecruitmentPage = () => {
                 {getStageDisplayLabel(activeStageTab)}
               </span>
               <span className="text-xs font-normal text-slate-400">
-                {displayedApplications.length} applicants · Page {currentPage}{" "}
+                {displayedApplications.length} applicants Â· Page {currentPage}{" "}
                 of {totalPages}
               </span>
             </label>
@@ -1731,7 +1439,6 @@ const AtsRecruitmentPage = () => {
                 {(
                   [
                     { label: "Approve", action: "approve" },
-                    { label: "Schedule Interview", action: "assign_interview" },
                     { label: "Request Documents", action: "request_documents" },
                     { label: "Reject", action: "reject" },
                   ] as const
@@ -1777,11 +1484,6 @@ const AtsRecruitmentPage = () => {
 
           {/* Table */}
           <div className="p-4">
-            {applicationsQuery.data?.interviewScheduleUnavailable && (
-              <p role="status" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-                Interview schedule details are unavailable. Check the interview database schema and try refreshing.
-              </p>
-            )}
             {applicationsQuery.isError && !applicationsQuery.data ? (
               <div role="alert" className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-6 text-center">
                 <AlertTriangle className="h-6 w-6 text-rose-600" />
@@ -1797,7 +1499,7 @@ const AtsRecruitmentPage = () => {
                   disabled={applicationsQuery.isFetching}
                 >
                   <RefreshCw className={`mr-2 h-4 w-4 ${applicationsQuery.isFetching ? "animate-spin" : ""}`} />
-                  {applicationsQuery.isFetching ? "Retrying…" : "Try again"}
+                  {applicationsQuery.isFetching ? "Retryingâ¦" : "Try again"}
                 </Button>
               </div>
             ) : applicationsQuery.isLoading ? (
@@ -1819,7 +1521,7 @@ const AtsRecruitmentPage = () => {
                 </div>
                 <div role="status" aria-live="polite" className="flex w-full items-center justify-center gap-2 py-2">
                   <Loader2 className="h-4 w-4 animate-spin text-emerald-500" />
-                  <p className="text-xs text-slate-400">Loading applicants…</p>
+                  <p className="text-xs text-slate-400">Loading applicantsâ¦</p>
                 </div>
               </div>
             ) : displayedApplications.length === 0 ? (
@@ -1888,11 +1590,8 @@ const AtsRecruitmentPage = () => {
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
                                 <p className="truncate text-sm font-bold text-slate-950 hover:text-emerald-700">{getApplicantDisplayName(item)}</p>
-                                <p className="mt-0.5 truncate text-xs text-slate-500">{item.maidReferenceCode || item.applicationCode} · {item.profile.nationality}</p>
+                                <p className="mt-0.5 truncate text-xs text-slate-500">{item.maidReferenceCode || item.applicationCode} Â· {item.profile.nationality}</p>
                               </div>
-                              <span className={`shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-bold tabular-nums ${scoreTone(item.score?.score)}`}>
-                                Score {item.score?.score ?? 0}
-                              </span>
                             </div>
                           </button>
                         </div>
@@ -1911,24 +1610,15 @@ const AtsRecruitmentPage = () => {
                               Work Permit card {item.profile.workPermitCardUrl ? "uploaded" : "missing"}
                             </Badge>
                           )}
+                          {item.publicProfilePublished && (
+                            <Badge variant="outline" className="text-[10px] border-emerald-200 bg-emerald-50 text-emerald-700">
+                              Public profile live
+                            </Badge>
+                          )}
                           {item.profile.strengthsTags.slice(0, 2).map((tag) => (
                             <span key={tag} className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">{tag}</span>
                           ))}
                         </div>
-
-                        {item.scheduledInterview && (
-                          <div className="mt-3 rounded-lg border border-violet-100 bg-violet-50 p-3 text-xs text-violet-950">
-                            <p className="font-semibold">
-                              Interview {item.scheduledInterview.status.replace(/_/g, " ")} · {new Date(item.scheduledInterview.scheduledAt).toLocaleString()}
-                            </p>
-                            {item.scheduledInterview.outcome && (
-                              <p className="mt-1">Staff outcome: {item.scheduledInterview.outcome}</p>
-                            )}
-                            <Link to="/agencyadmin/operations" className="mt-1 inline-block font-semibold underline underline-offset-2">
-                              View interview details
-                            </Link>
-                          </div>
-                        )}
 
                         <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 border-y border-slate-100 py-3 text-xs">
                           <div className="min-w-0"><dt className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Contact</dt><dd className="mt-0.5 truncate font-medium text-slate-700">{item.profile.contactNumber || "Not provided"}</dd></div>
@@ -1942,11 +1632,10 @@ const AtsRecruitmentPage = () => {
                           <p className="mt-0.5 text-xs leading-5 text-slate-500">{nextAction.detail}</p>
                         </div>
                         <div className="mt-3 flex flex-wrap gap-2">
-                          <Button size="sm" className="h-8 text-xs" onClick={() => item.status === "Resume Parsed" ? openInterviewScheduler(item) : item.status === "Background Check" ? openDecisionDialog(item, "approve") : nextAction.nextStage ? stageMutation.mutate({ applicationId: item.id, stage: nextAction.nextStage! }) : openProfileModal(item.id)} disabled={stageMutation.isPending || workflowSaving}>{item.status === "Resume Parsed" ? "Schedule & invite" : item.status === "Background Check" ? "Approve & email" : nextAction.cta}</Button>
+                          <Button size="sm" className="h-8 text-xs" onClick={() => item.status === "Background Check" ? openDecisionDialog(item, "approve") : nextAction.nextStage ? stageMutation.mutate({ applicationId: item.id, stage: nextAction.nextStage! }) : openProfileModal(item.id)} disabled={stageMutation.isPending}>{stageMutation.isPending ? <><Loader2 className="mr-1 h-3 w-3 animate-spin" />Updating stage</> : item.status === "Background Check" ? "Approve & email" : nextAction.cta}</Button>
                           <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => openProfileModal(item.id)}>View profile</Button>
-                          {['Screening Interview', 'Background Check'].includes(item.status) && <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => openInterviewScheduler(item)} disabled={workflowSaving}><CalendarDays className="mr-1 h-3 w-3" />Reschedule</Button>}
                           {!['Placed', 'Rejected', READY_TO_POST_PUBLIC_STAGE, 'New Applicant', 'Documents Submitted'].includes(item.status) && <Button size="sm" variant="outline" className="h-8 text-xs border-rose-200 text-rose-700 hover:bg-rose-50" onClick={() => openDecisionDialog(item, "reject")} disabled={workflowSaving}>Reject & email</Button>}
-                          {item.status === READY_TO_POST_PUBLIC_STAGE && <Button asChild size="sm" className="h-8 text-xs bg-fuchsia-600 hover:bg-fuchsia-700"><Link to={buildPublicProfileSetupPath(item)}>Set up public profile</Link></Button>}
+                          {item.status === READY_TO_POST_PUBLIC_STAGE && !item.publicProfilePublished && <Button asChild size="sm" className="h-8 text-xs bg-fuchsia-600 hover:bg-fuchsia-700"><Link to={buildPublicProfileSetupPath(item)}>Set up public profile</Link></Button>}
                           {makeWhatsAppHref(item.profile.contactNumber) && <Button asChild size="sm" variant="outline" className="h-8 text-xs"><a href={makeWhatsAppHref(item.profile.contactNumber)} target="_blank" rel="noreferrer"><MessageCircle className="mr-1 h-3 w-3" />WhatsApp</a></Button>}
                           {makeEmailComposeHref(item.profile.email) && <Button asChild size="sm" variant="outline" className="h-8 text-xs"><a href={makeEmailComposeHref(item.profile.email)} target="_blank" rel="noreferrer"><Mail className="mr-1 h-3 w-3" />Email applicant</a></Button>}
                         </div>
@@ -1973,9 +1662,6 @@ const AtsRecruitmentPage = () => {
                         </th>
                         <th className="px-4 py-3 text-[10px] font-bold uppercase tracking-wide text-slate-500">
                           Skills
-                        </th>
-                        <th className="px-4 py-3 text-[10px] font-bold uppercase tracking-wide text-slate-500">
-                          Score
                         </th>
                         <th className="px-4 py-3 text-[10px] font-bold uppercase tracking-wide text-slate-500">
                           Profile
@@ -2027,7 +1713,7 @@ const AtsRecruitmentPage = () => {
                                     <p className="mt-0.5 text-xs text-slate-500">
                                       {item.maidReferenceCode ||
                                         item.applicationCode}{" "}
-                                      · {item.profile.nationality}
+                                      Â· {item.profile.nationality}
                                     </p>
                                     <div className="mt-1.5 flex flex-wrap gap-1">
                                       {item.profile.strengthsTags
@@ -2054,18 +1740,11 @@ const AtsRecruitmentPage = () => {
                                           {getApplicantDisplayName(item)}
                                         </p>
                                         <p className="text-[11px] text-slate-500">
-                                          {item.profile.nationality} ·{" "}
+                                          {item.profile.nationality} Â·{" "}
                                           {item.profile.yearsOfExperience} yrs
                                           exp
                                         </p>
                                       </div>
-                                      <span
-                                        className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-bold ${scoreTone(
-                                          item.score?.score
-                                        )}`}
-                                      >
-                                        {item.score?.score ?? 0}
-                                      </span>
                                     </div>
                                     <div className="grid grid-cols-2 gap-1.5 text-[11px]">
                                       {[
@@ -2086,7 +1765,7 @@ const AtsRecruitmentPage = () => {
                                         ],
                                         [
                                           "Care",
-                                          `Childcare ${item.profile.childcareExperience}/5 · Elderly ${item.profile.elderlyCareExperience}/5 stars`,
+                                          `Childcare ${item.profile.childcareExperience}/5 Â· Elderly ${item.profile.elderlyCareExperience}/5 stars`,
                                         ],
                                       ].map(([label, val]) => (
                                         <div
@@ -2151,32 +1830,16 @@ const AtsRecruitmentPage = () => {
                               </div>
                             </td>
 
-                            {/* Score */}
-                            <td className="px-4 py-3.5">
-                              <div className="space-y-1">
-                                <span
-                                  className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-bold tabular-nums ${scoreTone(
-                                    item.score?.score
-                                  )}`}
-                                >
-                                  {item.score?.score ?? 0}
-                                </span>
-                                <p className="text-[10px] text-slate-400">
-                                  Match {item.clientMatchScore ?? 0}
-                                </p>
-                              </div>
-                            </td>
-
                             {/* Profile summary */}
                             <td className="px-4 py-3.5">
                               <div className="max-w-[200px] space-y-0.5 text-xs text-slate-600">
                                 <p className="font-medium text-slate-700 truncate">
                                   Salary {item.profile.expectedSalary ?? "N/A"}{" "}
-                                  · {formatDate(item.appliedAt)}
+                                  Â· {formatDate(item.appliedAt)}
                                 </p>
                                 <p className="text-slate-400 truncate">
-                                  {item.profile.yearsOfExperience} yrs ·{" "}
-                                  Childcare {item.profile.childcareExperience}/5 ·{" "}
+                                  {item.profile.yearsOfExperience} yrs Â·{" "}
+                                  Childcare {item.profile.childcareExperience}/5 Â·{" "}
                                   Elderly {item.profile.elderlyCareExperience}/5 stars
                                 </p>
                               </div>
@@ -2209,7 +1872,7 @@ const AtsRecruitmentPage = () => {
                                     }
                                     disabled={stageMutation.isPending}
                                   >
-                                    {nextAction.cta}
+                                    {stageMutation.isPending ? <><Loader2 className="mr-1 h-3 w-3 animate-spin" />Updating stageâ¦</> : nextAction.cta}
                                   </Button>
                                 ) : (
                                   <Button
@@ -2221,7 +1884,7 @@ const AtsRecruitmentPage = () => {
                                     {nextAction.cta}
                                   </Button>
                                 )}
-                                {item.status === READY_TO_POST_PUBLIC_STAGE && (
+                                {item.status === READY_TO_POST_PUBLIC_STAGE && !item.publicProfilePublished && (
                                   <Button
                                     asChild
                                     size="sm"
@@ -2286,7 +1949,7 @@ const AtsRecruitmentPage = () => {
                 <div className="flex flex-col gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
                   <p className="text-xs text-slate-500">
                     Showing{" "}
-                    {(currentPage - 1) * ATS_TABLE_PAGE_SIZE + 1}–
+                    {(currentPage - 1) * ATS_TABLE_PAGE_SIZE + 1}-
                     {Math.min(
                       currentPage * ATS_TABLE_PAGE_SIZE,
                       displayedApplications.length
@@ -2354,34 +2017,9 @@ const AtsRecruitmentPage = () => {
             <Button variant="outline" onClick={() => setDeleteApplicantsOpen(false)} disabled={deletingApplicants}>Cancel</Button>
             <Button variant="destructive" onClick={() => void confirmDeleteApplicants()} disabled={deletingApplicants}>
               {deletingApplicants ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Trash2 className="mr-2 h-4 w-4" />}
-              {deletingApplicants ? "Deleting…" : "Permanently delete"}
+              {deletingApplicants ? "Deletingâ¦" : "Permanently delete"}
             </Button>
           </div>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={Boolean(interviewTarget)} onOpenChange={(open) => !open && !workflowSaving && setInterviewTarget(null)}>
-        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-lg grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden rounded-2xl border-slate-200 bg-white p-0">
-          <div className="border-b border-violet-100 bg-violet-50 px-6 py-5">
-            <DialogTitle className="flex items-center gap-2 text-lg font-black text-slate-950"><CalendarDays className="h-5 w-5 text-violet-700" />Schedule interview</DialogTitle>
-            <DialogDescription className="mt-1 text-sm text-slate-600">Set the time to save the interview record and send the invitation. A dedicated Make calendar workflow can create a calendar event; otherwise the direct email includes an importable calendar file.</DialogDescription>
-          </div>
-          <div className="min-h-0 space-y-4 overflow-y-auto px-6 py-5">
-            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5"><p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Applicant</p><p className="mt-0.5 text-sm font-bold text-slate-900">{interviewTarget?.name}</p></div>
-            <div className="grid gap-2 sm:grid-cols-2"><div className="rounded-xl border border-violet-100 bg-violet-50 p-3"><p className="text-xs font-bold text-violet-900">1. Save interview</p><p className="mt-0.5 text-xs leading-5 text-violet-700">The selected date, time, and format are saved to this applicant.</p></div><div className="rounded-xl border border-emerald-100 bg-emerald-50 p-3"><p className="text-xs font-bold text-emerald-900">2. Send invitation</p><p className="mt-0.5 text-xs leading-5 text-emerald-700">The dedicated Make workflow creates the calendar event and sends its guest invitation. Provide a verified meeting URL for video interviews unless the connected Calendar module is confirmed to return one. Without the workflow, the email service sends an invitation with an importable calendar file.</p></div></div>
-            <label className="block text-sm font-semibold text-slate-800">Interview date and time<Input type="datetime-local" required aria-invalid={Boolean(interviewDateTime && (!Number.isFinite(new Date(interviewDateTime).getTime()) || new Date(interviewDateTime).getTime() <= Date.now()))} className="mt-1.5" value={interviewDateTime} min={toDateTimeLocalInput(new Date())} onChange={(event) => setInterviewDateTime(event.target.value)} />{interviewDateTime && Number.isFinite(new Date(interviewDateTime).getTime()) && new Date(interviewDateTime).getTime() <= Date.now() && <span className="mt-1 block text-xs font-medium text-rose-700">Choose a future date and time.</span>}</label>
-            <label className="block text-sm font-semibold text-slate-800">Interview format<select className="mt-1.5 h-10 w-full rounded-md border border-input bg-background px-3 text-sm" value={interviewMode} onChange={(event) => setInterviewMode(event.target.value)}><option value="video">Video call</option><option value="phone">Phone call</option><option value="in_person">In-person</option></select></label>
-            <label className="block text-sm font-semibold text-slate-800">Meeting link <span className="font-normal text-slate-400">(optional)</span><Input className="mt-1.5" type="url" placeholder="Paste an existing HTTPS meeting link" value={interviewMeetingLink} onChange={(event) => setInterviewMeetingLink(event.target.value)} /><span className="mt-1 block text-xs font-normal text-slate-500">For video interviews, provide a verified meeting link unless your connected calendar workflow returns one.</span></label>
-            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
-              <p className="text-sm font-bold text-slate-900">Employer participant <span className="font-normal text-slate-500">(optional)</span></p>
-              <div className="grid gap-3 sm:grid-cols-2"><label className="text-sm font-medium text-slate-800">Name<Input className="mt-1" maxLength={120} value={employerParticipantName} onChange={(event) => setEmployerParticipantName(event.target.value)} placeholder="Employer contact" /></label><label className="text-sm font-medium text-slate-800">Email<Input className="mt-1" type="email" maxLength={254} value={employerParticipantEmail} onChange={(event) => { setEmployerParticipantEmail(event.target.value); setEmployerContactVerified(false); setSendEmployerInvitation(false); }} placeholder="name@example.com" /></label></div>
-              {employerParticipantEmail.trim() && <label className="flex items-start gap-2 text-xs text-slate-700"><input className="mt-0.5" type="checkbox" checked={employerContactVerified} onChange={(event) => setEmployerContactVerified(event.target.checked)} /><span>I checked this address with the employer and may send interview details to it.</span></label>}
-              <label className="flex items-start gap-2 text-sm text-slate-800"><input className="mt-0.5" type="checkbox" checked={sendEmployerInvitation} disabled={!employerParticipantEmail.trim() || !employerContactVerified} onChange={(event) => setSendEmployerInvitation(event.target.checked)} /><span><span className="font-bold">Send employer invitation</span><span className="mt-0.5 block text-xs text-slate-600">Sent through the agency email service and logged on the interview.</span></span></label>
-            </div>
-            <label className="flex items-start gap-3 rounded-xl border border-emerald-100 bg-emerald-50 p-3 text-sm text-emerald-900"><input type="checkbox" className="mt-0.5 h-4 w-4" checked={sendApplicantEmail} disabled={!interviewTarget?.email || Boolean(interviewTarget.scheduledInterview?.calendarEventId)} onChange={(event) => setSendApplicantEmail(event.target.checked)} /><span><span className="font-bold">{interviewTarget?.scheduledInterview?.calendarEventId ? "Update calendar event and send invitation" : "Send interview invitation"}</span><span className="mt-0.5 block text-xs text-emerald-700">{interviewTarget?.email ? interviewTarget.scheduledInterview?.calendarEventId ? `Required because this interview already has a linked calendar event. Rescheduling updates it and the matching sheet row, then notifies ${interviewTarget.email}.` : `Send to ${interviewTarget.email}. Calendar event creation and Google Meet depend on the dedicated Make workflow.` : "No email is saved for this applicant, so only the interview record can be saved."}</span></span></label>
-            <label className="flex items-start gap-3 rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm text-blue-950"><input type="checkbox" className="mt-0.5 h-4 w-4" checked={sendInterviewReminders} disabled={!interviewTarget?.email} onChange={(event) => setSendInterviewReminders(event.target.checked)} /><span><span className="font-bold">Enable automatic interview reminders</span><span className="mt-0.5 block text-xs text-blue-800">{interviewTarget?.email ? `Send reminders to ${interviewTarget.email}: 24 hours before, interview morning, and 2 hours before. Requires the agency email service.` : "Add an applicant email before enabling reminders."}</span></span></label>
-          </div>
-          <div className="flex justify-end gap-2 border-t border-slate-100 bg-white px-6 py-4"><Button variant="outline" onClick={() => setInterviewTarget(null)} disabled={workflowSaving}>Cancel</Button><Button className="bg-violet-600 hover:bg-violet-700" onClick={() => void saveInterviewAndInvitation()} disabled={workflowSaving || !interviewDateTime || (Number.isFinite(new Date(interviewDateTime).getTime()) && new Date(interviewDateTime).getTime() <= Date.now()) || Boolean(employerParticipantEmail.trim() && (!employerContactVerified || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(employerParticipantEmail.trim())))}>{workflowSaving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CalendarDays className="mr-2 h-4 w-4" />}{sendApplicantEmail && interviewTarget?.email ? "Schedule, book & send" : "Save interview"}</Button></div>
         </DialogContent>
       </Dialog>
 
@@ -2389,7 +2027,7 @@ const AtsRecruitmentPage = () => {
         <DialogContent className="max-w-lg rounded-2xl border-slate-200 bg-white p-0 overflow-hidden">
           <div className={`border-b px-6 py-5 ${decisionTarget?.decision === "approve" ? "border-emerald-100 bg-emerald-50" : "border-rose-100 bg-rose-50"}`}>
             <DialogTitle className="flex items-center gap-2 text-lg font-black text-slate-950">{decisionTarget?.decision === "approve" ? <CheckCircle2 className="h-5 w-5 text-emerald-700" /> : <XCircle className="h-5 w-5 text-rose-700" />}{decisionTarget?.decision === "approve" ? "Approve applicant" : "Reject applicant"}</DialogTitle>
-            <DialogDescription className="mt-1 text-sm text-slate-600">This updates the applicant’s stage. You can send the matching email at the same time.</DialogDescription>
+            <DialogDescription className="mt-1 text-sm text-slate-600">This updates the applicantâs stage. You can send the matching email at the same time.</DialogDescription>
           </div>
           <div className="space-y-4 px-6 py-5">
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5"><p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Applicant</p><p className="mt-0.5 text-sm font-bold text-slate-900">{decisionTarget?.name}</p></div>
@@ -2401,48 +2039,8 @@ const AtsRecruitmentPage = () => {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={calendarDialogOpen} onOpenChange={setCalendarDialogOpen}>
-        <DialogContent className="max-h-[92vh] max-w-4xl overflow-y-auto p-0 sm:rounded-2xl [&>button]:hidden">
-          <DialogHeader className="sr-only">
-            <DialogTitle>Recruiter Calendar</DialogTitle>
-            <DialogDescription>
-              Manage recruiter tasks, interviews, notes, and deadlines.
-            </DialogDescription>
-          </DialogHeader>
-          <RecruiterCalendar
-            selectedApplicantName={
-              selectedId
-                ? applications.find((a) => a.id === selectedId)?.profile.fullName || undefined
-                : undefined
-            }
-            scheduledInterview={scheduledInterview}
-          />
-        </DialogContent>
-      </Dialog>
-
-      {/* ── AI Recruiting Assistant ───────────────────────────────────────── */}
-      <RecruiterAiAssistant
-        applications={applications}
-        dashboard={dashboard}
-        selectedId={selectedId}
-        onSelectApplicant={(id) => {
-          openProfileModal(id);
-        }}
-        onApplyFilter={handleAiApplyFilter}
-        currentFilters={filters}
-        currentSearch={search}
-        onApplicantWorkflowAction={(applicationId, action) => {
-          const applicant = applications.find((item) => item.id === applicationId);
-          if (!applicant) {
-            toast.error("Applicant could not be found. Refresh the list and try again.");
-            return;
-          }
-          if (action === "schedule_interview") openInterviewScheduler(applicant);
-          else openDecisionDialog(applicant, action);
-        }}
-      />
-
-      {/* ── Profile Modal ─────────────────────────────────────────────────── */}
+      {/* ââ AI Recruiting Assistant âââââââââââââââââââââââââââââââââââââââââ */}
+      {/* ââ Profile Modal âââââââââââââââââââââââââââââââââââââââââââââââââââ */}
       <Dialog open={profileModalOpen} onOpenChange={(open) => open ? setProfileModalOpen(true) : closeApplicantReview()}>
         {/*
           Key fixes:
@@ -2461,7 +2059,7 @@ const AtsRecruitmentPage = () => {
             .applicant-review-page [class*="text-rose-"] { color: #be123c !important; }
             .applicant-review-page .applicant-document-viewer [class*="text-slate-"] { color: #cbd5e1 !important; }
           `}</style>
-          {/* Modal header — always visible, never scrolls */}
+          {/* Modal header â always visible, never scrolls */}
             <div className="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-slate-200 bg-white px-4 py-4 sm:px-6">
             <div className="min-w-0 flex-1 basis-56">
               <DialogTitle className="text-base font-black leading-tight text-slate-950">
@@ -2476,22 +2074,13 @@ const AtsRecruitmentPage = () => {
                   ? `${String(
                       detail.profile?.nationality ||
                         detail.application.profile.nationality
-                    )} · ${String(
+                    )} Â· ${String(
                       detail.application.applicationCode
-                    )} · ${String(detail.application.status)}`
-                  : "Full recruiter view — documents, scoring, and quick actions."}
+                    )} Â· ${String(detail.application.status)}`
+                      : "Full recruiter view - documents and quick actions."}
               </DialogDescription>
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              {detail && (
-                <span
-                  className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-sm font-black tabular-nums ${scoreTone(
-                    detail.score?.score
-                  )}`}
-                >
-                  {detail.score?.score ?? 0}
-                </span>
-              )}
               {detail?.application.status === READY_TO_POST_PUBLIC_STAGE && (
                 <Button asChild size="sm" className="h-8 text-xs bg-fuchsia-600 hover:bg-fuchsia-700">
                   <Link to={buildPublicProfileSetupPath(detail.application)}>
@@ -2510,11 +2099,11 @@ const AtsRecruitmentPage = () => {
             </div>
           </div>
 
-          {/* Modal body — three-panel layout, fills remaining height */}
+          {/* Modal body â three-panel layout, fills remaining height */}
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
             {/* Left: contact summary + document list */}
             <div className="flex w-full shrink-0 flex-col border-b border-slate-200 bg-slate-50 lg:w-72 lg:overflow-hidden lg:border-b-0 lg:border-r">
-              {/* Contact quick-links — fixed */}
+              {/* Contact quick-links â fixed */}
               {detail && (
                 <div className="shrink-0 space-y-2 border-b border-slate-100 bg-white p-4">
                   <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
@@ -2543,7 +2132,7 @@ const AtsRecruitmentPage = () => {
                         {String(
                           detail.profile?.contactNumber ||
                             detail.application.profile.contactNumber ||
-                            "–"
+                            "â"
                         )}
                       </p>
                     </a>
@@ -2560,7 +2149,7 @@ const AtsRecruitmentPage = () => {
                         Email
                       </p>
                       <p className="mt-0.5 truncate text-slate-500">
-                        {String(detail.profile?.email || detail.application.profile.email || "–")}
+                        {String(detail.profile?.email || detail.application.profile.email || "â")}
                       </p>
                     </a>
                   </div>
@@ -2572,7 +2161,7 @@ const AtsRecruitmentPage = () => {
                 </div>
               )}
 
-              {/* Document list — scrollable */}
+              {/* Document list â scrollable */}
               <div className="min-h-0 flex-1 overflow-y-auto p-3">
                 <p className="mb-2 text-[10px] font-bold uppercase tracking-wide text-slate-400">
                   Documents ({documents.length})
@@ -2617,7 +2206,7 @@ const AtsRecruitmentPage = () => {
                               {doc.name}
                             </p>
                             <p className="text-[10px] text-slate-400">
-                              {doc.type} · {doc.status}
+                              {doc.type} Â· {doc.status}
                             </p>
                           </div>
                           {kind === "image" && doc.url && (
@@ -2646,11 +2235,11 @@ const AtsRecruitmentPage = () => {
 
             {/* Center: document viewer */}
             <div className="flex min-h-[34rem] min-w-0 flex-1 flex-col overflow-hidden lg:min-h-0">
-              {/* Doc nav bar — fixed */}
+              {/* Doc nav bar â fixed */}
               <div className="flex shrink-0 flex-col gap-3 border-b border-slate-100 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
                 <p className="min-w-0 flex-1 text-xs leading-snug text-slate-600">
                   {activeDocument
-                    ? `${activeDocumentIndex + 1} / ${documents.length} — ${activeDocument.name}`
+                    ? `${activeDocumentIndex + 1} / ${documents.length} - ${activeDocument.name}`
                     : "Select a document from the list"}
                 </p>
                 <div className="flex shrink-0 flex-wrap gap-2">
@@ -2703,7 +2292,7 @@ const AtsRecruitmentPage = () => {
                 </div>
               </div>
 
-              {/* Viewer area — fills remaining height */}
+              {/* Viewer area â fills remaining height */}
               <div className="applicant-document-viewer flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-slate-900 p-4">
                 {!activeDocument ? (
                   <div className="text-center text-slate-500">
@@ -2764,24 +2353,6 @@ const AtsRecruitmentPage = () => {
               <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-4">
                 {detail ? (
                   <>
-                    {/* Score breakdown */}
-                    {scoreFactors.length > 0 && (
-                      <div className="rounded-xl border border-slate-100 p-3">
-                        <p className="mb-2.5 text-xs font-semibold text-slate-700">
-                          Score Breakdown
-                        </p>
-                        <div className="space-y-2.5">
-                          {scoreFactors.map(([label, value]) => (
-                            <ScoreBar
-                              key={String(label)}
-                              label={String(label)}
-                              value={Number(value)}
-                            />
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
                     {/* Strengths / Weaknesses */}
                     {((detail.score?.strengths ?? []).length > 0 ||
                       (detail.score?.weaknesses ?? []).length > 0) && (
@@ -2836,11 +2407,11 @@ const AtsRecruitmentPage = () => {
                           >
                             <div className="font-semibold text-slate-800 leading-snug">
                               {item.fromStage
-                                ? `${item.fromStage} → ${item.toStage}`
+                                ? `${item.fromStage} â ${item.toStage}`
                                 : item.toStage}
                             </div>
                             <div className="mt-0.5 text-slate-400">
-                              {item.actor} · {formatDate(item.createdAt)}
+                              {item.actor} Â· {formatDate(item.createdAt)}
                             </div>
                             {item.reason && (
                               <div className="mt-0.5 text-slate-500">
@@ -2853,7 +2424,7 @@ const AtsRecruitmentPage = () => {
                     </div>
                   </>
                 ) : (
-                  <p className="text-xs text-slate-400">Loading profile…</p>
+                  <p className="text-xs text-slate-400">Loading profileâ¦</p>
                 )}
               </div>
             </div>
@@ -2865,3 +2436,4 @@ const AtsRecruitmentPage = () => {
 };
 
 export default AtsRecruitmentPage;
+

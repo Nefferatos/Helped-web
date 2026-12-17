@@ -3,6 +3,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/sonner";
+import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
+import { fetchAtsApplications } from "@/lib/ats";
 import {
   Calendar as CalendarIcon,
   ChevronLeft,
@@ -19,6 +21,7 @@ import {
   StickyNote,
   ListTodo,
   ExternalLink,
+  RefreshCw,
 } from "lucide-react";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -36,19 +39,12 @@ interface CalendarEvent {
   meetingLink?: string;
   completed?: boolean;
   createdAt: string;
+  managed?: boolean;
 }
 
 interface RecruiterCalendarProps {
   /** Optional: link events to specific applicants */
   selectedApplicantName?: string;
-  /** A confirmed interview from the applicant workflow. Added once to the calendar. */
-  scheduledInterview?: {
-    applicationId: string;
-    applicantName: string;
-    date: string;
-    time?: string;
-    meetingLink?: string;
-  } | null;
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -121,11 +117,13 @@ const getSafeMeetingLink = (value: string) => {
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-const RecruiterCalendar = ({ selectedApplicantName, scheduledInterview }: RecruiterCalendarProps) => {
+const RecruiterCalendar = ({ selectedApplicantName }: RecruiterCalendarProps) => {
   const today = useMemo(() => new Date(), []);
   const [currentYear, setCurrentYear] = useState(today.getFullYear());
   const [currentMonth, setCurrentMonth] = useState(today.getMonth());
   const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [scheduledInterviewEvents, setScheduledInterviewEvents] = useState<CalendarEvent[]>([]);
+  const [interviewsLoading, setInterviewsLoading] = useState(false);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
@@ -144,54 +142,79 @@ const RecruiterCalendar = ({ selectedApplicantName, scheduledInterview }: Recrui
     setEvents(loadEvents());
   }, []);
 
+  const loadScheduledInterviews = useCallback(async () => {
+    setInterviewsLoading(true);
+    const [atsResult, maidResult] = await Promise.allSettled([
+      fetchAtsApplications({ page: 1, pageSize: 500 }),
+      fetch("/api/operations-board/maid-interviews", { headers: { ...getAgencyAdminAuthHeaders() } })
+        .then(async (response) => {
+          const data = await response.json().catch(() => ({})) as { interviews?: Array<Record<string, unknown>>; error?: string };
+          if (!response.ok) throw new Error(data.error || "Could not load maid interviews");
+          return data.interviews ?? [];
+        }),
+    ]);
+    const nextEvents: CalendarEvent[] = [];
+    if (atsResult.status === "fulfilled") {
+      for (const applicant of atsResult.value.data) {
+        const interview = applicant.scheduledInterview;
+        const status = String(interview?.status ?? "").toUpperCase();
+        if (!interview || ["CANCELLED", "NO_SHOW"].includes(status)) continue;
+        const date = new Date(interview.scheduledAt);
+        if (Number.isNaN(date.getTime())) continue;
+        nextEvents.push({
+          id: `ats-interview-${interview.id}`,
+          date: formatDateKey(date.getFullYear(), date.getMonth(), date.getDate()),
+          title: `Interview: ${applicant.profile.fullName || applicant.applicationCode}`,
+          description: `Applicant interview · ${status.replace(/_/g, " ")}`,
+          type: "interview",
+          time: date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }),
+          applicantName: applicant.profile.fullName,
+          meetingLink: interview.meetingUrl ?? undefined,
+          completed: ["COMPLETED", "PASSED", "FAILED"].includes(status),
+          createdAt: interview.scheduledAt,
+          managed: true,
+        });
+      }
+    }
+    if (maidResult.status === "fulfilled") {
+      for (const interview of maidResult.value) {
+        const status = String(interview.status ?? "").toUpperCase();
+        if (["CANCELLED", "NO_SHOW"].includes(status)) continue;
+        const date = new Date(String(interview.scheduled_at ?? ""));
+        if (Number.isNaN(date.getTime())) continue;
+        const applicantName = String(interview.candidate_name || interview.maid_reference_code || "Maid interview");
+        nextEvents.push({
+          id: `maid-interview-${String(interview.id)}`,
+          date: formatDateKey(date.getFullYear(), date.getMonth(), date.getDate()),
+          title: `Maid interview: ${applicantName}`,
+          description: `Maid interview · ${status.replace(/_/g, " ")}`,
+          type: "interview",
+          time: date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }),
+          applicantName,
+          meetingLink: typeof interview.meeting_url === "string" ? interview.meeting_url : undefined,
+          completed: ["COMPLETED", "PASSED", "FAILED"].includes(status),
+          createdAt: String(interview.scheduled_at),
+          managed: true,
+        });
+      }
+    }
+    setScheduledInterviewEvents(nextEvents);
+    setInterviewsLoading(false);
+  }, []);
+
+  useEffect(() => { void loadScheduledInterviews(); }, [loadScheduledInterviews]);
+
   // Persist events
   const persistEvents = useCallback((updated: CalendarEvent[]) => {
     setEvents(updated);
     saveEvents(updated);
   }, []);
 
-  // A workflow booking should be visible right away, without asking the recruiter
-  // to create the same interview again in the calendar.
-  useEffect(() => {
-    if (!scheduledInterview) return;
-    const eventId = `interview-${scheduledInterview.applicationId}-${scheduledInterview.date}`;
-    setCurrentYear(Number(scheduledInterview.date.slice(0, 4)));
-    setCurrentMonth(Number(scheduledInterview.date.slice(5, 7)) - 1);
-    setSelectedDate(scheduledInterview.date);
-    setEvents((current) => {
-      const existing = current.find((event) => event.id === eventId);
-      if (existing) {
-        if (existing.meetingLink === scheduledInterview.meetingLink && existing.time === scheduledInterview.time) return current;
-        const updated = current.map((event) => event.id === eventId ? {
-          ...event,
-          time: scheduledInterview.time || event.time,
-          meetingLink: scheduledInterview.meetingLink || event.meetingLink,
-          description: scheduledInterview.meetingLink
-            ? "Scheduled from Applicant Command. Google Meet link is ready."
-            : event.description,
-        } : event);
-        saveEvents(updated);
-        return updated;
-      }
-      const updated = [
-        ...current,
-        {
-          id: eventId,
-          date: scheduledInterview.date,
-          title: `Interview: ${scheduledInterview.applicantName}`,
-          description: "Scheduled from Applicant Command. Invitation email requested.",
-          type: "interview" as EventType,
-          applicantName: scheduledInterview.applicantName,
-          time: scheduledInterview.time,
-          meetingLink: scheduledInterview.meetingLink,
-          completed: false,
-          createdAt: new Date().toISOString(),
-        },
-      ];
-      saveEvents(updated);
-      return updated;
-    });
-  }, [scheduledInterview]);
+  const allEvents = useMemo(() => {
+    const remoteKeys = new Set(scheduledInterviewEvents.map((event) => `${event.date}|${event.time}|${event.applicantName?.trim().toLowerCase()}`));
+    const legacyEvents = events.filter((event) => !(event.type === "interview" && remoteKeys.has(`${event.date}|${event.time}|${event.applicantName?.trim().toLowerCase()}`)));
+    return [...legacyEvents, ...scheduledInterviewEvents];
+  }, [events, scheduledInterviewEvents]);
 
   // Calendar grid
   const calendarDays = useMemo(() => {
@@ -239,7 +262,7 @@ const RecruiterCalendar = ({ selectedApplicantName, scheduledInterview }: Recrui
   // Events for selected date
   const selectedDateEvents = useMemo(() => {
     if (!selectedDate) return [];
-    return events
+    return allEvents
       .filter((e) => e.date === selectedDate)
       .sort((a, b) => {
         if (a.time && b.time) return a.time.localeCompare(b.time);
@@ -247,7 +270,7 @@ const RecruiterCalendar = ({ selectedApplicantName, scheduledInterview }: Recrui
         if (b.time) return 1;
         return 0;
       });
-  }, [events, selectedDate]);
+  }, [allEvents, selectedDate]);
 
   // Upcoming events (next 7 days)
   const todayStr = useMemo(() => formatDateKey(today.getFullYear(), today.getMonth(), today.getDate()), [today]);
@@ -258,7 +281,7 @@ const RecruiterCalendar = ({ selectedApplicantName, scheduledInterview }: Recrui
   }, [today]);
 
   const upcomingEvents = useMemo(() => {
-    return events
+    return allEvents
       .filter((e) => e.date >= todayStr && e.date <= nextWeekStr && !e.completed)
       .sort((a, b) => {
         if (a.date !== b.date) return a.date.localeCompare(b.date);
@@ -266,16 +289,16 @@ const RecruiterCalendar = ({ selectedApplicantName, scheduledInterview }: Recrui
         return 0;
       })
       .slice(0, 5);
-  }, [events, todayStr, nextWeekStr]);
+  }, [allEvents, todayStr, nextWeekStr]);
 
   // Event counts per date
   const eventCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    events.forEach((e) => {
+    allEvents.forEach((e) => {
       counts.set(e.date, (counts.get(e.date) ?? 0) + 1);
     });
     return counts;
-  }, [events]);
+  }, [allEvents]);
 
   // Navigation
   const goToPrevMonth = () => {
@@ -423,6 +446,16 @@ const RecruiterCalendar = ({ selectedApplicantName, scheduledInterview }: Recrui
         <div className="flex items-center gap-2">
           <Button
             size="sm"
+            variant="outline"
+            className="h-10 gap-2 rounded-xl border-violet-100 bg-white px-3 text-base font-bold text-violet-700"
+            onClick={() => void loadScheduledInterviews()}
+            disabled={interviewsLoading}
+          >
+            <RefreshCw className={`h-4 w-4 ${interviewsLoading ? "animate-spin" : ""}`} />
+            Refresh interviews
+          </Button>
+          <Button
+            size="sm"
             className="h-10 gap-2 rounded-xl bg-violet-600 px-3 text-base font-bold shadow-md shadow-violet-200 hover:bg-violet-700"
             onClick={() =>
               openAddForm(
@@ -523,17 +556,11 @@ const RecruiterCalendar = ({ selectedApplicantName, scheduledInterview }: Recrui
                         : `${meta.border} ${meta.bg}`
                     }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => toggleComplete(event.id)}
-                      className="mt-0.5 shrink-0"
-                    >
-                      {event.completed ? (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                      ) : (
-                        <Icon className={`h-3.5 w-3.5 ${meta.color}`} />
-                      )}
-                    </button>
+                    {event.managed ? <span className="mt-0.5 shrink-0" aria-label="Interview managed from its source page">
+                      {event.completed ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" /> : <Icon className={`h-3.5 w-3.5 ${meta.color}`} />}
+                    </span> : <button type="button" onClick={() => toggleComplete(event.id)} className="mt-0.5 shrink-0">
+                      {event.completed ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" /> : <Icon className={`h-3.5 w-3.5 ${meta.color}`} />}
+                    </button>}
                     <div className="min-w-0 flex-1">
                       <p className={`font-semibold text-black ${event.completed ? "line-through opacity-50" : ""}`}>
                         {event.title}
@@ -563,7 +590,7 @@ const RecruiterCalendar = ({ selectedApplicantName, scheduledInterview }: Recrui
                         <p className="mt-1 line-clamp-2 text-base text-black">{event.description}</p>
                       )}
                     </div>
-                    <div className="flex shrink-0 gap-0.5">
+                    {!event.managed && <div className="flex shrink-0 gap-0.5">
                       <button
                         type="button"
                         onClick={() => openEditForm(event)}
@@ -578,7 +605,7 @@ const RecruiterCalendar = ({ selectedApplicantName, scheduledInterview }: Recrui
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
-                    </div>
+                    </div>}
                   </div>
                 );
               })}

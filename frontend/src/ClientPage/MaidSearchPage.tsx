@@ -383,6 +383,7 @@ const LockedMaidHoverModal = ({
     if (value === false || String(value).trim().toLowerCase() === "no") return "No";
     return String(value);
   };
+  const optionalProfileRow = (label: string, value: string): [string, string][] => value ? [[label, value]] : [];
   const empHistory = Array.isArray(maid.employmentHistory) ? (maid.employmentHistory as Record<string, unknown>[]) : [];
   const education = String(maid.educationLevel || "").trim();
   const profileRows: [string, string][] = [
@@ -394,9 +395,9 @@ const LockedMaidHoverModal = ({
     ["Marital status", String(maid.maritalStatus || "On enquiry")],
     ["Religion", String(maid.religion || "On enquiry")],
     ["Education", education || "On enquiry"],
-    ...(Number(maid.numberOfChildren) > 0 ? [["Children", String(maid.numberOfChildren)]] : []),
-    ...(yesNo("Able to handle pork?") ? [["Handles pork", yesNo("Able to handle pork?")]] : []),
-    ...(yesNo("Able to eat pork?") ? [["Eats pork", yesNo("Able to eat pork?")]] : []),
+    ...optionalProfileRow("Children", Number(maid.numberOfChildren) > 0 ? String(maid.numberOfChildren) : ""),
+    ...optionalProfileRow("Handles pork", yesNo("Able to handle pork?")),
+    ...optionalProfileRow("Eats pork", yesNo("Able to eat pork?")),
   ];
 
   const isMobileModal = typeof pos.top === "string";

@@ -1655,6 +1655,18 @@ export const listAtsApplications = async (
 
   const total = items.length;
   const paged = items.slice((page - 1) * pageSize, page * pageSize);
+  const maidReferenceCodes = new Set(
+    paged
+      .map((application) => application.maidReferenceCode)
+      .filter((referenceCode): referenceCode is string => Boolean(referenceCode)),
+  );
+  const publishedMaidReferences = maidReferenceCodes.size > 0
+    ? new Set(
+        (await getMaidsStore(undefined, "public", agencyId))
+          .filter((maid) => maidReferenceCodes.has(maid.referenceCode))
+          .map((maid) => maid.referenceCode),
+      )
+    : new Set<string>();
   return {
     data: paged.map((application) => {
       const profile = profilesByApplication.get(application.id)!;
@@ -1663,6 +1675,10 @@ export const listAtsApplications = async (
       const documents = data.documents[application.id] ?? [];
       return {
         ...application,
+        publicProfilePublished: Boolean(
+          application.maidReferenceCode &&
+            publishedMaidReferences.has(application.maidReferenceCode),
+        ),
         profile: {
           ...profile,
           passportSizePhotoUrl: documents.find((item) => item.type === "passport_photo")?.url ?? "",

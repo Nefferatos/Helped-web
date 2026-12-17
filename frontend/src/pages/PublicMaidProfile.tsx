@@ -606,7 +606,7 @@ const StarDisplay = ({ evaluation }: { evaluation?: string }) => {
 const getLanguageStarRating = (level?: string) => {
   const normalized = String(level || "").trim().toLowerCase();
   switch (normalized) {
-    case "good": return 4;
+    case "good": return 5;
     case "fair": return 3;
     case "little": return 2;
     case "poor": return 1;
@@ -1573,7 +1573,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
                 const needsYears = formattedAge && !/year/i.test(formattedAge);
                 const areaLabel = area === "Care of infants/children" && formattedAge
                   ? `Care of infants / children (${formattedAge}${needsYears ? " years" : ""})`
-                  : area.replaceAll("/", " / ");
+                  : area.replace(/\//g, " / ");
                 const years = String(config.yearsOfExperience || "").trim();
                 const experienceText = config.experience
                   ? `Experienced${years ? ` · ${years} ${Number(years) === 1 ? "year" : "years"}` : ""}`

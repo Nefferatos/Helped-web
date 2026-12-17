@@ -25,6 +25,7 @@ export interface AtsApplicationListItem {
   id: string;
   applicationCode: string;
   maidReferenceCode?: string;
+  publicProfilePublished?: boolean;
   status: string;
   appliedAt: string;
   profile: {
@@ -201,7 +202,10 @@ export const updateAtsStage = async (applicationId: string, stage: string, reaso
     },
     body: JSON.stringify({ stage, reason }),
   });
-  return ensureOk<AtsApplicationBundle & { error?: string }>(response);
+  return ensureOk<
+    | { applicationId: string; status: string; updatedAt: string; error?: string }
+    | (AtsApplicationBundle & { error?: string })
+  >(response);
 };
 
 export const bulkAtsAction = async (payload: {

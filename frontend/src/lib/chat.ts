@@ -39,6 +39,8 @@ export interface ChatMessage {
   message: string;
   attachments?: ChatAttachment[];
   createdAt: string;
+  readByAgency?: boolean;
+  readByClient?: boolean;
   isBot?: boolean;
   _optimistic?: boolean;
 }

@@ -45,6 +45,32 @@ export const getUserFacingError = (error: unknown): UserFacingErrorMessage => {
   const rawMessage = textFromUnknown(error).trim();
   const normalized = rawMessage.toLowerCase();
 
+  if (
+    normalized.includes("no actively opted-in recipients") ||
+    normalized.includes("no opted-in contacts") ||
+    normalized.includes("selected contacts and group have no opted-in recipients") ||
+    normalized.includes("add at least one opted-in contact") ||
+    normalized.includes("not actively opted in")
+  ) {
+    return {
+      kind: "validation",
+      title: "No opted-in contacts in this audience",
+      description: "Choose a group with contacts who agreed to receive WhatsApp messages, or update contact permissions in Contacts.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  if (normalized.includes("campaign launch could not be confirmed")) {
+    return {
+      kind: "server",
+      title: "Check campaign status before retrying",
+      description: "We couldn't confirm whether the campaign started. Refresh the Campaigns list before trying again to avoid sending it twice.",
+      actionLabel: "Close",
+      icon: <CircleAlert className="h-5 w-5 text-red-600" aria-hidden="true" />,
+    };
+  }
+
   if (normalized.includes("no shared broadcast draft")) {
     return {
       kind: "notFound",

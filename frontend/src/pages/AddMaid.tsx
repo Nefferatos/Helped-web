@@ -19,6 +19,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { adminPath } from "@/lib/routes";
 import { compressImage, compressImageFile, getImageSizeInMB } from "@/lib/imageCompression";
 import { createMaidPhotoVariants } from "@/lib/maidPhotoVariants";
+import MaidPhotoCropDialog from "@/components/MaidPhotoCropDialog";
 
 import { PdfAutofillBanner } from "./PdfAutofill";
 
@@ -148,6 +149,7 @@ const buildAtsPrefill = ({
   detailedProfile?: Record<string, unknown> | null;
 }): Partial<MaidProfile> => {
   const profile = detailedProfile || {};
+  const fdw = (profile.fdwFormData && typeof profile.fdwFormData === "object" ? profile.fdwFormData : {}) as Record<string, unknown>;
   const queryValue = (key: string) => asTrimmedString(query?.get(key));
 
   const languageNames = [
@@ -156,9 +158,14 @@ const buildAtsPrefill = ({
     ...(applicationProfile?.languageSkills ?? []),
   ];
 
+  let submittedLanguageRatings: Record<string, string> = {};
+  const rawLanguageRatings = fdw.languageProficiencies;
+  if (rawLanguageRatings && typeof rawLanguageRatings === "object" && !Array.isArray(rawLanguageRatings)) {
+    submittedLanguageRatings = rawLanguageRatings as Record<string, string>;
+  }
   const languageSkills = languageNames.reduce<Record<string, string>>((acc, language) => {
     const key = normalizeLanguageKey(language);
-    if (key && !acc[key]) acc[key] = "Yes";
+    if (key && !acc[key]) acc[key] = firstNonEmptyString(submittedLanguageRatings[language], submittedLanguageRatings[key]);
     return acc;
   }, {});
 
@@ -178,14 +185,14 @@ const buildAtsPrefill = ({
     0;
   const disabledYears = asPositiveNumber(profile.disabledCareExperience) || asPositiveNumber(queryValue("disabledCareExperience"));
   const housekeepingYears = asPositiveNumber(profile.housekeepingExperience) || asPositiveNumber(queryValue("housekeepingExperience"));
-  const cookingSkills = firstNonEmptyString(queryValue("cookingSkills"), profile.cookingSkills);
+  const cookingSkills = firstNonEmptyString(queryValue("cookingSkills"), parseList(profile.cookingSkills).join(", "));
   const coverNote = firstNonEmptyString(queryValue("coverNote"), profile.coverNote);
-  const foodPreference = firstNonEmptyString(profile.foodPreferenceOther, profile.foodPreference);
+  const foodPreference = firstNonEmptyString(fdw.foodPreferenceOther, fdw.foodPreference);
 
-  if (firstNonEmptyString(profile.childrenAges)) workAreaNotes["Care of infants/children"] = firstNonEmptyString(profile.childrenAges);
+  if (firstNonEmptyString(fdw.childrenAges)) workAreaNotes["Care of infants/children"] = firstNonEmptyString(fdw.childrenAges);
   if (cookingSkills) workAreaNotes.Cooking = cookingSkills;
   if (languageNames.length > 0) workAreaNotes["Language abilities (spoken)"] = languageNames.join(", ");
-  if (asTrimmedString(profile.petCareExperience)) workAreaNotes["Other Skill"] = `Pet care: ${asTrimmedString(profile.petCareExperience)}`;
+  if (asPositiveNumber(profile.petCareExperience)) workAreaNotes["Other Skill"] = `Pet care: ${asTrimmedString(profile.petCareExperience) || String(profile.petCareExperience)} years`;
 
   const workAreas = {
     ...(buildWorkAreaConfig(childcareYears) ? { "Care of infants/children": buildWorkAreaConfig(childcareYears) } : {}),
@@ -196,9 +203,17 @@ const buildAtsPrefill = ({
     ...(buildWorkAreaConfig("", languageNames.join(", ")) ? { "Language abilities (spoken)": buildWorkAreaConfig("", languageNames.join(", ")) } : {}),
   };
 
+  const workHistory = Array.isArray(profile.workHistory) ? profile.workHistory as Array<Record<string, unknown>> : [];
+  const employmentHistory = workHistory.map((row) => ({
+    from: asTrimmedString(row.from), to: asTrimmedString(row.to), country: asTrimmedString(row.country),
+    employer: asTrimmedString(row.employer), duties: asTrimmedString(row.duties), remarks: asTrimmedString(row.remarks),
+  })).filter((row) => Object.values(row).some(Boolean));
+  const intakeDetails = Object.entries(fdw)
+    .filter(([key, value]) => key !== "languageProficiencies" && value !== "" && value !== null && value !== undefined && value !== false)
+    .map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`);
   const combinedRemarks = [
-    firstNonEmptyString(profile.otherRemarksA3),
-    firstNonEmptyString(profile.otherRemarksE),
+    firstNonEmptyString(fdw.otherRemarksA3),
+    firstNonEmptyString(fdw.otherRemarksE),
   ].filter(Boolean).join("\n\n");
 
   const expectedSalary = firstNonEmptyString(
@@ -227,44 +242,54 @@ const buildAtsPrefill = ({
     referenceCode: firstNonEmptyString(queryValue("maidReferenceCode"), queryValue("applicationCode")),
     type: mapEmploymentPreferenceToType(
       firstNonEmptyString(queryValue("employmentPreference"), profile.employmentPreference, applicationProfile?.employmentPreference),
-      profile.workedInSingapore,
+      fdw.workedInSingapore === true ? "Yes" : fdw.workedInSingapore,
     ),
     nationality: firstNonEmptyString(queryValue("nationality"), profile.nationality, applicationProfile?.nationality),
     dateOfBirth: firstNonEmptyString(queryValue("dateOfBirth"), profile.dateOfBirth),
-    placeOfBirth: firstNonEmptyString(queryValue("placeOfBirth"), profile.placeOfBirth),
-    height: asPositiveNumber(queryValue("heightCm")) || asPositiveNumber(profile.heightCm),
-    weight: asPositiveNumber(queryValue("weightKg")) || asPositiveNumber(profile.weightKg),
-    religion: firstNonEmptyString(queryValue("religion"), profile.religion),
+    placeOfBirth: firstNonEmptyString(queryValue("placeOfBirth"), fdw.placeOfBirth),
+    height: asPositiveNumber(queryValue("heightCm")) || asPositiveNumber(fdw.heightCm),
+    weight: asPositiveNumber(queryValue("weightKg")) || asPositiveNumber(fdw.weightKg),
+    religion: firstNonEmptyString(queryValue("religion"), fdw.religion),
     maritalStatus: firstNonEmptyString(queryValue("maritalStatus"), profile.maritalStatus),
-    numberOfChildren: asPositiveNumber(queryValue("numberOfChildren")) || asPositiveNumber(profile.numberOfChildren),
-    numberOfSiblings: asPositiveNumber(queryValue("numberOfSiblings")) || asPositiveNumber(profile.numberOfSiblings),
+    numberOfChildren: asPositiveNumber(queryValue("numberOfChildren")) || asPositiveNumber(fdw.numberOfChildren),
+    numberOfSiblings: asPositiveNumber(queryValue("numberOfSiblings")) || asPositiveNumber(fdw.numberOfSiblings),
     homeAddress: firstNonEmptyString(
+      [asTrimmedString(fdw.residentialAddressLine1), asTrimmedString(fdw.residentialAddressLine2)].filter(Boolean).join(", "),
       queryValue("address"),
       profile.address,
-      [asTrimmedString(profile.residentialAddressLine1), asTrimmedString(profile.residentialAddressLine2)].filter(Boolean).join(", "),
     ),
-    airportRepatriation: firstNonEmptyString(queryValue("repatriationPort"), profile.repatriationPort),
-    educationLevel: firstNonEmptyString(queryValue("educationLevel"), profile.educationLevel),
+    airportRepatriation: firstNonEmptyString(queryValue("repatriationPort"), fdw.repatriationPort),
+    educationLevel: firstNonEmptyString(queryValue("educationLevel"), fdw.educationLevel),
     languageSkills,
+    employmentHistory,
     workAreas,
     introduction: {
-      agesOfChildren: firstNonEmptyString(queryValue("childrenAges"), profile.childrenAges),
+      agesOfChildren: firstNonEmptyString(queryValue("childrenAges"), fdw.childrenAges),
       expectedSalary,
       availability,
       intro: coverNote,
       publicIntro: coverNote,
-      allergies: firstNonEmptyString(queryValue("allergies"), profile.allergies),
-      physicalDisabilities: firstNonEmptyString(queryValue("physicalDisabilities"), profile.physicalDisabilities),
-      dietaryRestrictions: firstNonEmptyString(queryValue("dietaryRestrictions"), profile.dietaryRestrictions),
+      allergies: firstNonEmptyString(queryValue("allergies"), fdw.allergies),
+      physicalDisabilities: firstNonEmptyString(queryValue("physicalDisabilities"), fdw.physicalDisabilities),
+      dietaryRestrictions: firstNonEmptyString(queryValue("dietaryRestrictions"), fdw.dietaryRestrictions),
       foodHandlingPreferences: foodPreference,
-      otherRemarks: firstNonEmptyString(combinedRemarks, asTrimmedString(profile.medicalConditions)),
-      pastIllnesses: buildPastIllnessesFromText(profile.medicalConditions),
+      otherRemarks: firstNonEmptyString(combinedRemarks, asTrimmedString(fdw.medicalConditions)),
+      pastIllnesses: buildPastIllnessesFromText(fdw.medicalConditions),
     },
     skillsPreferences: {
-      offDaysPerMonth: firstNonEmptyString(queryValue("restDayPreference"), profile.restDayPreference),
-      sgExperience: asTrimmedString(profile.workedInSingapore).toLowerCase() === "yes",
+      offDaysPerMonth: firstNonEmptyString(queryValue("restDayPreference"), fdw.restDayPreference),
+      sgExperience: fdw.workedInSingapore === true || asTrimmedString(fdw.workedInSingapore).toLowerCase() === "yes",
       workAreaNotes,
-      privateInfo: privateInfoLines.join("\n"),
+      privateInfo: [...privateInfoLines, ...[
+        firstNonEmptyString(profile.address) ? `Applicant address: ${asTrimmedString(profile.address)}` : "",
+        profile.yearsOfExperience != null ? `Total FDW experience: ${String(profile.yearsOfExperience)} years` : "",
+        firstNonEmptyString(fdw.homeCountryContactNumber) ? `Home country contact: ${asTrimmedString(fdw.homeCountryContactNumber)}` : "",
+        parseList(profile.previousCountriesWorkedIn).length ? `Previous countries: ${parseList(profile.previousCountriesWorkedIn).join(", ")}` : "",
+        parseList(profile.certifications).length ? `Certifications: ${parseList(profile.certifications).join(", ")}` : "",
+        parseList(profile.trainingRecords).length ? `Training records: ${parseList(profile.trainingRecords).join(", ")}` : "",
+        asPositiveNumber(profile.petCareExperience) ? `Pet care experience: ${String(profile.petCareExperience)} years` : "",
+        ...intakeDetails,
+      ].filter(Boolean)].join("\n"),
     },
     agencyContact: {
       phone: firstNonEmptyString(
@@ -274,7 +299,7 @@ const buildAtsPrefill = ({
         applicationProfile?.whatsappNumber,
         applicationProfile?.contactNumber,
       ),
-      homeCountryContactNumber: firstNonEmptyString(queryValue("homeCountryContactNumber"), profile.homeCountryContactNumber),
+      homeCountryContactNumber: firstNonEmptyString(queryValue("homeCountryContactNumber"), fdw.homeCountryContactNumber),
     },
   };
 };
@@ -891,6 +916,7 @@ const AddMaid = () => {
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [uploadingPhotoSlot, setUploadingPhotoSlot] = useState<number | null>(null);
   const [photoUploadStage, setPhotoUploadStage] = useState("");
+  const [photoCropRequest, setPhotoCropRequest] = useState<{ file: File; index: number } | null>(null);
   const [isImportingExcel, setIsImportingExcel] = useState(false);
   const [isManagePhotosOpen, setIsManagePhotosOpen] = useState(false);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
@@ -1158,7 +1184,7 @@ const AddMaid = () => {
     [formData, isCreated],
   );
 
-  const replacePhotoAt = useCallback(
+  const saveCroppedPhoto = useCallback(
     async (index: number, file?: File) => {
       if (!file || isUploadingPhoto) return;
       setIsUploadingPhoto(true);
@@ -1179,6 +1205,11 @@ const AddMaid = () => {
     },
     [fileToDataUrl, isUploadingPhoto, photos, savePhotos],
   );
+
+  const replacePhotoAt = useCallback((index: number, file?: File) => {
+    if (!file || isUploadingPhoto) return;
+    setPhotoCropRequest({ file, index });
+  }, [isUploadingPhoto]);
 
   const removePhotoAt = useCallback(
     async (index: number) => {
@@ -1963,6 +1994,19 @@ const AddMaid = () => {
             </div>
           </DialogContent>
         </Dialog>
+      <MaidPhotoCropDialog
+        file={photoCropRequest?.file ?? null}
+        aspectRatio={photoCropRequest?.index === 1 ? 240 / 400 : 240 / 300}
+        outputWidth={240}
+        outputHeight={photoCropRequest?.index === 1 ? 400 : 300}
+        title={photoCropRequest?.index === 1 ? "full-body photo" : "passport photo"}
+        onCancel={() => setPhotoCropRequest(null)}
+        onSave={(croppedFile) => {
+          const request = photoCropRequest;
+          setPhotoCropRequest(null);
+          if (request) void saveCroppedPhoto(request.index, croppedFile);
+        }}
+      />
       </div>
     </div>
   );
@@ -2278,6 +2322,12 @@ const ProfileTab = memo(({ formData, setFormData, onSave, isSaving, onUploadPhot
     { label: "Malayalam", key: "Malayalam" },
     { label: "Telugu", key: "Telugu" },
     { label: "Karnataka", key: "Karnataka" },
+    { label: "Cantonese", key: "Cantonese" },
+    { label: "Arabic", key: "Arabic" },
+    { label: "Tagalog", key: "Tagalog" },
+    { label: "Burmese", key: "Burmese" },
+    { label: "Khmer", key: "Khmer" },
+    { label: "Thai", key: "Thai" },
   ] as const;
 
   const extraLanguageKeys = Object.keys(formData.languageSkills || {}).filter(
@@ -2499,8 +2549,8 @@ const ProfileTab = memo(({ formData, setFormData, onSave, isSaving, onUploadPhot
                   onChange={(e) => setFormData((p) => ({ ...p, weight: Number(e.target.value || 0) }))}
                   options={[
                     { value: "", label: "Select Weight", disabled: true },
-                    ...Array.from({ length: 101 }, (_, i) => {
-                      const kg = 40 + i;
+                    ...Array.from({ length: 121 }, (_, i) => {
+                      const kg = 30 + i;
                       const lbs = Math.round(kg * 2.20462);
                       return { value: String(kg), label: `${kg} kg (${lbs} lbs)` };
                     }),

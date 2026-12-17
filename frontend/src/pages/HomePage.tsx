@@ -4,6 +4,7 @@ import { getAgencyAdminAuthHeaders, getStoredAgencyAdmin } from "@/lib/agencyAdm
 import { readSafeJson } from "@/lib/safeJson";
 import { normalizeAgencyDisplayName } from "@/lib/agencyDisplayName";
 import AgencyOperationsCenterPage from "@/pages/AgencyOperationsCenterPage";
+import RecruiterCalendar from "@/components/RecruiterCalendar";
 import "./home-dashboard.css";
 
 type ActivityData = { maids: Array<{ createdAt?: string; isPublic?: boolean }>; applicants: Array<{ appliedAt?: string; createdAt?: string }>; enquiries: Array<{ createdAt?: string }>; contracts: Array<{ createdAt?: string }> };
@@ -148,6 +149,9 @@ const HomePage = () => {
     {errors.length > 0 && <div className="dash-error" role="alert">Some figures could not be loaded. {Array.from(new Set(errors)).join(" · ")}</div>}
     <section className="dash-full-operations dash-panel" aria-label="Operations Center">
       <AgencyOperationsCenterPage embedded />
+    </section>
+    <section className="dash-panel" aria-label="Recruiter calendar">
+      <RecruiterCalendar />
     </section>
     <section className="dash-portal-actions" aria-labelledby="dash-portal-actions-title">
       <div className="dash-portal-actions-head"><div><p className="dash-kicker"><History size={14}/> Staff activity</p><h2 id="dash-portal-actions-title">Recent portal actions</h2><p>See what staff changed in applicant, maid, enquiry, and placement records.</p></div><button type="button" className="dash-automation-refresh" onClick={() => void refreshPortalActions()} disabled={portalActionsRefreshing}><RefreshCw size={15} className={portalActionsRefreshing ? "animate-spin" : ""}/>{portalActionsRefreshing ? "Refreshing" : "Refresh actions"}</button></div>

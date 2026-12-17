@@ -18,6 +18,7 @@ import {
 import { adminPath } from "@/lib/routes";
 import { createMaidProfilePdf } from "@/lib/maidExport";
 import SendMaidToClientDialog from "@/components/SendMaidToClientDialog";
+import MaidPhotoCropDialog from "@/components/MaidPhotoCropDialog";
 
 type LocationState = { fromView?: "public" | "hidden"; maid?: MaidProfile };
 
@@ -376,7 +377,7 @@ const StarDisplay = ({ evaluation }: { evaluation?: string }) => {
 const getLanguageStarRating = (level?: string) => {
   const normalized = String(level || "").trim().toLowerCase();
   switch (normalized) {
-    case "good": return 4;
+    case "good": return 5;
     case "fair": return 3;
     case "little": return 2;
     case "poor": return 1;
@@ -420,6 +421,7 @@ const MaidProfilePage = () => {
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
   const [isVideoModalOpen, setIsVideoModalOpen] = useState(false);
   const [isMediaSaving, setIsMediaSaving] = useState(false);
+  const [photoCropRequest, setPhotoCropRequest] = useState<{ file: File; index: number } | null>(null);
   const [videoLinkDraft, setVideoLinkDraft] = useState("");
   const [showOtherLanguages, setShowOtherLanguages] = useState(false);
   const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
@@ -694,7 +696,7 @@ const MaidProfilePage = () => {
     finally { setIsMediaSaving(false); }
   };
 
-  const replacePhotoAt = async (index: number, file?: File) => {
+  const saveCroppedPhoto = async (index: number, file?: File) => {
     if (!file) return;
     try {
       const dataUrl = await fileToDataUrl(file);
@@ -707,6 +709,10 @@ const MaidProfilePage = () => {
       next[index] = dataUrl;
       await savePhotos(next);
     } catch (e) { toast.error(e instanceof Error ? e.message : "Failed"); }
+  };
+  const replacePhotoAt = (index: number, file?: File) => {
+    if (!file || isMediaSaving) return;
+    setPhotoCropRequest({ file, index });
   };
   const removePhotoAt = async (index: number) => {
     let next: string[];
@@ -1557,7 +1563,7 @@ const MaidProfilePage = () => {
                           </svg>
                           {passportOrTwoByTwoPhoto ? "Replace photo" : "Upload photo"}
                         </span>
-                        <input type="file" accept="image/*" className="sr-only" disabled={isMediaSaving} onChange={(e) => void replacePhotoAt(0, e.target.files?.[0])} />
+                        <input type="file" accept="image/*" className="sr-only" disabled={isMediaSaving} onChange={(e) => { const file = e.target.files?.[0]; e.currentTarget.value = ""; replacePhotoAt(0, file); }} />
                       </label>
                       <span className="text-[11px] font-medium text-slate-500">100 × 125 px · JPG/PNG</span>
                       {detectedFramePreset && (
@@ -1618,7 +1624,7 @@ const MaidProfilePage = () => {
                           </svg>
                           {fullBodyPhoto ? "Replace photo" : "Upload photo"}
                         </span>
-                        <input type="file" accept="image/*" className="sr-only" disabled={isMediaSaving} onChange={(e) => void replacePhotoAt(1, e.target.files?.[0])} />
+                        <input type="file" accept="image/*" className="sr-only" disabled={isMediaSaving} onChange={(e) => { const file = e.target.files?.[0]; e.currentTarget.value = ""; replacePhotoAt(1, file); }} />
                       </label>
                       <span className="text-[11px] font-medium text-slate-500">240×400 px · JPG/PNG</span>
                     </div>
@@ -1800,6 +1806,20 @@ const MaidProfilePage = () => {
           </div>
         </DialogContent>
       </Dialog>
+
+      <MaidPhotoCropDialog
+        file={photoCropRequest?.file ?? null}
+        aspectRatio={photoCropRequest?.index === 1 ? 240 / 400 : 240 / 300}
+        outputWidth={240}
+        outputHeight={photoCropRequest?.index === 1 ? 400 : 300}
+        title={photoCropRequest?.index === 1 ? "full-body photo" : "passport photo"}
+        onCancel={() => setPhotoCropRequest(null)}
+        onSave={(croppedFile) => {
+          const request = photoCropRequest;
+          setPhotoCropRequest(null);
+          if (request) void saveCroppedPhoto(request.index, croppedFile);
+        }}
+      />
 
       {/* ── Video Dialog ── */}
       <Dialog open={isVideoModalOpen} onOpenChange={(next) => { setIsVideoModalOpen(next); if (next) setVideoLinkDraft(maid.videoDataUrl || ""); }}>

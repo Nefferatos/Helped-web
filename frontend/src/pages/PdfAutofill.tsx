@@ -846,6 +846,12 @@ export async function extractLabeledContractPdf(file: File): Promise<LocalContra
   };
 }
 
+const toOwnedArrayBuffer = (bytes: Uint8Array): ArrayBuffer => {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+};
+
 async function splitPdfForMake(file: File): Promise<Blob[]> {
   const { PDFDocument } = await import("pdf-lib");
   let source: Awaited<ReturnType<typeof PDFDocument.load>>;
@@ -864,7 +870,7 @@ async function splitPdfForMake(file: File): Promise<Blob[]> {
     if (candidate.byteLength <= MAX_MAKE_ATTACHMENT_BYTES) continue;
 
     current.removePage(current.getPageCount() - 1);
-    if (current.getPageCount()) chunks.push(new Blob([await current.save({ useObjectStreams: true })], { type: "application/pdf" }));
+    if (current.getPageCount()) chunks.push(new Blob([toOwnedArrayBuffer(await current.save({ useObjectStreams: true }))], { type: "application/pdf" }));
 
     current = await PDFDocument.create();
     const [singlePage] = await current.copyPages(source, [pageIndex]);
@@ -875,7 +881,7 @@ async function splitPdfForMake(file: File): Promise<Blob[]> {
       current = await PDFDocument.create();
     }
   }
-  if (current.getPageCount()) chunks.push(new Blob([await current.save({ useObjectStreams: true })], { type: "application/pdf" }));
+  if (current.getPageCount()) chunks.push(new Blob([toOwnedArrayBuffer(await current.save({ useObjectStreams: true }))], { type: "application/pdf" }));
   return chunks;
 }
 
@@ -902,7 +908,7 @@ async function rasterizePdfPage(file: File, pageIndex: number): Promise<Blob> {
         outputPage.drawImage(image, { x: 0, y: 0, width: viewport.width / scale, height: viewport.height / scale });
         const bytes = await imagePdf.save({ useObjectStreams: true });
         if (bytes.byteLength <= MAX_MAKE_ATTACHMENT_BYTES) {
-          return new Blob([bytes], { type: "application/pdf" });
+          return new Blob([toOwnedArrayBuffer(bytes)], { type: "application/pdf" });
         }
       }
     }

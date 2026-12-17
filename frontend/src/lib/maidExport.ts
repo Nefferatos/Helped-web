@@ -1477,7 +1477,13 @@ const exportMaidProfileFromReference = async (maid: MaidProfile): Promise<Blob> 
       checkedBox(ctx,315,301,inSingapore); checkedBox(ctx,420,301,!inSingapore);
       const interviewLabels=["FDW is not available for interview","FDW can be interviewed by phone","FDW can be interviewed by video-conference","FDW can be interviewed in person"];
       const interviewY=[294.4,282.3,270.6,258.8];
-      interviewLabels.forEach((label,index)=>checkedBox(ctx,35,pageHeightPt-interviewY[index]-2,interviews.includes(label)));
+      // Remove only the scanned checkbox artifacts. Keep the source labels
+      // untouched; they begin at x≈70 pt. Place each fresh box in the printed
+      // checkbox column (x≈46 pt), leaving a consistent gap before the text.
+      ctx.save(); ctx.fillStyle = "#fff";
+      interviewY.forEach((baseline) => ctx.fillRect(43, pageHeightPt - baseline - 3, 23, 12));
+      ctx.restore();
+      interviewLabels.forEach((label,index)=>checkedBox(ctx,46,pageHeightPt-interviewY[index]-5,interviews.includes(label)));
     }
     if (pageNo === 4) {
       ctx.save(); ctx.strokeStyle="#111"; ctx.lineWidth=.65; ctx.strokeRect(35.5,86.5,532,326); ctx.restore();
