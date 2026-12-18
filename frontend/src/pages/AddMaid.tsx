@@ -1424,9 +1424,9 @@ const AddMaid = () => {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-amber-50/30">
-      <div className="max-w-6xl mx-auto px-4 py-8">
+      <div className="mx-auto w-full max-w-6xl px-3 py-4 sm:px-4 sm:py-8">
         {/* Header */}
-        <div className="mb-8">
+        <div className="mb-5 sm:mb-8">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               {openedFromMaidList && (
@@ -1445,7 +1445,7 @@ const AddMaid = () => {
                 <ChevronRight className="h-3 w-3" />
                 <span className="text-amber-600 font-medium">Add New Maid</span>
               </div>
-              <h1 className="text-3xl font-bold text-slate-800 tracking-tight">Add Maid Profile</h1>
+              <h1 className="text-2xl font-bold text-slate-800 tracking-tight sm:text-3xl">Add Maid Profile</h1>
               <p className="text-slate-500 mt-1">Complete all sections to create a comprehensive maid profile.</p>
             </div>
             <div className="flex flex-col items-start gap-2">
@@ -1481,7 +1481,7 @@ const AddMaid = () => {
         <PdfAutofillBanner formData={formData} setFormData={setFormData} />
 
         {/* Tab Navigation */}
-        <div className="flex flex-wrap gap-1 mb-0 bg-white rounded-t-2xl border border-b-0 border-slate-200 p-2 shadow-sm">
+        <div className="mb-0 flex gap-1 overflow-x-auto rounded-t-2xl border border-b-0 border-slate-200 bg-white p-2 shadow-sm">
           {tabs.map((tab, i) => {
             const Icon = tab.icon;
             const isActive = activeTab === i;
@@ -1497,7 +1497,7 @@ const AddMaid = () => {
                     toast.error("Please save & continue to unlock this step");
                   }
                 }}
-                className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-all duration-200 ${
+                className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-semibold transition-all duration-200 ${
                   isActive
                     ? "bg-amber-400 text-slate-900 shadow-md shadow-amber-200"
                     : isCompleted
@@ -2251,13 +2251,13 @@ const StarRating = ({
 );
 
 const SaveButtons = ({ onSave, isSaving, onUploadPhoto, isUploadingPhoto, primaryLabel, placement = "bottom" }: TabSaveProps) => (
-  <div className={`flex justify-end gap-3 ${placement === "top" ? "pb-4 mb-4 border-b" : "pt-6 border-t"} border-slate-100`}>
+  <div className={`flex flex-col-reverse gap-2 sm:flex-row sm:justify-end sm:gap-3 ${placement === "top" ? "pb-4 mb-4 border-b" : "pt-6 border-t"} border-slate-100`}>
     <Button
       type="button"
       variant="outline"
       onClick={onUploadPhoto}
       disabled={isSaving || isUploadingPhoto}
-      className="rounded-xl border-slate-200 text-slate-600 hover:bg-slate-50"
+      className="w-full rounded-xl border-slate-200 text-slate-600 hover:bg-slate-50 sm:w-auto"
     >
       📷 Upload Photo
     </Button>
@@ -2265,7 +2265,7 @@ const SaveButtons = ({ onSave, isSaving, onUploadPhoto, isUploadingPhoto, primar
       type="button"
       onClick={() => void onSave?.()}
       disabled={isSaving || isUploadingPhoto}
-      className="rounded-xl bg-amber-400 text-slate-900 hover:bg-amber-500 font-semibold px-6 shadow-md shadow-amber-200"
+      className="w-full rounded-xl bg-amber-400 px-6 font-semibold text-slate-900 shadow-md shadow-amber-200 hover:bg-amber-500 sm:w-auto"
     >
       {isSaving ? "Saving..." : primaryLabel || "Save & Continue"}
       {!isSaving && <ChevronRight className="h-4 w-4 ml-1" />}

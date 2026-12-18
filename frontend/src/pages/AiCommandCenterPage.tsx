@@ -933,7 +933,7 @@ export default function AiCommandCenterPage() {
         headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
         ...(payload ? { body: JSON.stringify(payload) } : {}),
       });
-      const result = await response.json().catch(() => ({})) as { error?: string; message?: string; warning?: string; accepted?: boolean; scheduled?: boolean; scheduledAt?: string; recipientCount?: number; broadcastId?: string; interview?: { candidate_name?: string; maid_reference_code?: string; scheduled_at?: string }; campaign?: { id?: string; campaign_status?: string; total_recipients?: number; scheduled_at?: string } };
+      const result = await response.json().catch(() => ({})) as { error?: string; message?: string; warning?: string; accepted?: boolean; scheduled?: boolean; scheduledAt?: string; recipientCount?: number; broadcastId?: string; documentId?: string; interview?: { candidate_name?: string; maid_reference_code?: string; scheduled_at?: string }; campaign?: { id?: string; campaign_status?: string; total_recipients?: number; scheduled_at?: string } };
       if (!response.ok && !result.campaign) throw new Error(result.error || result.warning || result.message || "The website couldn’t complete that task.");
       const completion = result.warning
         ? `The campaign was saved, but delivery needs attention: ${result.warning}`
@@ -945,6 +945,8 @@ export default function AiCommandCenterPage() {
           ? `WhatsApp broadcast scheduled for ${new Intl.DateTimeFormat("en-SG", { timeZone: "Asia/Singapore", dateStyle: "medium", timeStyle: "short" }).format(new Date(result.campaign.scheduled_at || String(action.apiBody?.scheduledAt || "")))} Singapore time (${result.campaign.total_recipients ?? "eligible"} eligible contacts at scheduling time). Consent will be checked again before sending.`
         : result.interview && action.endpoint === "/api/operations-board/maid-interviews"
           ? `Interview scheduled for ${result.interview.candidate_name || result.interview.maid_reference_code || "the selected profile"}. No invitation was sent; send invitations separately from the interview page.`
+        : action.endpoint === "/api/knowledge/documents" && result.documentId
+          ? "Knowledge saved and added to the agency AI library."
         : result.campaign?.campaign_status
           ? `WhatsApp campaign queued (${result.campaign.total_recipients ?? "eligible"} eligible recipients). Status: ${result.campaign.campaign_status}. Check campaign activity for delivery results.`
           : result.message || action.summary || "Done. The website confirmed the change.";

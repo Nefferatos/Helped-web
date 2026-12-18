@@ -1493,9 +1493,9 @@ const PublicMaidApplicationPage = () => {
         </div>
       )}
 
-      <div className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+      <div className="mx-auto w-full max-w-5xl px-4 py-5 sm:px-6 sm:py-8 lg:px-8">
         <form
-          className="fdw-form-layout grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]"
+          className="fdw-form-layout grid gap-5"
           onSubmit={(e) => {
             e.preventDefault();
             if (!termsAccepted) { requireTerms(); return; }
@@ -1521,7 +1521,7 @@ const PublicMaidApplicationPage = () => {
             <div className="border-b border-slate-200 bg-gradient-to-r from-emerald-50 via-white to-slate-50 px-3 py-4 sm:px-5">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-700">FDW application</p>
+                  <p className="text-xs font-bold uppercase tracking-[0.16em] text-emerald-700">Your application · {progressLabel}</p>
                   <p className="mt-0.5 text-sm font-bold text-slate-900">{progressLabel} <span className="font-medium text-slate-400">· {stepItems[activeStep].title}</span></p>
                 </div>
                 <div className="rounded-full border border-emerald-200 bg-white px-3 py-1.5 text-xs font-bold tabular-nums text-emerald-800 shadow-sm">
@@ -1529,7 +1529,7 @@ const PublicMaidApplicationPage = () => {
                 </div>
               </div>
               {/* Desktop step nav */}
-              <div className="hidden sm:grid grid-cols-6 gap-1" role="tablist">
+              <div className="hidden sm:grid grid-cols-6 gap-2" role="tablist" aria-label="Application sections">
                 {stepItems.map((s, i) => {
                   const Icon = s.icon;
                   const isActive = i === activeStep;
@@ -1545,7 +1545,7 @@ const PublicMaidApplicationPage = () => {
                       onClick={() => handleStepClick(i)}
                       className={`group relative flex flex-col items-center gap-1 rounded-xl px-1.5 py-2.5 text-center transition-all touch-manipulation ${
                         isActive
-                          ? "bg-white shadow-sm ring-1 ring-emerald-100"
+                          ? "bg-white shadow-sm ring-2 ring-emerald-200"
                           : isLocked
                           ? "opacity-40 cursor-not-allowed"
                           : "hover:bg-white/80 cursor-pointer"
@@ -1571,7 +1571,7 @@ const PublicMaidApplicationPage = () => {
                         <p className={`text-[9px] font-bold uppercase tracking-widest leading-none ${isActive ? "text-emerald-700" : "text-slate-400"}`}>
                           {i === 0 ? s.step : `0${i}`}
                         </p>
-                        <p className={`text-[11px] font-semibold leading-tight mt-0.5 ${isActive ? "text-slate-900" : "text-slate-500"}`}>
+                        <p className={`text-xs font-semibold leading-tight mt-1 ${isActive ? "text-slate-900" : "text-slate-600"}`}>
                           {s.title}
                         </p>
                       </div>
@@ -1636,7 +1636,16 @@ const PublicMaidApplicationPage = () => {
             </div>
 
             {/* Panel content */}
-            <div className="p-5 sm:p-7 lg:p-9" role="tabpanel">
+            <div className="relative p-4 sm:p-7 lg:p-9" role="tabpanel" aria-label={stepItems[activeStep].title}>
+              <div className="mb-5 flex justify-end gap-2 sm:absolute sm:right-7 sm:top-7 sm:mb-0 lg:right-9 lg:top-9">
+                <Button type="button" variant="outline" onClick={goPrev} disabled={isFirstStep} className="h-11 min-h-[44px] border-slate-300 px-4 font-semibold text-slate-700 disabled:opacity-40">
+                  <ChevronLeft className="mr-1 h-4 w-4" />Back
+                </Button>
+                <Button type="submit" disabled={submitMutation.isPending} className="h-11 min-h-[44px] bg-emerald-700 px-4 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">
+                  {isReviewStep ? submitMutation.isPending ? "Submitting…" : "Submit application" : "Continue"}
+                  {!isReviewStep && <ArrowRight className="ml-1.5 h-4 w-4" />}
+                </Button>
+              </div>
 
               {/* ── Step 0: Intro ── */}
               {activeStep === 0 && (
@@ -2634,7 +2643,7 @@ const PublicMaidApplicationPage = () => {
               )}
 
               {/* ── Navigation footer ── */}
-              <div className="mt-8 flex items-center justify-between gap-3 border-t border-slate-100 pt-6">
+              <div className="sticky bottom-0 z-20 -mx-4 mt-8 flex items-center justify-between gap-3 border-t border-slate-200 bg-white/95 px-4 py-3 shadow-[0_-10px_24px_-20px_rgba(15,23,42,0.55)] backdrop-blur sm:static sm:mx-0 sm:mt-8 sm:border-slate-100 sm:bg-transparent sm:px-0 sm:py-0 sm:pt-6 sm:shadow-none sm:backdrop-blur-0">
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-semibold text-slate-400 tabular-nums">
                     {activeStep + 1} / {stepItems.length}
@@ -2746,7 +2755,7 @@ const PublicMaidApplicationPage = () => {
                   </>
                 ) : (
                   <>
-                    Submit application
+                    {isReviewStep ? "Submit application" : "Continue application"}
                     <ArrowRight className="ml-2 h-4 w-4" />
                   </>
                 )}
