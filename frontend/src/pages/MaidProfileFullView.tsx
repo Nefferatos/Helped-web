@@ -32,6 +32,12 @@ const workAreaOrder = [
   "Other skills, if any",
 ] as const;
 
+const pastIllnessDisplayName: Record<string, string> = {
+  mentalIllness: "(I) Mental illness", epilepsy: "(II) Epilepsy", asthma: "(III) Asthma",
+  diabetes: "(IV) Diabetes", hypertension: "(V) Hypertension", tuberculosis: "(VI) Tuberculosis",
+  heartDisease: "(VII) Heart disease", malaria: "(VIII) Malaria", operations: "(IX) Operations",
+};
+
 const interviewAvailabilityOptions = [
   "FDW is not available for interview",
   "FDW can be interviewed by phone",
@@ -353,12 +359,12 @@ const MaidProfileFullView = () => {
         <Row label="Physical disabilities" value={String(introduction.physicalDisabilities || "")} />
         <Row label="Dietary restrictions" value={String(introduction.dietaryRestrictions || "")} />
         <Row label="Food handling preferences" value={String(introduction.foodHandlingPreferences || "")} />
-        <Row label="Other Illnesses" value={String(introduction.otherIllnesses || "")} />
+        <Row label="Other illnesses / medical details" value={String(introduction.otherIllnesses || "")} />
         <Row label="Any other remarks" value={String(introduction.otherRemarks || "")} />
 
         <SubHeader title="Past and existing illnesses" />
         {Object.entries(pastIllnesses).map(([key, value]) => (
-          <YesNoRow key={key} label={key} value={Boolean(value)} />
+          <YesNoRow key={key} label={pastIllnessDisplayName[key] ?? key} value={Boolean(value)} />
         ))}
 
         <SectionHeader title="Agency Contact" />

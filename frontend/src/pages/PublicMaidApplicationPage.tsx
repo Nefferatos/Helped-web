@@ -92,6 +92,13 @@ type ApplicantFormState = {
   medicalConditions: string;
   restDayPreference: string;
   otherRemarksA3: string;
+  otherIllnesses: string;
+  canCareInfants: string;
+  canCareElderly: string;
+  canCareDisabled: string;
+  canDoHousework: string;
+  canCook: string;
+  otherSkills: string;
   workedInSingapore: string;
   sgInfantsChildrenAssessment: string;
   sgElderlyAssessment: string;
@@ -229,6 +236,13 @@ const initialState: ApplicantFormState = {
   medicalConditions: "",
   restDayPreference: "",
   otherRemarksA3: "",
+  otherIllnesses: "",
+  canCareInfants: "",
+  canCareElderly: "",
+  canCareDisabled: "",
+  canDoHousework: "",
+  canCook: "",
+  otherSkills: "",
   workedInSingapore: "No",
   sgInfantsChildrenAssessment: "",
   sgElderlyAssessment: "",
@@ -458,11 +472,24 @@ const employmentPreferenceOptions = [
 const restDayOptions = [
   "1 rest day per month",
   "2 rest days per month",
-  "1 rest day per week",
-  "2 rest days per week",
+  "3 rest days per month",
+  "4 rest days per month",
   "Negotiable",
-  "No preference",
 ] as const;
+
+const pastIllnessFields = [
+  { key: "mentalIllness", label: "(I) Mental illness" },
+  { key: "epilepsy", label: "(II) Epilepsy" },
+  { key: "asthma", label: "(III) Asthma" },
+  { key: "diabetes", label: "(IV) Diabetes" },
+  { key: "hypertension", label: "(V) Hypertension" },
+  { key: "tuberculosis", label: "(VI) Tuberculosis" },
+  { key: "heartDisease", label: "(VII) Heart disease" },
+  { key: "malaria", label: "(VIII) Malaria" },
+  { key: "operations", label: "(IX) Operations" },
+] as const;
+type PastIllnessKey = (typeof pastIllnessFields)[number]["key"];
+const emptyPastIllnessAnswers = () => Object.fromEntries(pastIllnessFields.map(({ key }) => [key, ""])) as Record<PastIllnessKey, string>;
 
 const skillRatingFields = [
   { key: "childcareExperience", label: "Childcare" },
@@ -471,6 +498,14 @@ const skillRatingFields = [
   { key: "disabledCareExperience", label: "Disabled care" },
   { key: "housekeepingExperience", label: "Housekeeping" },
   { key: "petCareExperience", label: "Pet care" },
+] as const;
+
+const skillAbilityFields = [
+  { key: "canCareInfants", label: "Can care for infants / children?" },
+  { key: "canCareElderly", label: "Can care for elderly?" },
+  { key: "canCareDisabled", label: "Can care for persons with disabilities?" },
+  { key: "canDoHousework", label: "Can do general housework?" },
+  { key: "canCook", label: "Can do cooking?" },
 ] as const;
 
 const applicationSteps = [
@@ -910,6 +945,7 @@ const PublicMaidApplicationPage = () => {
   const [languageRatings, setLanguageRatings] = useState<Record<string, string>>({});
   const [languageDraft, setLanguageDraft] = useState("");
   const [employmentHistory, setEmploymentHistory] = useState<EmploymentEntry[]>([createEmptyEntry()]);
+  const [pastIllnesses, setPastIllnesses] = useState<Record<PastIllnessKey, string>>(emptyPastIllnessAnswers);
   const [introCompleted, setIntroCompleted] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [touched, setTouched] = useState<Record<string, boolean>>({});
@@ -932,6 +968,7 @@ const PublicMaidApplicationPage = () => {
             setForm({ ...initialState, ...parsed.form });
             if (parsed.selectedLanguages) setSelectedLanguages(parsed.selectedLanguages);
             if (parsed.languageRatings) setLanguageRatings(parsed.languageRatings);
+            if (parsed.pastIllnesses) setPastIllnesses({ ...emptyPastIllnessAnswers(), ...parsed.pastIllnesses });
             setHasDraft(false);
             toast.success("We pre-filled your details from the chat — please review and continue.");
           } else {
@@ -951,6 +988,7 @@ const PublicMaidApplicationPage = () => {
         selectedLanguages,
         languageRatings,
         employmentHistory,
+        pastIllnesses,
         termsAccepted,
         publicProfileConsent,
         introCompleted,
@@ -975,6 +1013,7 @@ const PublicMaidApplicationPage = () => {
       if (parsed.selectedLanguages) setSelectedLanguages(parsed.selectedLanguages);
       if (parsed.languageRatings) setLanguageRatings(parsed.languageRatings);
       if (parsed.employmentHistory) setEmploymentHistory(parsed.employmentHistory);
+      if (parsed.pastIllnesses) setPastIllnesses({ ...emptyPastIllnessAnswers(), ...parsed.pastIllnesses });
       try {
         setFiles(await loadDraftFiles());
       } catch {
@@ -1013,7 +1052,7 @@ const PublicMaidApplicationPage = () => {
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form, selectedLanguages, languageRatings, employmentHistory, termsAccepted, publicProfileConsent, introCompleted, activeStep, files]);
+  }, [form, selectedLanguages, languageRatings, employmentHistory, pastIllnesses, termsAccepted, publicProfileConsent, introCompleted, activeStep, files]);
 
   // Warn before leaving with unsaved data
   useEffect(() => {
@@ -1026,7 +1065,7 @@ const PublicMaidApplicationPage = () => {
     };
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
-  }, [form, files, selectedLanguages, languageRatings, employmentHistory, termsAccepted, publicProfileConsent, introCompleted, activeStep]);
+  }, [form, files, selectedLanguages, languageRatings, employmentHistory, pastIllnesses, termsAccepted, publicProfileConsent, introCompleted, activeStep]);
 
   // ── Validation ─────────────────────────────────────────────────────────────
 
@@ -1073,6 +1112,20 @@ const PublicMaidApplicationPage = () => {
         if (referralError) newErrors.referralSource = referralError;
       }
     }
+    if (step === 2) {
+      pastIllnessFields.forEach(({ key, label }) => {
+        if (pastIllnesses[key] !== "Yes" && pastIllnesses[key] !== "No") {
+          newErrors[`illness_${key}`] = `Please answer ${label.replace(/^\([^)]*\)\s*/, "")}.`;
+        }
+      });
+    }
+    if (step === 3) {
+      skillAbilityFields.forEach(({ key, label }) => {
+        if (form[key] !== "Yes" && form[key] !== "No") {
+          newErrors[`skill_${key}`] = `Please answer: ${label}`;
+        }
+      });
+    }
     return newErrors;
   };
 
@@ -1110,6 +1163,7 @@ const PublicMaidApplicationPage = () => {
       if (referralCode) formData.set("referralCode", referralCode);
       Object.entries(form).forEach(([key, value]) => formData.set(key, value));
       formData.set("languageProficiencies", JSON.stringify(languageRatings));
+      formData.set("pastIllnesses", JSON.stringify(pastIllnesses));
       formData.set("automatedDocumentReviewConsent", termsAccepted ? "true" : "false");
       formData.set("publicProfileConsent", publicProfileConsent ? "true" : "false");
       Object.entries(serializeEmploymentHistory()).forEach(([key, value]) =>
@@ -1153,6 +1207,12 @@ const PublicMaidApplicationPage = () => {
         return next;
       });
     }
+  };
+
+  const updatePastIllness = (key: PastIllnessKey, value: string) => {
+    setPastIllnesses((current) => ({ ...current, [key]: value }));
+    markChanged();
+    setErrors((current) => { const next = { ...current }; delete next[`illness_${key}`]; return next; });
   };
 
   const addEmploymentEntry = () => {
@@ -1763,8 +1823,8 @@ const PublicMaidApplicationPage = () => {
                 <>
                   <SectionHeader
                     step="Step 1"
-                    title="FDW biodata"
-                    description="Personal details in the same style as the FDW biodata form so recruiters can process your application in a familiar format."
+                    title="PROFILE OF FDW · PERSONAL DETAILS"
+                    description="Complete the FDW profile in numbered biodata format. Your answers are copied into your hidden maid profile after submission."
                     icon={UserRound}
                   />
 
@@ -1785,7 +1845,7 @@ const PublicMaidApplicationPage = () => {
 
                   <div className="grid gap-4 sm:grid-cols-2">
                     <label className="space-y-1.5" id="field-fullName">
-                      <FieldLabel required>Full name</FieldLabel>
+                      <FieldLabel required>1. Name</FieldLabel>
                       <Input
                         id="input-fullName"
                         className={touched.fullName && errors.fullName ? fieldErrorCls : fieldCls}
@@ -1861,7 +1921,7 @@ const PublicMaidApplicationPage = () => {
                     )}
 
                     <label className="space-y-1.5" id="field-nationality">
-                      <FieldLabel required>Nationality</FieldLabel>
+                      <FieldLabel required>5. Nationality</FieldLabel>
                       <select
                         className={touched.nationality && errors.nationality ? selectErrorCls : selectCls}
                         value={form.nationality}
@@ -1879,7 +1939,7 @@ const PublicMaidApplicationPage = () => {
                     </label>
 
                     <label className="space-y-1.5">
-                      <FieldLabel required>Date of birth</FieldLabel>
+                      <FieldLabel required>2. Date of birth</FieldLabel>
                       <input
                         type="date"
                         className={dateCls}
@@ -1891,12 +1951,12 @@ const PublicMaidApplicationPage = () => {
                     </label>
 
                     <label className="space-y-1.5">
-                      <FieldLabel>Place of birth</FieldLabel>
+                      <FieldLabel>3. Place of birth</FieldLabel>
                       <Input className={fieldCls} value={form.placeOfBirth} onChange={(e) => updateField("placeOfBirth", e.target.value)} />
                     </label>
 
                     <label className="space-y-1.5">
-                      <FieldLabel>Marital status</FieldLabel>
+                      <FieldLabel>12. Marital status</FieldLabel>
                       <select
                         className={selectCls}
                         value={form.maritalStatus}
@@ -1910,7 +1970,7 @@ const PublicMaidApplicationPage = () => {
                     </label>
 
                     <label className="space-y-1.5">
-                      <FieldLabel>Religion</FieldLabel>
+                      <FieldLabel>9. Religion</FieldLabel>
                       <select
                         className={selectCls}
                         value={form.religion}
@@ -1924,7 +1984,7 @@ const PublicMaidApplicationPage = () => {
                     </label>
 
                     <label className="space-y-1.5">
-                      <FieldLabel>Height</FieldLabel>
+                      <FieldLabel>4. Height &amp; weight · Height (cm)</FieldLabel>
                       <select
                         className={selectCls}
                         value={form.heightCm}
@@ -1938,7 +1998,7 @@ const PublicMaidApplicationPage = () => {
                     </label>
 
                     <label className="space-y-1.5">
-                      <FieldLabel>Weight</FieldLabel>
+                      <FieldLabel>Weight (kg)</FieldLabel>
                       <select
                         className={selectCls}
                         value={form.weightKg}
@@ -1952,7 +2012,7 @@ const PublicMaidApplicationPage = () => {
                     </label>
 
                     <label className="space-y-1.5">
-                      <FieldLabel>Education level</FieldLabel>
+                      <FieldLabel>10. Education level</FieldLabel>
                       <select className={selectCls} value={form.educationLevel} onChange={(e) => updateField("educationLevel", e.target.value)}>
                         <option value="">Select education level</option>
                         {educationLevelOptions.map((o) => <option key={o} value={o}>{o}</option>)}
@@ -1960,17 +2020,17 @@ const PublicMaidApplicationPage = () => {
                     </label>
 
                     <label className="space-y-1.5">
-                      <FieldLabel>Number of siblings</FieldLabel>
+                      <FieldLabel>11. Number of siblings</FieldLabel>
                       <Input className={fieldCls} type="number" min="0" value={form.numberOfSiblings} onChange={(e) => updateField("numberOfSiblings", e.target.value)} />
                     </label>
 
                     <label className="space-y-1.5">
-                      <FieldLabel>Number of children</FieldLabel>
+                      <FieldLabel>13. Number of children</FieldLabel>
                       <Input className={fieldCls} type="number" min="0" value={form.numberOfChildren} onChange={(e) => updateField("numberOfChildren", e.target.value)} />
                     </label>
 
                     <label className="space-y-1.5">
-                      <FieldLabel>Children ages</FieldLabel>
+                      <FieldLabel>Age(s) of children (if any)</FieldLabel>
                       <Input className={fieldCls} value={form.childrenAges} onChange={(e) => updateField("childrenAges", e.target.value)} placeholder="e.g. 3, 6, 10" />
                     </label>
 
@@ -1980,22 +2040,22 @@ const PublicMaidApplicationPage = () => {
                     </label>
 
                     <label className="space-y-1.5">
-                      <FieldLabel tooltip="Your permanent address in your home country">Home country address — line 1</FieldLabel>
+                      <FieldLabel tooltip="Your permanent address in your home country">6. Residential address in home country · Line 1</FieldLabel>
                       <Input className={fieldCls} value={form.residentialAddressLine1} onChange={(e) => updateField("residentialAddressLine1", e.target.value)} placeholder="Street address" />
                     </label>
 
                     <label className="space-y-1.5">
-                      <FieldLabel>Home country address — line 2</FieldLabel>
+                      <FieldLabel>Residential address in home country · Line 2</FieldLabel>
                       <Input className={fieldCls} value={form.residentialAddressLine2} onChange={(e) => updateField("residentialAddressLine2", e.target.value)} placeholder="City, province, postal code" />
                     </label>
 
                     <label className="space-y-1.5">
-                      <FieldLabel tooltip="The airport you would fly back to if returning home">Repatriation port / airport</FieldLabel>
+                      <FieldLabel tooltip="The airport you would fly back to if returning home">7. Name of port / airport to be repatriated to</FieldLabel>
                       <Input className={fieldCls} value={form.repatriationPort} onChange={(e) => updateField("repatriationPort", e.target.value)} placeholder="e.g. Ninoy Aquino International Airport" />
                     </label>
 
                     <label className="space-y-1.5">
-                      <FieldLabel>Home country contact number</FieldLabel>
+                      <FieldLabel>8. Contact number in home country</FieldLabel>
                       <PhoneNumberInput className={fieldCls} value={form.homeCountryContactNumber} onChange={(v) => updateField("homeCountryContactNumber", v)} />
                     </label>
                   </div>
@@ -2007,29 +2067,47 @@ const PublicMaidApplicationPage = () => {
                 <>
                   <SectionHeader
                     step="Step 2"
-                    title="Health and preferences"
-                    description="Medical declarations and household preferences so the recruiter can see your FDW profile in one complete view."
+                    title="PROFILE OF FDW · HEALTH AND PREFERENCES"
+                    description="Answer the health declarations and profile questions. These answers are carried into the maid profile."
                     icon={HeartPulse}
                   />
                   <div className="grid gap-4 sm:grid-cols-2">
-                    <label className="space-y-1.5 sm:col-span-2">
-                      <FieldLabel tooltip="List any past or ongoing medical conditions. Write 'none' if you have no conditions.">Medical conditions / previous illnesses</FieldLabel>
-                      <Textarea className={textareaCls} rows={4} value={form.medicalConditions} onChange={(e) => updateField("medicalConditions", e.target.value)} placeholder="Mental illness, epilepsy, asthma, diabetes, hypertension, operations, or write none." />
-                    </label>
                     <label className="space-y-1.5">
-                      <FieldLabel>Allergies</FieldLabel>
+                      <FieldLabel>14. Allergies (if any)</FieldLabel>
                       <Input className={fieldCls} value={form.allergies} onChange={(e) => updateField("allergies", e.target.value)} placeholder="Food, medicine, or environmental" />
                     </label>
+                    <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                      <FieldLabel required>15. Past and existing illnesses (including chronic ailments and illnesses requiring medication)</FieldLabel>
+                      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                        {pastIllnessFields.map(({ key, label }) => (
+                          <label key={key} id={`field-illness_${key}`} className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2.5">
+                            <span className="text-sm font-medium text-slate-700">{label}</span>
+                            <select className={errors[`illness_${key}`] ? selectErrorCls : "h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm"} value={pastIllnesses[key]} onChange={(event) => updatePastIllness(key, event.target.value)} aria-label={`${label} history`}>
+                              <option value="">Select</option><option value="Yes">Yes</option><option value="No">No</option>
+                            </select>
+                          </label>
+                        ))}
+                      </div>
+                      {pastIllnessFields.some(({ key }) => errors[`illness_${key}`]) && <p className="mt-2 text-xs font-semibold text-rose-700">Please answer Yes or No for each listed condition.</p>}
+                      <label className="mt-4 block space-y-1.5">
+                        <FieldLabel>Details, medication, or other past / existing illnesses</FieldLabel>
+                        <Textarea className={textareaCls} rows={3} value={form.medicalConditions} onChange={(e) => updateField("medicalConditions", e.target.value)} placeholder="Add details for any Yes answer, including chronic conditions and medication. Write None if there are no additional details." />
+                      </label>
+                      <label className="mt-3 block space-y-1.5">
+                        <FieldLabel>15(x). Other illness, if any</FieldLabel>
+                        <Input className={fieldCls} value={form.otherIllnesses} onChange={(e) => updateField("otherIllnesses", e.target.value)} placeholder="Name any other illness, or enter None" />
+                      </label>
+                    </div>
                     <label className="space-y-1.5">
-                      <FieldLabel>Physical disabilities</FieldLabel>
+                      <FieldLabel>16. Physical disabilities</FieldLabel>
                       <Input className={fieldCls} value={form.physicalDisabilities} onChange={(e) => updateField("physicalDisabilities", e.target.value)} placeholder="Or write none" />
                     </label>
                     <label className="space-y-1.5">
-                      <FieldLabel>Dietary restrictions</FieldLabel>
+                      <FieldLabel>17. Dietary restrictions</FieldLabel>
                       <Input className={fieldCls} value={form.dietaryRestrictions} onChange={(e) => updateField("dietaryRestrictions", e.target.value)} placeholder="Vegetarian, halal, etc." />
                     </label>
                     <label className="space-y-1.5">
-                      <FieldLabel>Food preference</FieldLabel>
+                      <FieldLabel>18. Food handling preference</FieldLabel>
                       <select className={selectCls} value={form.foodPreference} onChange={(e) => updateField("foodPreference", e.target.value)}>
                         <option value="">Select</option>
                         <option value="No Pork">No pork</option>
@@ -2048,7 +2126,7 @@ const PublicMaidApplicationPage = () => {
                     )}
 
                     <label className="space-y-1.5">
-                      <FieldLabel>Rest day preference</FieldLabel>
+                      <FieldLabel>19. Preference for rest day</FieldLabel>
                       <select className={selectCls} value={form.restDayPreference} onChange={(e) => updateField("restDayPreference", e.target.value)}>
                         <option value="">Select preference</option>
                         {restDayOptions.map((o) => (
@@ -2064,7 +2142,7 @@ const PublicMaidApplicationPage = () => {
                       </select>
                     </label>
                     <label className="space-y-1.5 sm:col-span-2">
-                      <FieldLabel>Other remarks</FieldLabel>
+                      <FieldLabel>20. Any other remarks</FieldLabel>
                       <Textarea className={textareaCls} rows={3} value={form.otherRemarksA3} onChange={(e) => updateField("otherRemarksA3", e.target.value)} placeholder="Any other information you'd like the recruiter to know" />
                     </label>
                   </div>
@@ -2076,14 +2154,35 @@ const PublicMaidApplicationPage = () => {
                 <>
                   <SectionHeader
                     step="Step 3"
-                    title="Skills and employment history"
-                    description="Complete your care assessments, cooking and language abilities, then add your work history in the FDW-style layout."
+                    title="SKILLS OF FDW · EMPLOYMENT HISTORY OF THE FDW"
+                    description="Answer each skills question, list spoken languages and other skills, then add each employer and work period."
                     icon={BriefcaseBusiness}
                   />
                   <div className="grid gap-4 sm:grid-cols-2">
 
+                    <CollapsibleSection title="SKILLS OF FDW" description="Answer Yes or No for each core skill, then add languages and any other skills." defaultOpen>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        {skillAbilityFields.map(({ key, label }) => (
+                          <label key={key} id={`field-skill_${key}`} className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
+                            <FieldLabel required>{label}</FieldLabel>
+                            <select className={errors[`skill_${key}`] ? selectErrorCls : selectCls} value={form[key]} onChange={(event) => {
+                              updateField(key, event.target.value);
+                              setErrors((current) => { const next = { ...current }; delete next[`skill_${key}`]; return next; });
+                            }} aria-label={label}>
+                              <option value="">Select</option><option value="Yes">Yes</option><option value="No">No</option>
+                            </select>
+                            {errors[`skill_${key}`] && <FieldError message={errors[`skill_${key}`]} />}
+                          </label>
+                        ))}
+                        <label className="space-y-1.5 sm:col-span-2">
+                          <FieldLabel>7. Other skills, if any</FieldLabel>
+                          <Textarea className={textareaCls} rows={2} value={form.otherSkills} onChange={(event) => updateField("otherSkills", event.target.value)} placeholder="List any other skills, or enter None" />
+                        </label>
+                      </div>
+                    </CollapsibleSection>
+
                     {/* Core experience */}
-                    <CollapsibleSection title="Core experience" description="Formal FDW experience, related care experience, skill ratings, and languages" defaultOpen>
+                    <CollapsibleSection title="Experience, cooking and spoken languages" description="Add experience details, cuisines and spoken-language ability." defaultOpen>
                       <div className="grid gap-4 sm:grid-cols-2">
                         <label className="space-y-1.5">
                           <FieldLabel>Formal FDW experience (years)</FieldLabel>
@@ -2096,7 +2195,7 @@ const PublicMaidApplicationPage = () => {
                       </div>
 
                       <div className="mt-4">
-                        <p className="text-xs font-semibold text-slate-600 mb-3">Rate your skill level (tap a star to rate, tap again to clear)</p>
+                        <p className="text-xs font-semibold text-slate-600 mb-3">Optional skill self-rating</p>
                         <div className="grid gap-3 grid-cols-1 xs:grid-cols-2 sm:grid-cols-3">
                           {skillRatingFields.map((s) => (
                             <StarSkillRating
@@ -2277,8 +2376,8 @@ const PublicMaidApplicationPage = () => {
 
                     {/* Employment history */}
                     <CollapsibleSection
-                      title="Employment history"
-                      description="Add all your relevant work positions — no limit"
+                      title="EMPLOYMENT HISTORY OF THE FDW"
+                      description="For each job, enter From, To, Country, Employer, Work Duties, and Remarks. Add every relevant job."
                       defaultOpen
                       badge={`${employmentHistory.length} ${employmentHistory.length === 1 ? "entry" : "entries"}`}
                     >
@@ -2531,17 +2630,22 @@ const PublicMaidApplicationPage = () => {
 
                     {/* Health review */}
                     <ReviewSection title="Health & preferences" icon={HeartPulse} onEdit={() => handleStepClick(2)}>
-                      <ReviewRow label="Medical conditions" value={form.medicalConditions} />
                       <ReviewRow label="Allergies" value={form.allergies} />
+                      {pastIllnessFields.map(({ key, label }) => <ReviewRow key={key} label={label.replace(/^\([^)]*\)\s*/, "")} value={pastIllnesses[key]} />)}
+                      <ReviewRow label="Other illnesses" value={form.otherIllnesses} />
+                      <ReviewRow label="Medical details / medication" value={form.medicalConditions} />
                       <ReviewRow label="Physical disabilities" value={form.physicalDisabilities} />
                       <ReviewRow label="Dietary restrictions" value={form.dietaryRestrictions} />
                       <ReviewRow label="Food preference" value={form.foodPreference === "Other" ? form.foodPreferenceOther : form.foodPreference} />
                       <ReviewRow label="Rest day preference" value={form.restDayPreference} />
+                      <ReviewRow label="Any other remarks" value={form.otherRemarksA3} />
                       <ReviewRow label="Worked in Singapore" value={form.workedInSingapore} />
                     </ReviewSection>
 
                     {/* Skills review */}
                     <ReviewSection title="Skills & history" icon={BriefcaseBusiness} onEdit={() => handleStepClick(3)}>
+                      {skillAbilityFields.map(({ key, label }) => <ReviewRow key={key} label={label.replace(/\?$/, "")} value={form[key]} />)}
+                      <ReviewRow label="Other skills" value={form.otherSkills} />
                       <ReviewRow label="Years of experience" value={form.yearsOfExperience} />
                       <ReviewRow label="Countries worked in" value={form.previousCountriesWorkedIn} />
                       <ReviewRow label="Languages" value={selectedLanguages.map((language) => languageRatings[language] ? `${language} (${languageRatings[language]})` : language).join(", ")} />
@@ -2575,6 +2679,7 @@ const PublicMaidApplicationPage = () => {
                                 {e.from && e.to ? `${e.from} – ${e.to}` : "Dates not set"} {e.country ? `· ${e.country}` : ""} {e.employer ? `· ${e.employer}` : ""}
                               </p>
                               {e.duties && <p className="text-xs text-slate-500 mt-0.5">{e.duties}</p>}
+                              {e.remarks && <p className="text-xs text-slate-500 mt-0.5">Remarks: {e.remarks}</p>}
                             </div>
                           ))}
                         </div>

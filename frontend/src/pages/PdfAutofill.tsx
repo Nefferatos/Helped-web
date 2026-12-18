@@ -713,7 +713,10 @@ function extractFlexibleContractPdf(text: string): LocalContractDraft | null {
   const spouseDob = parseDateParts(spouse.dob ?? "");
   const employmentDate = parseDateParts(agency.dateOfEmployment ?? "");
   const contractDateParts = parseDateParts(agency.contractDate ?? "");
-  const reference = String(agency.caseReferenceNumber ?? "").replace(/[.)]+$/, "").trim();
+  const parsedReference = String(agency.caseReferenceNumber ?? "").replace(/[.)]+$/, "").trim();
+  // Many contract templates print 00000 as a blank-field placeholder. Do not
+  // mistake it for the employer's real case reference.
+  const reference = /^0+$/.test(parsedReference) ? "" : parsedReference;
   const address = String(employer.addressLine1 ?? "").trim();
   const postalMatch = address.match(/\b(\d{6})\s*$/);
   const postalCode = String(employer.postalCode ?? postalMatch?.[1] ?? "").trim();

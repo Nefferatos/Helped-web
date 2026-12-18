@@ -321,6 +321,19 @@ export const getUserFacingError = (error: unknown): UserFacingErrorMessage => {
     };
   }
 
+  if (
+    normalized.includes("reference code already exists") ||
+    normalized.includes("reference_code_exists")
+  ) {
+    return {
+      kind: "validation",
+      title: "Reference code already in use",
+      description: "Choose a different reference code, then save the maid profile again.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
   if (normalized.includes("not found") || normalized.includes("404")) {
     return {
       kind: "notFound",

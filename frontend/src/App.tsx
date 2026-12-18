@@ -61,6 +61,7 @@ const MaidProfileFullView = lazyRoute(() => import("@/pages/MaidProfileFullView"
 const EditMaid = lazyRoute(() => import("@/pages/EditMaidProfile"));
 const PublicMaidProfile = lazyRoute(() => import("@/pages/PublicMaidProfile"));
 const PublicEmployerDocuments = lazyRoute(() => import("@/pages/PublicEmployerDocuments"));
+const EmployerDocumentOwnerApproval = lazyRoute(() => import("@/pages/EmployerDocumentOwnerApproval"));
 const ChangePassword = lazyRoute(() => import("@/pages/ChangePassword"));
 const AdminEnquiry = lazyRoute(() => import("@/pages/AdminEnquiry"));
 const EmploymentContracts = lazyRoute(() => import("@/pages/EmploymentContracts"));
@@ -285,6 +286,8 @@ const FloatingAiReceptionist = () => {
     pathname === "/client/support-chat" ||
     pathname === "/client/change-password" ||
     pathname === "/employer-login" ||
+    pathname.startsWith("/employer-documents/") ||
+    pathname.startsWith("/employer-document-approval/") ||
     pathname.endsWith("/whatsapp-broadcast") ||
     pathname.startsWith("/apply-as-maid")
   ) return null;
@@ -448,6 +451,7 @@ const App = () => {
             <Route path="/hire/:refCode" element={withRouteLoader(<HiringProcessPage />)} />
             <Route path="/maids/:refCode" element={withRouteLoader(<PublicMaidProfile />)} />
             <Route path="/employer-documents/:token" element={withRouteLoader(<PublicEmployerDocuments />)} />
+            <Route path="/employer-document-approval/:token" element={withRouteLoader(<EmployerDocumentOwnerApproval />)} />
             <Route path="/agency-portal" element={withRouteLoader(<AgenciesPage />)} />
             <Route path="/agencyportal" element={withRouteLoader(<AgenciesPage />)} />
             <Route path="/agency-admin-portal" element={<Navigate to="/agencyadmin/login" replace />} />

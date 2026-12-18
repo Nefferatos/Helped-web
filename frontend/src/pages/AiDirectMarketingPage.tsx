@@ -90,6 +90,7 @@ type MarketingMessage = {
   contactName: string;
   contactPhone: string;
   contactEmail: string;
+  emailConsent?: boolean;
   contactSource: string;
   message: string;
   html?: string;
@@ -480,7 +481,7 @@ const MessageCard = ({ msg, campaignId, maidList = [] }: { msg: MarketingMessage
                 {msg.contactPhone}
               </span>
             )}
-            {msg.contactEmail && (
+          {msg.contactEmail && msg.emailConsent === true && (
               <span className="truncate max-w-[160px]">{msg.contactEmail}</span>
             )}
           </div>
@@ -506,7 +507,7 @@ const MessageCard = ({ msg, campaignId, maidList = [] }: { msg: MarketingMessage
               <ExternalLink className="h-3 w-3" /> Email draft
             </a>
           )}
-          {msg.contactEmail && (
+          {msg.contactEmail && msg.emailConsent === true ? (
             <button
               onClick={() => void sendEmail()}
               disabled={sending || sent}
@@ -515,7 +516,11 @@ const MessageCard = ({ msg, campaignId, maidList = [] }: { msg: MarketingMessage
               {sending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
               {sent ? "Email sent" : "Send email"}
             </button>
-          )}
+          ) : msg.contactEmail ? (
+            <span className="flex h-7 items-center rounded-md border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-800" title="Record the contact's documented email marketing opt-in before sending">
+              Email opt-in required
+            </span>
+          ) : null}
           <button
             onClick={() => setOpen((o) => !o)}
             className="flex h-7 w-7 items-center justify-center rounded-md border text-muted-foreground hover:bg-muted"

@@ -226,13 +226,13 @@ export default function WhatsAppBroadcastPage() {
   };
   const eligible = contacts.filter((contact) => contact.consent === "subscribed");
   const importedContactCount = contacts.filter(contact => contact.tags.includes("Imported")).length;
-  const selectedEligible = eligible.filter(contact => selected.includes(contact.id));
+  const selectedEligible = eligible.filter(contact => selected.includes(contact.id) && (!selectedGroupTag || contact.tags.includes(selectedGroupTag)));
   const groupTags = [...new Set(contacts.flatMap(contact => contact.tags).filter(tag => tag && !tag.startsWith("__")))].sort((a, b) => a.localeCompare(b));
   const campaignRecipients = eligible.filter(contact => (!selected.length || selected.includes(contact.id)) && (!selectedGroupTag || contact.tags.includes(selectedGroupTag)));
-  const visibleContacts = useMemo(() => contacts.filter((contact) => (`${contact.name} ${contact.phone} ${contact.email} ${contact.company} ${contact.nationality} ${contact.tags.join(" ")}`).toLowerCase().includes(search.toLowerCase()) && (consentFilter === "all" || contact.consent === consentFilter) && (nationalityFilter === "all" || normalizeNationality(contact.nationality) === nationalityFilter)), [contacts, search, consentFilter, nationalityFilter]);
+  const visibleContacts = useMemo(() => contacts.filter((contact) => (!selectedGroupTag || contact.tags.includes(selectedGroupTag)) && (`${contact.name} ${contact.phone} ${contact.email} ${contact.company} ${contact.nationality} ${contact.tags.join(" ")}`).toLowerCase().includes(search.toLowerCase()) && (consentFilter === "all" || contact.consent === consentFilter) && (nationalityFilter === "all" || normalizeNationality(contact.nationality) === nationalityFilter)), [contacts, search, consentFilter, nationalityFilter, selectedGroupTag]);
   const contactPageCount = Math.max(1, Math.ceil(visibleContacts.length / contactPageSize));
   const pagedContacts = visibleContacts.slice((contactPage - 1) * contactPageSize, contactPage * contactPageSize);
-  useEffect(() => { setContactPage(1); }, [search, consentFilter, nationalityFilter]);
+  useEffect(() => { setContactPage(1); }, [search, consentFilter, nationalityFilter, selectedGroupTag]);
   useEffect(() => { setContactPage(page => Math.min(page, contactPageCount)); }, [contactPageCount]);
   const metrics = [
     { label: "Total contacts", value: contacts.length, note: "In your address book", icon: Users, tone: "blue" },

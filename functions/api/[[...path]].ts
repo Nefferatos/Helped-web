@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import type { ExecutionContext, KVNamespace } from "@cloudflare/workers-types";
+import JSZip from "jszip";
 import { classifyFallback } from "./fallbackClassifier";
 import { runAiAutopilot } from "./services/ai/autopilot";
 import { buildCommandAgentRoutingPrompt, commandAgentDefinitions, getCommandAgent, listCommandAgents, type CommandAgentId } from "./services/ai/commandAgents";
@@ -883,7 +884,7 @@ const defaultData = (): AppData => ({
     country: "Singapore",
     contact_person: "Bala",
     contact_phone: "+65 8073 0757",
-    contact_email: "info@theagency.sg",
+    contact_email: "employer@rinzinagency.com",
     contact_fax: "",
     contact_website: "",
     office_hours_regular: "Mon-Sat: 9:00am to 7:30pm",
@@ -1216,10 +1217,7 @@ const normalizeEmploymentContractRecord = (
   maidReferenceCode: toTrimmedString(record.maidReferenceCode),
   maidName: toTrimmedString(record.maidName),
   employerName: toTrimmedString(record.employerName),
-  caseReferenceNumber:
-    toTrimmedString(record.caseReferenceNumber) ||
-    toTrimmedString(record.refCode) ||
-    fallbackRefCode,
+  caseReferenceNumber: toTrimmedString(record.caseReferenceNumber),
   contractDate: toTrimmedString(record.contractDate),
   serviceFee: toTrimmedString(record.serviceFee),
   placementFee: toTrimmedString(record.placementFee),
@@ -2132,6 +2130,55 @@ const saveContractImportRecords = async (
 
   bustAppDataCache();
   return (result as { employers?: Array<{ refCode?: string; caseReferenceNumber?: string }> }).employers ?? [];
+};
+
+const saveEmployerContractFast = async (
+  env: Bindings,
+  agencyId: number,
+  existingRefCode: string | null,
+  payload: EmployerContractImportInput & {
+    employer?: Record<string, unknown>;
+    documents?: Array<{ category?: string; fileUrl?: string; fileName?: string }>;
+  },
+) => {
+  const supabase = getSupabaseAppDataConfig(env);
+  if (!supabase || !isNormalizedSupabaseEnabled(env)) return null;
+
+  let result: {
+    employer?: EmployerContractRecord;
+    employmentContract?: EmploymentContractRecord;
+  } | null;
+  try {
+    result = await callSupabaseRpc(
+      supabase,
+      "save_helped_employer_contract_fast",
+      {
+        p_app_id: supabase.rowId,
+        p_agency_id: agencyId,
+        p_existing_ref_code: existingRefCode,
+        p_payload: payload,
+      },
+      AbortSignal.timeout(20_000),
+      { statementTimeoutMs: 15_000 },
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/\(404\):.*PGRST202|could not find the function .*schema cache/i.test(message)) {
+      return null;
+    }
+    if (/EMPLOYER_CONTRACT_NOT_FOUND|\(404\):.*P0002/i.test(message)) {
+      throw new Error("Contract not found. Reload the contract and try again.", { cause: error });
+    }
+    throw error;
+  }
+
+  const savedEmployer = result?.employer;
+  const savedContract = result?.employmentContract;
+  if (!savedEmployer?.refCode || !savedContract?.refCode) {
+    throw new Error("Contract save could not be confirmed");
+  }
+  bustAppDataCache();
+  return { employer: savedEmployer, employmentContract: savedContract };
 };
 
 const isNormalizedSupabaseEnabled = (
@@ -3575,7 +3622,7 @@ const saveData = async (env: Bindings, data: AppData) => {
         return;
       } catch (error) {
         console.error("Normalized Supabase save failed", error);
-        throw new Error("Normalized application data could not be saved right now");
+        throw new Error("Normalized application data could not be saved right now", { cause: error });
       }
     }
     await saveDataToSupabase(supabase, data);
@@ -4245,6 +4292,9 @@ const safeApi =
       console.error("API handler error", c.req.method, c.req.path, error);
       const message =
         error instanceof Error ? error.message : "Internal Server Error";
+      if (/marketing_message_deliveries/i.test(message) && /PGRST205|PGRST204|schema cache|could not find the table|relation .* does not exist/i.test(message)) {
+        return jsonError("Campaign email tracking is not installed. Run supabase/20261108_marketing_message_deliveries.sql in the Supabase SQL Editor, wait for the schema cache to refresh, then retry.", 503);
+      }
       if (/deployment_tasks/i.test(message) && /PGRST205|schema cache|could not find the table/i.test(message)) {
         return jsonError("The deployment checklist database is not installed yet. Apply supabase/20261031_deployment_tasks.sql, then retry.", 503);
       }
@@ -5133,14 +5183,21 @@ const buildAtsScore = (
   documents: AtsDocumentRecord[],
 ): AtsScoreRecord => {
   const experience = Math.min(profile.yearsOfExperience * 12, 100);
+  const answers = profile.fdwFormData ?? {};
+  const answerOrLegacyRating = (answer: unknown, legacyRating: number) => {
+    const response = toTrimmedString(answer);
+    if (response === "Yes") return 5;
+    if (response === "No") return 0;
+    return Math.max(0, Math.min(5, Number(legacyRating) || 0));
+  };
   const skillRatings = [
-    profile.childcareExperience,
-    profile.newbornCareExperience,
-    profile.elderlyCareExperience,
-    profile.disabledCareExperience,
-    profile.housekeepingExperience,
-    profile.petCareExperience,
-  ].map((rating) => Math.max(0, Math.min(5, Number(rating) || 0)));
+    answerOrLegacyRating(answers.canCareInfants, Math.max(profile.childcareExperience, profile.newbornCareExperience)),
+    answerOrLegacyRating(answers.canCareElderly, profile.elderlyCareExperience),
+    answerOrLegacyRating(answers.canCareDisabled, profile.disabledCareExperience),
+    answerOrLegacyRating(answers.canDoHousework, profile.housekeepingExperience),
+    answerOrLegacyRating(answers.canCook, profile.cookingSkills.length ? 3 : 0),
+    Math.max(0, Math.min(5, Number(profile.petCareExperience) || 0)),
+  ];
   const skillMatch = Math.round(
     (skillRatings.reduce((total, rating) => total + rating, 0) / (skillRatings.length * 5)) * 100,
   );
@@ -5168,13 +5225,14 @@ const buildAtsScore = (
   if (profile.yearsOfExperience >= 3) strengths.push("Experienced applicant");
   if (profile.languageSkills.length >= 2) strengths.push("Speaks multiple languages");
   if (
+    profile.fdwFormData?.canCareInfants === "Yes" ||
     profile.childcareExperience >= 4 ||
     profile.newbornCareExperience >= 4
   ) {
     strengths.push("High self-reported childcare skill rating");
   }
-  if (profile.elderlyCareExperience >= 4) {
-    strengths.push("High self-reported elderly-care skill rating");
+  if (profile.fdwFormData?.canCareElderly === "Yes" || profile.elderlyCareExperience >= 4) {
+    strengths.push("Self-reported ability to care for elderly people");
   }
   if (profile.cookingSkills.length >= 2) {
     strengths.push("Cooking skills listed");
@@ -5630,8 +5688,15 @@ const parseAtsFormData = async (env: Bindings, formData: FormData) => {
     "dietaryRestrictions",
     "foodPreference",
     "foodPreferenceOther",
+    "otherIllnesses",
     "restDayPreference",
     "otherRemarksA3",
+    "canCareInfants",
+    "canCareElderly",
+    "canCareDisabled",
+    "canDoHousework",
+    "canCook",
+    "otherSkills",
     "hasReferral",
     "referralSource",
     "referralCode",
@@ -5682,6 +5747,23 @@ const parseAtsFormData = async (env: Bindings, formData: FormData) => {
       : {};
   } catch {
     fdwFormData.languageProficiencies = {};
+  }
+  try {
+    const submittedIllnesses = JSON.parse(toTrimmedString(formData.get("pastIllnesses")) || "{}");
+    const allowedIllnesses = ["mentalIllness", "epilepsy", "asthma", "diabetes", "hypertension", "tuberculosis", "heartDisease", "malaria", "operations"];
+    fdwFormData.pastIllnesses = submittedIllnesses && typeof submittedIllnesses === "object" && !Array.isArray(submittedIllnesses)
+      ? Object.fromEntries(allowedIllnesses.filter((key) => submittedIllnesses[key] === "Yes" || submittedIllnesses[key] === "No").map((key) => [key, submittedIllnesses[key]]))
+      : {};
+  } catch {
+    fdwFormData.pastIllnesses = {};
+  }
+  const requiredIllnesses = ["mentalIllness", "epilepsy", "asthma", "diabetes", "hypertension", "tuberculosis", "heartDisease", "malaria", "operations"];
+  if (requiredIllnesses.some((key) => !["Yes", "No"].includes(String((fdwFormData.pastIllnesses as Record<string, unknown>)[key] ?? "")))) {
+    throw new Error("Please answer Yes or No for each listed past or existing illness.");
+  }
+  const requiredSkillAnswers = ["canCareInfants", "canCareElderly", "canCareDisabled", "canDoHousework", "canCook"];
+  if (requiredSkillAnswers.some((key) => !["Yes", "No"].includes(toTrimmedString(fdwFormData[key])))) {
+    throw new Error("Please answer Yes or No for each FDW skill question.");
   }
 
   const applicationId = randomId("ats-app");
@@ -5919,22 +6001,28 @@ const sendEmailViaResend = async (
     return { ok: false as const, error: "RESEND_NOT_CONFIGURED" as const };
   }
 
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${apiKey}`,
-      "content-type": "application/json",
-      ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
-    },
-    body: JSON.stringify({
-      from,
-      to,
-      subject,
-      text,
-      ...(html ? { html } : {}),
-      ...(attachments?.length ? { attachments } : {}),
-    }),
-  });
+  let response: Response;
+  try {
+    response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        "content-type": "application/json",
+        ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+      },
+      body: JSON.stringify({
+        from,
+        to,
+        subject,
+        text,
+        ...(html ? { html } : {}),
+        ...(attachments?.length ? { attachments } : {}),
+      }),
+    });
+  } catch (error) {
+    console.error("Resend email request failed", errMsg(error));
+    return { ok: false as const, error: "RESEND_NETWORK_ERROR" as const };
+  }
 
   if (!response.ok) {
     const body = await response.text().catch(() => "");
@@ -6558,17 +6646,48 @@ const createHiddenApplicantMaidDraft = async (
     : (form.workedInSingapore === true || toTrimmedString(form.workedInSingapore).toLowerCase() === "yes")
       ? "Ex-Singapore maid"
       : "New maid";
-  const area = (years: unknown, note = "") => {
-    const yearsValue = toNumericValue(years);
-    if (!yearsValue && !note.trim()) return undefined;
-    return { willing: true, experience: yearsValue > 0 || Boolean(note.trim()), yearsOfExperience: yearsValue ? String(yearsValue) : "", note, evaluation: note || "N.A." };
+  const area = (answer: unknown, rating: unknown, note = "") => {
+    const willing = toTrimmedString(answer).toLowerCase() === "yes";
+    const ratingValue = Math.max(0, Math.min(5, toNumericValue(rating)));
+    return {
+      willing,
+      experience: willing && (ratingValue > 0 || Boolean(note.trim())),
+      yearsOfExperience: "",
+      rating: ratingValue || null,
+      note,
+      evaluation: ratingValue ? `${ratingValue}/5${note ? ` - ${note}` : ""}` : note || "N.A.",
+    };
   };
   const workAreaNotes: Record<string, string> = {};
   const childrenAges = toTrimmedString(form.childrenAges);
   const cookingSkills = profile.cookingSkills.join(", ");
-  if (childrenAges) workAreaNotes["Care of infants/children"] = childrenAges;
-  if (cookingSkills) workAreaNotes.Cooking = cookingSkills;
+  const careChildrenNotes = [childrenAges, form.sgInfantsChildrenAssessment, form.overseasInfantsChildrenAssessment].map(toTrimmedString).filter(Boolean).join("; ");
+  const elderlyNotes = [form.sgElderlyAssessment, form.overseasElderlyAssessment].map(toTrimmedString).filter(Boolean).join("; ");
+  const disabledNotes = [form.sgDisabledAssessment, form.overseasDisabledAssessment].map(toTrimmedString).filter(Boolean).join("; ");
+  const houseworkNotes = [form.sgHouseworkAssessment, form.overseasHouseworkAssessment].map(toTrimmedString).filter(Boolean).join("; ");
+  const cookingNotes = [cookingSkills, form.sgCookingAssessment, form.overseasCookingAssessment].map(toTrimmedString).filter(Boolean).join("; ");
+  const otherSkillNotes = [form.otherSkills, form.sgOtherSkills, form.sgOtherSkillsAssessment, form.overseasOtherSkills, form.overseasOtherSkillsAssessment].map(toTrimmedString).filter(Boolean).join("; ");
+  if (careChildrenNotes) workAreaNotes["Care of infants/children"] = careChildrenNotes;
+  if (elderlyNotes) workAreaNotes["Care of elderly"] = elderlyNotes;
+  if (disabledNotes) workAreaNotes["Care of disabled"] = disabledNotes;
+  if (houseworkNotes) workAreaNotes["General housework"] = houseworkNotes;
+  if (cookingNotes) workAreaNotes.Cooking = cookingNotes;
   if (profile.languageSkills.length) workAreaNotes["Language abilities (spoken)"] = profile.languageSkills.join(", ");
+  if (otherSkillNotes) workAreaNotes["Other skills, if any"] = otherSkillNotes;
+  const rawRestDayPreference = toTrimmedString(form.restDayPreference);
+  const restDayCount = rawRestDayPreference.match(/^\d+/)?.[0] ?? rawRestDayPreference;
+  const illnessAnswers = form.pastIllnesses && typeof form.pastIllnesses === "object" ? form.pastIllnesses as Record<string, unknown> : {};
+  const pastIllnesses = {
+    mentalIllness: illnessAnswers.mentalIllness === "Yes",
+    epilepsy: illnessAnswers.epilepsy === "Yes",
+    asthma: illnessAnswers.asthma === "Yes",
+    diabetes: illnessAnswers.diabetes === "Yes",
+    hypertension: illnessAnswers.hypertension === "Yes",
+    tuberculosis: illnessAnswers.tuberculosis === "Yes",
+    heartDisease: illnessAnswers.heartDisease === "Yes",
+    malaria: illnessAnswers.malaria === "Yes",
+    operations: illnessAnswers.operations === "Yes",
+  };
   const intakeDetails = Object.entries(form)
     .filter(([key, value]) => key !== "languageProficiencies" && value !== "" && value !== null && value !== undefined && value !== false)
     .map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`);
@@ -6599,21 +6718,23 @@ const createHiddenApplicantMaidDraft = async (
     maritalStatus: profile.maritalStatus,
     numberOfChildren: toNumericValue(form.numberOfChildren, 0),
     numberOfSiblings: toNumericValue(form.numberOfSiblings, 0),
-    homeAddress: [form.residentialAddressLine1, form.residentialAddressLine2].map(toTrimmedString).filter(Boolean).join(", ") || profile.address,
+    homeAddress: [form.residentialAddressLine1, form.residentialAddressLine2].map(toTrimmedString).filter(Boolean).join(", "),
     airportRepatriation: toTrimmedString(form.repatriationPort),
     educationLevel: toTrimmedString(form.educationLevel),
     languageSkills: languages,
     employmentHistory: workHistory,
     workAreas: {
-      ...(area(profile.childcareExperience || profile.newbornCareExperience, childrenAges) ? { "Care of infants/children": area(profile.childcareExperience || profile.newbornCareExperience, childrenAges) } : {}),
-      ...(area(profile.elderlyCareExperience) ? { "Care of elderly": area(profile.elderlyCareExperience) } : {}),
-      ...(area(profile.disabledCareExperience) ? { "Care of disabled": area(profile.disabledCareExperience) } : {}),
-      ...(area(profile.housekeepingExperience) ? { "General housework": area(profile.housekeepingExperience) } : {}),
-      ...(area(0, cookingSkills) ? { Cooking: area(0, cookingSkills) } : {}),
-      ...(area(0, profile.languageSkills.join(", ")) ? { "Language abilities (spoken)": area(0, profile.languageSkills.join(", ")) } : {}),
+      "Care of infants/children": area(form.canCareInfants, Math.max(profile.childcareExperience, profile.newbornCareExperience), careChildrenNotes),
+      "Care of elderly": area(form.canCareElderly, profile.elderlyCareExperience, elderlyNotes),
+      "Care of disabled": area(form.canCareDisabled, profile.disabledCareExperience, disabledNotes),
+      "General housework": area(form.canDoHousework, profile.housekeepingExperience, houseworkNotes),
+      Cooking: area(form.canCook, 0, cookingNotes),
+      "Language abilities (spoken)": area(profile.languageSkills.length ? "Yes" : "No", 0, profile.languageSkills.join(", ")),
+      ...(otherSkillNotes ? { "Other skills, if any": area("Yes", 0, otherSkillNotes) } : {}),
     },
     skillsPreferences: {
-      offDaysPerMonth: toTrimmedString(form.restDayPreference),
+      offDaysPerMonth: restDayCount,
+      availabilityRemark: toTrimmedString(form.otherRemarksA3),
       sgExperience: form.workedInSingapore === true || toTrimmedString(form.workedInSingapore).toLowerCase() === "yes",
       workAreaNotes,
       privateInfo,
@@ -6628,7 +6749,9 @@ const createHiddenApplicantMaidDraft = async (
       physicalDisabilities: toTrimmedString(form.physicalDisabilities),
       dietaryRestrictions: toTrimmedString(form.dietaryRestrictions),
       foodHandlingPreferences: toTrimmedString(form.foodPreferenceOther || form.foodPreference),
-      otherRemarks: [form.otherRemarksA3, form.otherRemarksE, form.medicalConditions].map(toTrimmedString).filter(Boolean).join("\n\n"),
+      pastIllnesses,
+      otherIllnesses: [form.otherIllnesses, form.medicalConditions ? `Details: ${toTrimmedString(form.medicalConditions)}` : ""].map(toTrimmedString).filter(Boolean).join("\n"),
+      otherRemarks: toTrimmedString(form.otherRemarksE),
     },
     agencyContact: {
       phone: profile.contactNumber,
@@ -7630,7 +7753,45 @@ app.post("/api/events/applications/:applicationId/document-review", async (c) =>
       .sort((a, b) => a.type === "passport_photo" ? -1 : b.type === "passport_photo" ? 1 : 0)
       .slice(0, 2)
       .map((document) => document.url);
-    const languageSkills = Object.fromEntries(profile.languageSkills.map((language) => [language, "Not Assessed"]));
+    const languageAnswers = form.languageProficiencies && typeof form.languageProficiencies === "object" ? form.languageProficiencies as Record<string, unknown> : {};
+    const languageSkills = Object.fromEntries(profile.languageSkills.map((language) => {
+      const rating = toTrimmedString(languageAnswers[language]);
+      return [language, ["Zero", "Poor", "Little", "Fair", "Good"].includes(rating) ? rating : "Not Assessed"];
+    }));
+    const workAreaNotes: Record<string, string> = {};
+    const workNote = (...values: unknown[]) => values.map(toTrimmedString).filter(Boolean).join("; ");
+    const childNotes = workNote(form.childrenAges, form.sgInfantsChildrenAssessment, form.overseasInfantsChildrenAssessment);
+    const elderlyNotes = workNote(form.sgElderlyAssessment, form.overseasElderlyAssessment);
+    const disabledNotes = workNote(form.sgDisabledAssessment, form.overseasDisabledAssessment);
+    const houseworkNotes = workNote(form.sgHouseworkAssessment, form.overseasHouseworkAssessment);
+    const cookingNotes = workNote(profile.cookingSkills.join(", "), form.sgCookingAssessment, form.overseasCookingAssessment);
+    const otherSkillNotes = workNote(form.otherSkills, form.sgOtherSkills, form.sgOtherSkillsAssessment, form.overseasOtherSkills, form.overseasOtherSkillsAssessment);
+    if (childNotes) workAreaNotes["Care of infants/children"] = childNotes;
+    if (elderlyNotes) workAreaNotes["Care of elderly"] = elderlyNotes;
+    if (disabledNotes) workAreaNotes["Care of disabled"] = disabledNotes;
+    if (houseworkNotes) workAreaNotes["General housework"] = houseworkNotes;
+    if (cookingNotes) workAreaNotes.Cooking = cookingNotes;
+    if (profile.languageSkills.length) workAreaNotes["Language abilities (spoken)"] = profile.languageSkills.join(", ");
+    if (otherSkillNotes) workAreaNotes["Other skills, if any"] = otherSkillNotes;
+    const workArea = (answer: unknown, rating: unknown, note: string) => {
+      const willing = toTrimmedString(answer).toLowerCase() === "yes";
+      const ratingValue = Math.max(0, Math.min(5, toNumericValue(rating)));
+      return { willing, experience: willing && (ratingValue > 0 || Boolean(note)), yearsOfExperience: "", rating: ratingValue || null, note, evaluation: ratingValue ? `${ratingValue}/5${note ? ` - ${note}` : ""}` : note || "N.A." };
+    };
+    const rawRestDayPreference = toTrimmedString(form.restDayPreference);
+    const restDayCount = rawRestDayPreference.match(/^\d+/)?.[0] ?? rawRestDayPreference;
+    const illnessAnswers = form.pastIllnesses && typeof form.pastIllnesses === "object" ? form.pastIllnesses as Record<string, unknown> : {};
+    const pastIllnesses = {
+      mentalIllness: illnessAnswers.mentalIllness === "Yes",
+      epilepsy: illnessAnswers.epilepsy === "Yes",
+      asthma: illnessAnswers.asthma === "Yes",
+      diabetes: illnessAnswers.diabetes === "Yes",
+      hypertension: illnessAnswers.hypertension === "Yes",
+      tuberculosis: illnessAnswers.tuberculosis === "Yes",
+      heartDisease: illnessAnswers.heartDisease === "Yes",
+      malaria: illnessAnswers.malaria === "Yes",
+      operations: illnessAnswers.operations === "Yes",
+    };
     const employmentPreference = profile.employmentPreference.toLowerCase();
     const maidType = employmentPreference.includes("transfer")
       ? "Transfer maid"
@@ -7657,6 +7818,36 @@ app.post("/api/events/applications/:applicationId/document-review", async (c) =>
       educationLevel: toTrimmedString(form.educationLevel),
       languageSkills,
       employmentHistory: normalizeApplicantEmploymentHistory(profile),
+      workAreas: {
+        "Care of infants/children": workArea(form.canCareInfants, Math.max(profile.childcareExperience, profile.newbornCareExperience), childNotes),
+        "Care of elderly": workArea(form.canCareElderly, profile.elderlyCareExperience, elderlyNotes),
+        "Care of disabled": workArea(form.canCareDisabled, profile.disabledCareExperience, disabledNotes),
+        "General housework": workArea(form.canDoHousework, profile.housekeepingExperience, houseworkNotes),
+        Cooking: workArea(form.canCook, 0, cookingNotes),
+        "Language abilities (spoken)": workArea(profile.languageSkills.length ? "Yes" : "No", 0, profile.languageSkills.join(", ")),
+        ...(otherSkillNotes ? { "Other skills, if any": workArea("Yes", 0, otherSkillNotes) } : {}),
+      },
+      skillsPreferences: {
+        offDaysPerMonth: restDayCount,
+        availabilityRemark: toTrimmedString(form.otherRemarksA3),
+        sgExperience: form.workedInSingapore === true || toTrimmedString(form.workedInSingapore).toLowerCase() === "yes",
+        workAreaNotes,
+      },
+      introduction: {
+        agesOfChildren: toTrimmedString(form.childrenAges),
+        allergies: toTrimmedString(form.allergies),
+        physicalDisabilities: toTrimmedString(form.physicalDisabilities),
+        dietaryRestrictions: toTrimmedString(form.dietaryRestrictions),
+        foodHandlingPreferences: toTrimmedString(form.foodPreferenceOther || form.foodPreference),
+        pastIllnesses,
+        otherIllnesses: [form.otherIllnesses, form.medicalConditions ? `Details: ${toTrimmedString(form.medicalConditions)}` : ""].map(toTrimmedString).filter(Boolean).join("\n"),
+        otherRemarks: toTrimmedString(form.otherRemarksE),
+      },
+      agencyContact: {
+        phone: profile.contactNumber,
+        homeCountryContactNumber: toTrimmedString(form.homeCountryContactNumber),
+      },
+      videoDataUrl: (data.ats.documents[applicationId] ?? []).find((document) => document.type === "video")?.url ?? "",
       photoDataUrls: identityPhotoUrls,
       photoDataUrl: identityPhotoUrls[0] ?? "",
       isPublic: publicProfileConsent,
@@ -11825,6 +12016,13 @@ const compareReferenceCodes = (left: string | undefined, right: string | undefin
     sensitivity: "base",
   });
 
+const isEmployerRecordIdConflict = (error: unknown) => {
+  for (let current: unknown = error; current instanceof Error; current = (current as Error & { cause?: unknown }).cause) {
+    if (/23505|duplicate key/i.test(current.message) && /helped_employers_pkey|helped_employers/i.test(current.message)) return true;
+  }
+  return false;
+};
+
 app.get(
   "/api/employers",
   requireAgencyAdminAuth,
@@ -12070,7 +12268,7 @@ const createEmployerContractInData = (
   const sourceAgency = input.agency && typeof input.agency === "object" ? input.agency : {};
   const agency = {
     ...sourceAgency,
-    caseReferenceNumber: toTrimmedString(sourceAgency.caseReferenceNumber) || refCode,
+    caseReferenceNumber: toTrimmedString(sourceAgency.caseReferenceNumber),
   };
   const createdAt = now();
   const employerRecord: EmployerContractRecord = {
@@ -12127,7 +12325,7 @@ app.post(
     for (const [index, contract] of contracts.entries()) {
       const employerName = toTrimmedString(contract.employer?.name);
       const caseReference = toTrimmedString(contract.agency?.caseReferenceNumber);
-      if (!employerName || !caseReference) {
+      if (!employerName || !caseReference || /^0+$/.test(caseReference)) {
         return c.json({ error: `Contract ${index + 1} is missing Employer Name or Case Reference Number.` }, 400);
       }
     }
@@ -12229,10 +12427,56 @@ app.post(
     if (!employerName) {
       return c.json({ error: "employer.name is required" }, 400);
     }
+    const realCaseReference = toTrimmedString(
+      (agencyPayload as { caseReferenceNumber?: unknown }).caseReferenceNumber,
+    );
+    if (!realCaseReference || /^0+$/.test(realCaseReference)) {
+      return c.json({ error: "Enter the real reference printed on the contract. The 00000 template placeholder cannot be saved." }, 400);
+    }
 
-    const data = await loadData(c.env);
     const admin = c.get("agencyAdmin") as AgencyAdminRecord;
     const existingRefCode = toTrimmedString(body.existingRefCode);
+
+    const directSave = await saveEmployerContractFast(
+      c.env,
+      admin.agencyId,
+      existingRefCode || null,
+      {
+        maid: maidPayload,
+        agency: agencyPayload,
+        employer: employerPayload,
+        spouse: body.spouse,
+        familyMembers: body.familyMembers,
+        notificationDate: body.notificationDate,
+        documents: body.documents,
+      },
+    );
+    if (directSave) {
+      return c.json({
+        employer: directSave.employer,
+        employmentContract: {
+          refCode: directSave.employer.refCode,
+          caseReferenceNumber: toTrimmedString(
+            (directSave.employer.agency as { caseReferenceNumber?: unknown }).caseReferenceNumber,
+          ),
+          contractDate: toTrimmedString(
+            (directSave.employer.agency as { contractDate?: unknown }).contractDate,
+          ),
+          serviceFee: toTrimmedString(
+            (directSave.employer.agency as { serviceFee?: unknown }).serviceFee,
+          ),
+          placementFee: toTrimmedString(
+            (directSave.employer.agency as { placementFee?: unknown }).placementFee,
+          ),
+          agencyWitness: toTrimmedString(
+            (directSave.employer.agency as { agencyWitness?: unknown }).agencyWitness,
+          ),
+        },
+      });
+    }
+
+    const data = await loadData(c.env);
+    const originalData = cloneJson(data);
     const existingIndex = existingRefCode
       ? data.employers.findIndex(
           (item) => item.refCode === existingRefCode && (item.agencyId ?? 1) === admin.agencyId,
@@ -12252,10 +12496,7 @@ app.post(
     }
     const normalizedAgency = {
       ...agencyPayload,
-      caseReferenceNumber:
-        toTrimmedString(
-          (agencyPayload as { caseReferenceNumber?: unknown }).caseReferenceNumber,
-        ) || refCode,
+      caseReferenceNumber: realCaseReference,
     };
 
     const employerRecord: EmployerContractRecord = {
@@ -12354,27 +12595,100 @@ app.post(
         employmentContractRecord;
     }
 
-    await saveData(c.env, data);
+    let savePayload = data;
+    let saveBase = originalData;
+    let savedEmployer = employerRecord;
+    let savedContract = employmentContractRecord;
+    const supabase = getSupabaseAppDataConfig(c.env);
+
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await saveData(c.env, savePayload);
+        break;
+      } catch (error) {
+        if (
+          !supabase ||
+          !isNormalizedSupabaseEnabled(c.env) ||
+          !isEmployerRecordIdConflict(error) ||
+          attempt >= 2
+        ) {
+          throw error;
+        }
+
+        // A second Worker may have created a contract from the same snapshot
+        // and allocated the same record ID. Rebase this write on the latest
+        // database snapshot, then allocate a fresh ID for this new contract.
+        const latest = await loadDataFromSupabaseNormalized(supabase);
+        const candidate = cloneJson(savePayload);
+
+        if (existingIndex === -1) {
+          const nextEmployerId = Math.max(
+            latest.counters.employers,
+            ...latest.employers.map((item) => Number(item.id) || 0),
+          ) + 1;
+          const nextContractId = Math.max(
+            latest.counters.employmentContracts,
+            ...latest.employmentContracts.map((item) => Number(item.id) || 0),
+          ) + 1;
+          const nextRefCode = formatEmployerRefCode(nextEmployerId);
+          const staleEmployerId = savedEmployer.id;
+          const staleEmployerRefCode = savedEmployer.refCode;
+          const staleContractId = savedContract.id;
+          const staleContractRefCode = savedContract.refCode;
+          savedEmployer = {
+            ...savedEmployer,
+            id: nextEmployerId,
+            refCode: nextRefCode,
+          };
+          savedContract = {
+            ...savedContract,
+            id: nextContractId,
+            refCode: nextRefCode,
+            employerRefCode: nextRefCode,
+            employerId: nextEmployerId,
+          };
+          candidate.employers = candidate.employers.filter(
+            (item) => item.id !== staleEmployerId || item.refCode !== staleEmployerRefCode,
+          );
+          candidate.employmentContracts = candidate.employmentContracts.filter(
+            (item) => item.id !== staleContractId || item.refCode !== staleContractRefCode,
+          );
+          candidate.employers.unshift(savedEmployer);
+          candidate.employmentContracts.unshift(savedContract);
+        }
+
+        savePayload = mergeAppDataWithBase(saveBase, candidate, latest);
+        savePayload.counters.employers = Math.max(
+          savePayload.counters.employers,
+          savedEmployer.id + 1,
+        );
+        savePayload.counters.employmentContracts = Math.max(
+          savePayload.counters.employmentContracts,
+          savedContract.id + 1,
+        );
+        saveBase = latest;
+      }
+    }
 
     return c.json({
-      employer: employerRecord,
+      employer: savedEmployer,
       employmentContract: {
-        refCode: employerRecord.refCode,
+        refCode: savedEmployer.refCode,
         caseReferenceNumber: toTrimmedString(
-          (employerRecord.agency as { caseReferenceNumber?: unknown })
+          (savedEmployer.agency as { caseReferenceNumber?: unknown })
             .caseReferenceNumber,
         ),
         contractDate: toTrimmedString(
-          (employerRecord.agency as { contractDate?: unknown }).contractDate,
+          (savedEmployer.agency as { contractDate?: unknown }).contractDate,
         ),
         serviceFee: toTrimmedString(
-          (employerRecord.agency as { serviceFee?: unknown }).serviceFee,
+          (savedEmployer.agency as { serviceFee?: unknown }).serviceFee,
         ),
         placementFee: toTrimmedString(
-          (employerRecord.agency as { placementFee?: unknown }).placementFee,
+          (savedEmployer.agency as { placementFee?: unknown }).placementFee,
         ),
         agencyWitness: toTrimmedString(
-          (employerRecord.agency as { agencyWitness?: unknown }).agencyWitness,
+          (savedEmployer.agency as { agencyWitness?: unknown }).agencyWitness,
         ),
       },
     });
@@ -12533,6 +12847,388 @@ app.get(
     });
   }),
 );
+
+type EmployerDocumentEmailAccess = {
+  agencyId: number;
+  refCode: string;
+  email: string;
+  ownerEmail: string;
+  ownerName: string;
+  files: Array<{ name: string; fileUrl: string }>;
+  expiresAt: number;
+  codeHash: string;
+  codeExpiresAt: number;
+  codeSentAt: number;
+  attempts: number;
+  grantHash: string;
+  grantExpiresAt: number;
+  acknowledgedAt: number;
+  acknowledgementVersion: string;
+  ownerApprovalStatus: "not_requested" | "pending" | "approved" | "rejected";
+  ownerApprovalTokenHash: string;
+  ownerApprovalExpiresAt: number;
+  ownerApprovedAt: number;
+};
+
+const employerDocumentAccessKey = (tokenHash: string) => `employer-document-access:${tokenHash}`;
+const employerDocumentOwnerApprovalKey = (approvalTokenHash: string) => `employer-document-owner-approval:${approvalTokenHash}`;
+const randomBase64UrlToken = (size = 32) => {
+  const bytes = crypto.getRandomValues(new Uint8Array(size));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+};
+const isEmployerDocumentToken = (token: string) => /^[A-Za-z0-9_-]{40,60}$/.test(token);
+const readEmployerDocumentAccess = async (env: Bindings, token: string) => {
+  if (!env.APP_DATA || !isEmployerDocumentToken(token)) return null;
+  const tokenHash = await sha256Hex(token);
+  const raw = await env.APP_DATA.get(employerDocumentAccessKey(tokenHash));
+  if (!raw) return null;
+  try {
+    const access = JSON.parse(raw) as EmployerDocumentEmailAccess;
+    return access.expiresAt > Date.now() ? { tokenHash, access } : null;
+  } catch {
+    return null;
+  }
+};
+const saveEmployerDocumentAccess = async (env: Bindings, tokenHash: string, access: EmployerDocumentEmailAccess) => {
+  if (!env.APP_DATA) throw new Error("Employer document access storage is not configured");
+  const ttl = Math.max(60, Math.ceil((access.expiresAt - Date.now()) / 1000));
+  await env.APP_DATA.put(employerDocumentAccessKey(tokenHash), JSON.stringify(access), { expirationTtl: ttl });
+};
+const sendEmployerDocumentOtp = async (env: Bindings, tokenHash: string, access: EmployerDocumentEmailAccess) => {
+  if (access.codeSentAt && Date.now() - access.codeSentAt < 60_000) return "throttled" as const;
+  const code = generateSixDigitCode();
+  access.codeHash = await sha256Hex(`${tokenHash}:${code}`);
+  access.codeExpiresAt = Date.now() + 10 * 60_000;
+  access.codeSentAt = Date.now();
+  access.attempts = 0;
+  access.grantHash = "";
+  access.grantExpiresAt = 0;
+  access.acknowledgedAt = 0;
+  access.acknowledgementVersion = "";
+  await saveEmployerDocumentAccess(env, tokenHash, access);
+  const sent = await sendEmailViaResend(
+    env,
+    access.email,
+    "Your one time password for employer documents",
+    `Your one time password is ${code}. It expires in 10 minutes. If you did not request this code, you can ignore this email.`,
+    undefined,
+    `<p>Your one time password is:</p><p style="font-size:28px;font-weight:bold;letter-spacing:6px">${code}</p><p>It expires in 10 minutes. If you did not request this code, you can ignore this email.</p>`,
+  );
+  if (!sent.ok) {
+    access.codeHash = "";
+    access.codeExpiresAt = 0;
+    access.codeSentAt = 0;
+    await saveEmployerDocumentAccess(env, tokenHash, access);
+    return "failed" as const;
+  }
+  return "sent" as const;
+};
+
+app.post(
+  "/api/employer-contract-files/email/:refCode",
+  requireAgencyAdminAuth,
+  canManageAgencyRecords,
+  safeApi(async (c) => {
+    const admin = c.get("agencyAdmin") as AgencyAdminRecord | undefined;
+    if (!admin) return c.json({ error: "Unauthorized" }, 401);
+    const refCode = toTrimmedString(c.req.param("refCode"));
+    const body = await parseBody<{ fileUrls?: unknown }>(c.req.raw);
+    const fileUrls = Array.isArray(body?.fileUrls)
+      ? [...new Set(body.fileUrls.map((value) => toTrimmedString(value)).filter(Boolean))]
+      : [];
+    if (!fileUrls.length || fileUrls.length > 10) {
+      return c.json({ error: "Select between 1 and 10 documents." }, 400);
+    }
+    if (!c.env.APP_DATA) return c.json({ error: "Secure document access is not configured." }, 503);
+
+    const data = await loadData(c.env, { readOnly: true });
+    const contract = data.employers.find(
+      (record) => record.refCode === refCode && (record.agencyId ?? 1) === admin.agencyId,
+    );
+    if (!contract) return c.json({ error: "Employer contract not found." }, 404);
+    const toEmail = toTrimmedString(contract.employer?.email);
+    if (!EMAIL_PATTERN.test(toEmail)) {
+      return c.json({ error: "Add a valid employer email address and save the contract first." }, 400);
+    }
+    const ownerEmail = "employer@rinzinagency.com";
+    if (!EMAIL_PATTERN.test(ownerEmail)) {
+      return c.json({ error: "Set the agency owner's email in Agency Profile before sharing documents." }, 400);
+    }
+    const selected = fileUrls.map((fileUrl) => {
+      const document = contract.documents.find((item) => item.fileUrl === fileUrl);
+      const parsed = parseEmployerContractStorageReference(fileUrl);
+      if (!document || !parsed || parsed.agencyId !== admin.agencyId) return null;
+      return { name: document.fileName, fileUrl };
+    });
+    if (selected.some((item) => !item)) {
+      return c.json({ error: "One or more selected documents do not belong to this employer contract." }, 404);
+    }
+
+    const token = randomBase64UrlToken();
+    const tokenHash = await sha256Hex(token);
+    const expiresAt = Date.now() + 7 * 24 * 60 * 60_000;
+    const access: EmployerDocumentEmailAccess = {
+      agencyId: admin.agencyId,
+      refCode,
+      email: toEmail,
+      ownerEmail,
+      ownerName: toTrimmedString(data.companyProfile?.contact_person) || "Agency owner",
+      files: selected.filter((item): item is { name: string; fileUrl: string } => Boolean(item)),
+      expiresAt,
+      codeHash: "",
+      codeExpiresAt: 0,
+      codeSentAt: 0,
+      attempts: 0,
+      grantHash: "",
+      grantExpiresAt: 0,
+      acknowledgedAt: 0,
+      acknowledgementVersion: "",
+      ownerApprovalStatus: "not_requested",
+      ownerApprovalTokenHash: "",
+      ownerApprovalExpiresAt: 0,
+      ownerApprovedAt: 0,
+    };
+    await saveEmployerDocumentAccess(c.env, tokenHash, access);
+
+    const linkBase = (c.env.APP_PUBLIC_URL || "https://rinzinagency.com").replace(/\/$/, "");
+    const accessUrl = `${linkBase}/employer-documents/${token}`;
+    const employerName = toTrimmedString(contract.employer?.name) || "Employer";
+    const agencyName = toTrimmedString(contract.agency?.name) || "At The Agency";
+    const escapeHtml = (value: string) => value.replace(/[&<>\"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" })[character] || character);
+    const sent = await sendEmailViaResend(
+      c.env,
+      toEmail,
+      `Documents for your employment contract ${refCode}`,
+      `Dear ${employerName},\n\nYour documents for employment contract ${refCode} are ready. Open this secure link to request a one time password and download them:\n${accessUrl}\n\nThe agency owner must approve the request before the one time password is sent to this email address. The link expires in 7 days.\n\nRegards,\n${agencyName}`,
+      undefined,
+      `<p>Dear ${escapeHtml(employerName)},</p><p>Your documents for employment contract ${escapeHtml(refCode)} are ready.</p><div style="background:#b6e8f2;padding:24px;border-radius:14px"><strong>Secure document access</strong><p>Click below to request a one time password (OTP). The agency owner must approve the request before the code is sent to this email address.</p><p><a href="${escapeHtml(accessUrl)}" style="color:#1646bd;font-weight:700">Access via OTP</a></p></div><p>The link expires in 7 days.</p><p>For any enquiries, please contact ${escapeHtml(agencyName)}.</p><p>Regards,<br />${escapeHtml(agencyName)}</p>`,
+    );
+    if (!sent.ok) {
+      await c.env.APP_DATA.delete(employerDocumentAccessKey(tokenHash));
+      return c.json({ error: sent.error === "RESEND_NOT_CONFIGURED" ? "Email delivery is not configured. Contact your administrator." : "The email service could not send this message. Please try again." }, 502);
+    }
+    return c.json({ message: `Secure OTP access link sent to ${toEmail}.` });
+  }),
+);
+
+app.post("/api/public/employer-documents/:token/send-code", safeApi(async (c) => {
+  const token = c.req.param("token");
+  const found = await readEmployerDocumentAccess(c.env, token);
+  if (!found) return c.json({ error: "This document link is invalid or expired." }, 404);
+  const { tokenHash, access } = found;
+  if (access.ownerApprovalStatus === "rejected") {
+    return c.json({ error: "The agency owner did not approve this document request. Contact the agency for help." }, 403);
+  }
+  if (access.ownerApprovedAt > 0) {
+    const otpResult = await sendEmployerDocumentOtp(c.env, tokenHash, access);
+    if (otpResult === "throttled") return c.json({ error: "A code was just sent. Please wait a minute before requesting another." }, 429);
+    if (otpResult === "failed") return c.json({ error: "Could not send the one time password. Please try again later." }, 502);
+    const emailHint = access.email.replace(/^(.).+(@.*)$/, "$1••••$2");
+    return c.json({ message: "A one time password was sent to the employer email address.", emailHint, otpSent: true });
+  }
+  if (access.ownerApprovalStatus === "pending" && access.ownerApprovalExpiresAt > Date.now()) {
+    return c.json({ approvalPending: true, message: "The agency owner must approve this request before an OTP can be sent." }, 202);
+  }
+  if (!c.env.APP_DATA) return c.json({ error: "Owner approval storage is not configured." }, 503);
+
+  const approvalToken = randomBase64UrlToken();
+  const approvalTokenHash = await sha256Hex(approvalToken);
+  access.ownerApprovalStatus = "pending";
+  access.ownerApprovalTokenHash = approvalTokenHash;
+  access.ownerApprovalExpiresAt = Date.now() + 24 * 60 * 60_000;
+  await c.env.APP_DATA.put(employerDocumentOwnerApprovalKey(approvalTokenHash), tokenHash, { expirationTtl: 24 * 60 * 60 });
+  await saveEmployerDocumentAccess(c.env, tokenHash, access);
+  const linkBase = (c.env.APP_PUBLIC_URL || "https://rinzinagency.com").replace(/\/$/, "");
+  const approvalUrl = `${linkBase}/employer-document-approval/${approvalToken}`;
+  const emailHint = access.email.replace(/^(.).+(@.*)$/, "$1••••$2");
+  const escapeHtml = (value: string) => value.replace(/[&<>\"]/g, "");
+  const filesText = access.files.map((file) => `- ${file.name}`).join("\n");
+  const filesHtml = access.files.map((file) => `<li>${escapeHtml(file.name)}</li>`).join("");
+  const ownerEmail = await sendEmailViaResend(
+    c.env,
+    access.ownerEmail,
+    `Approval required before employer OTP — contract ${access.refCode}`,
+    `Dear ${access.ownerName},\n\nThe employer at ${emailHint} requested OTP access to ${access.files.length} document(s) for contract ${access.refCode}. Review and approve the request before an OTP is sent to the employer:\n${approvalUrl}\n\nDocuments:\n${filesText}\n\nThis approval link expires in 24 hours.\n\nAt The Agency`,
+    undefined,
+    `<p>Dear ${escapeHtml(access.ownerName)},</p><p>The employer at <strong>${emailHint}</strong> requested access to ${access.files.length} document(s) for contract <strong>${escapeHtml(access.refCode)}</strong>.</p><p>Review and approve the request before an OTP is sent to the employer:</p><ul>${filesHtml}</ul><p><a href="${approvalUrl}" style="background:#047857;color:#fff;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:700">Review and approve</a></p><p>This approval link expires in 24 hours.</p>`,
+  );
+  if (!ownerEmail.ok) {
+    access.ownerApprovalStatus = "not_requested";
+    access.ownerApprovalTokenHash = "";
+    access.ownerApprovalExpiresAt = 0;
+    await saveEmployerDocumentAccess(c.env, tokenHash, access);
+    await c.env.APP_DATA.delete(employerDocumentOwnerApprovalKey(approvalTokenHash));
+    return c.json({ error: "Could not request agency owner approval. Please contact the agency." }, 502);
+  }
+  return c.json({ approvalPending: true, message: "The agency owner must approve this request before an OTP can be sent." }, 202);
+
+}));
+
+app.get("/api/public/employer-documents/:token/status", safeApi(async (c) => {
+  const found = await readEmployerDocumentAccess(c.env, c.req.param("token"));
+  if (!found) return c.json({ error: "This document link is invalid or expired." }, 404);
+  const { access } = found;
+  const otpSent = access.ownerApprovedAt > 0 && access.codeHash !== "" && access.codeExpiresAt > Date.now();
+  return c.json({
+    approvalPending: access.ownerApprovalStatus === "pending" && access.ownerApprovalExpiresAt > Date.now(),
+    ownerRejected: access.ownerApprovalStatus === "rejected",
+    otpSent,
+    emailHint: access.email.replace(/^(.).+(@.*)$/, "$1••••$2"),
+  });
+}));
+
+const readOwnerApproval = async (env: Bindings, approvalToken: string) => {
+  if (!env.APP_DATA || !isEmployerDocumentToken(approvalToken)) return null;
+  const approvalTokenHash = await sha256Hex(approvalToken);
+  const tokenHash = await env.APP_DATA.get(employerDocumentOwnerApprovalKey(approvalTokenHash));
+  if (!tokenHash) return null;
+  const raw = await env.APP_DATA.get(employerDocumentAccessKey(tokenHash));
+  if (!raw) return null;
+  try {
+    const access = JSON.parse(raw) as EmployerDocumentEmailAccess;
+    if (access.ownerApprovalStatus !== "pending" || access.ownerApprovalTokenHash !== approvalTokenHash || access.ownerApprovalExpiresAt <= Date.now()) return null;
+    return { approvalTokenHash, tokenHash, access };
+  } catch {
+    return null;
+  }
+};
+
+app.get("/api/public/employer-document-approval/:token", safeApi(async (c) => {
+  const found = await readOwnerApproval(c.env, c.req.param("token"));
+  if (!found) return c.json({ error: "This owner approval link is invalid or expired." }, 404);
+  const { access } = found;
+  return c.json({
+    refCode: access.refCode,
+    employerEmailHint: access.email.replace(/^(.).+(@.*)$/, "$1••••$2"),
+    files: access.files.map((file) => file.name),
+    expiresAt: access.ownerApprovalExpiresAt,
+  });
+}));
+
+app.post("/api/public/employer-document-approval/:token/approve", safeApi(async (c) => {
+  const found = await readOwnerApproval(c.env, c.req.param("token"));
+  if (!found) return c.json({ error: "This owner approval link is invalid or expired." }, 404);
+  const { approvalTokenHash, tokenHash, access } = found;
+  access.ownerApprovalStatus = "approved";
+  access.ownerApprovedAt = Date.now();
+  access.ownerApprovalTokenHash = "";
+  access.ownerApprovalExpiresAt = 0;
+  await saveEmployerDocumentAccess(c.env, tokenHash, access);
+  await c.env.APP_DATA?.delete(employerDocumentOwnerApprovalKey(approvalTokenHash));
+  const otpResult = await sendEmployerDocumentOtp(c.env, tokenHash, access);
+  if (otpResult === "failed") return c.json({ approved: true, otpSent: false, error: "Approval was recorded, but the OTP email could not be sent. The employer can retry the OTP request." }, 502);
+  if (otpResult === "throttled") return c.json({ approved: true, otpSent: false, error: "Approval was recorded. Please wait before resending the OTP." }, 429);
+  return c.json({ approved: true, otpSent: true, message: "Approved. The OTP has been sent to the employer." });
+}));
+
+app.post("/api/public/employer-document-approval/:token/reject", safeApi(async (c) => {
+  const found = await readOwnerApproval(c.env, c.req.param("token"));
+  if (!found) return c.json({ error: "This owner approval link is invalid or expired." }, 404);
+  const { approvalTokenHash, tokenHash, access } = found;
+  access.ownerApprovalStatus = "rejected";
+  access.ownerApprovalTokenHash = "";
+  access.ownerApprovalExpiresAt = 0;
+  await saveEmployerDocumentAccess(c.env, tokenHash, access);
+  await c.env.APP_DATA?.delete(employerDocumentOwnerApprovalKey(approvalTokenHash));
+  return c.json({ rejected: true, message: "The document request was declined. No OTP was sent." });
+}));
+
+app.post("/api/public/employer-documents/:token/verify", safeApi(async (c) => {
+  const token = c.req.param("token");
+  const body = await parseBody<{ code?: unknown }>(c.req.raw);
+  const code = toTrimmedString(body?.code);
+  if (!isEmployerDocumentToken(token) || !/^\d{6}$/.test(code)) {
+    return c.json({ error: "Enter the 6 digit one time password." }, 400);
+  }
+  const found = await readEmployerDocumentAccess(c.env, token);
+  if (!found) return c.json({ error: "This document link is invalid or expired." }, 404);
+  const { tokenHash, access } = found;
+  if (!access.ownerApprovedAt) {
+    return c.json({ error: "The agency owner must approve this document request before an OTP can be verified." }, 403);
+  }
+  if (!access.codeHash || access.codeExpiresAt <= Date.now()) {
+    return c.json({ error: "The one time password expired. Request a new one." }, 400);
+  }
+  if (access.attempts >= 5) {
+    return c.json({ error: "Too many incorrect attempts. Request a new code in a minute." }, 429);
+  }
+  if (await sha256Hex(`${tokenHash}:${code}`) !== access.codeHash) {
+    access.attempts += 1;
+    await saveEmployerDocumentAccess(c.env, tokenHash, access);
+    return c.json({ error: "The one time password is incorrect." }, 400);
+  }
+  const grant = randomBase64UrlToken();
+  access.codeHash = "";
+  access.codeExpiresAt = 0;
+  access.grantHash = await sha256Hex(`${tokenHash}:${grant}`);
+  access.grantExpiresAt = Date.now() + 5 * 60_000;
+  access.acknowledgedAt = 0;
+  access.acknowledgementVersion = "";
+  await saveEmployerDocumentAccess(c.env, tokenHash, access);
+  return c.json({ grant });
+}));
+
+app.post("/api/public/employer-documents/:token/download", safeApi(async (c) => {
+  const token = c.req.param("token");
+  const body = await parseBody<{ grant?: unknown; acknowledged?: unknown }>(c.req.raw);
+  const grant = toTrimmedString(body?.grant);
+  if (body?.acknowledged !== true) {
+    return c.json({ error: "Please acknowledge the document confidentiality notice before downloading." }, 400);
+  }
+  if (!isEmployerDocumentToken(token) || !isEmployerDocumentToken(grant)) {
+    return c.json({ error: "A valid verification is required." }, 400);
+  }
+  const found = await readEmployerDocumentAccess(c.env, token);
+  if (!found) return c.json({ error: "This document link is invalid or expired." }, 404);
+  const { tokenHash, access } = found;
+  if (!access.ownerApprovedAt) {
+    return c.json({ error: "The agency owner must approve this document request before files can be accessed." }, 403);
+  }
+  if (!access.grantHash || access.grantExpiresAt <= Date.now() || await sha256Hex(`${tokenHash}:${grant}`) !== access.grantHash) {
+    return c.json({ error: "Verify the one time password before downloading." }, 403);
+  }
+  access.acknowledgedAt = Date.now();
+  access.acknowledgementVersion = "employer-document-confidentiality-v1";
+  await saveEmployerDocumentAccess(c.env, tokenHash, access);
+
+  const storageConfig = getSupabaseStorageConfig(c.env);
+  if (!storageConfig) return c.json({ error: "File storage is not configured." }, 503);
+  const zip = new JSZip();
+  let totalBytes = 0;
+  for (const document of access.files) {
+    const parsed = parseEmployerContractStorageReference(document.fileUrl);
+    if (!parsed || parsed.agencyId !== access.agencyId) return c.json({ error: "One or more documents are no longer available." }, 404);
+    const encodedPath = parsed.objectPath.split("/").map(encodeURIComponent).join("/");
+    const response = await fetch(
+      `${storageConfig.baseUrl}/storage/v1/object/${encodeURIComponent(EMPLOYER_CONTRACT_BUCKET)}/${encodedPath}`,
+      { headers: supabaseStorageHeaders(storageConfig) },
+    );
+    if (!response.ok) return c.json({ error: "One or more documents are no longer available." }, 404);
+    const bytes = await response.arrayBuffer();
+    totalBytes += bytes.byteLength;
+    if (!bytes.byteLength || totalBytes > 25 * 1024 * 1024) {
+      return c.json({ error: "Selected documents exceed the 25 MB secure download limit. Please send fewer documents at a time." }, 413);
+    }
+    const safeName = document.name.replace(/[\\/\r\n]+/g, "_").slice(0, 180) || "document";
+    zip.file(safeName, bytes);
+  }
+  const archive = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE", compressionOptions: { level: 3 } });
+  access.grantHash = "";
+  access.grantExpiresAt = 0;
+  await saveEmployerDocumentAccess(c.env, tokenHash, access);
+  const safeRef = access.refCode.replace(/[^A-Za-z0-9_-]/g, "_");
+  return new Response(archive, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/zip",
+      "Content-Disposition": `attachment; filename="employer-documents-${safeRef}.zip"`,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}));
 
 app.delete("/api/employers", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
   const admin = c.get("agencyAdmin") as AgencyAdminRecord | undefined;
@@ -22204,7 +22900,7 @@ app.get(
 // ─── Direct-marketing supporting types ───────────────────────────────────────
 
 type DmContact = { id: string; name: string; phone: string; email: string; source: string };
-type DmMessage = { contactId: string; contactName: string; contactPhone: string; contactEmail: string; contactSource: string; message: string; emailHtml?: string; whatsappLink: string; charCount: number; whatsappReady: boolean };
+type DmMessage = { contactId: string; contactName: string; contactPhone: string; contactEmail: string; emailConsent: boolean; contactSource: string; message: string; emailHtml?: string; whatsappLink: string; charCount: number; whatsappReady: boolean };
 type DmCampaign = { id: string; agencyId: number; goal: string; tone: string; audienceType: string; maidReferences: string[]; messageTemplate: string; subject: string; messages: DmMessage[]; contactCount: number; whatsappReadyCount: number; emailOnlyCount: number; generatedAt: string; aiUsed: boolean };
 type DmCampaignSummary = Omit<DmCampaign, "messages" | "messageTemplate">;
 type DmOpportunity = { id: string; triggerType: string; title: string; reasoning: string; goal: string; tone: string; audienceType: string; maidReferences: string[]; estimatedReach: number; priority: string; detectedAt: string };
@@ -22462,7 +23158,7 @@ const buildDmCampaign = async (
   const messages: DmMessage[] = eligibleContacts.map((contact) => {
     const msg = template.replace(/\{\{name\}\}/g, contact.name).replace(/\{\{agencyPhone\}\}/g, agencyPhone || agencyName);
     const waLink = contact.whatsappConsent ? buildWhatsAppLinkMarketing(contact.phone, msg) : "";
-    return { contactId: contact.id, contactName: contact.name, contactPhone: contact.whatsappConsent ? contact.phone : "", contactEmail: contact.emailConsent ? contact.email : "", contactSource: contact.source, message: msg, emailHtml: buildMarketingEmailHtml(msg, featured, baseUrl), whatsappLink: waLink, charCount: msg.length, whatsappReady: Boolean(contact.whatsappConsent && contact.phone?.trim()) };
+    return { contactId: contact.id, contactName: contact.name, contactPhone: contact.whatsappConsent ? contact.phone : "", contactEmail: contact.emailConsent ? contact.email : "", emailConsent: contact.emailConsent, contactSource: contact.source, message: msg, emailHtml: buildMarketingEmailHtml(msg, featured, baseUrl), whatsappLink: waLink, charCount: msg.length, whatsappReady: Boolean(contact.whatsappConsent && contact.phone?.trim()) };
   });
   return {
     id: crypto.randomUUID(),
@@ -22505,6 +23201,22 @@ const claimSupabaseMarketingEmail = async (config: SupabaseAppDataConfig, agency
   const row = existing[0];
   if (!row) throw new Error("Campaign email delivery state could not be read");
   if (row.status === "SENT") return { state: "sent" as const, attempts: row.attempts };
+  if (row.status === "SENDING") {
+    const leaseExpired = Boolean(row.lease_expires_at && Date.parse(row.lease_expires_at) <= Date.now());
+    if (!leaseExpired || !row.lease_expires_at) return { state: "in_progress" as const, attempts: row.attempts };
+    const expiredLease = row.lease_expires_at;
+    const reclaimParams = new URLSearchParams({
+      agency_id: `eq.${agencyId}`, campaign_id: `eq.${campaignId}`, contact_id: `eq.${contactId}`,
+      channel: "eq.email", status: "eq.SENDING", lease_expires_at: `eq.${expiredLease}`,
+    });
+    const reclaim = await fetch(`${config.baseUrl}/rest/v1/marketing_message_deliveries?${reclaimParams}`, {
+      method: "PATCH", headers: supabaseHeaders(config, { "content-type": "application/json", prefer: "return=representation" }),
+      body: JSON.stringify({ attempts: row.attempts + 1, lease_expires_at: new Date(Date.now() + 15 * 60_000).toISOString(), last_error: "Recovered expired send lease", updated_at: now() }),
+    });
+    if (!reclaim.ok) throw new Error(`Unable to recover expired campaign email delivery (${reclaim.status}): ${await readSupabaseError(reclaim)}`);
+    const reclaimed = await reclaim.json() as Array<{ attempts: number }>;
+    return reclaimed.length ? { state: "claimed" as const, attempts: row.attempts + 1 } : { state: "in_progress" as const, attempts: row.attempts };
+  }
   if (row.status !== "FAILED") return { state: "in_progress" as const, attempts: row.attempts };
   const params = new URLSearchParams({ agency_id: `eq.${agencyId}`, campaign_id: `eq.${campaignId}`, contact_id: `eq.${contactId}`, channel: "eq.email", status: `eq.${row.status}` });
   const retry = await fetch(`${config.baseUrl}/rest/v1/marketing_message_deliveries?${params}`, {
@@ -22610,9 +23322,25 @@ app.post("/api/ai/direct-marketing/send-email", requireAgencyAdminAuth, requireA
   if (campaign.agencyId !== admin.agencyId || campaign.id !== campaignId) return c.json({ error: "Campaign not found" }, 404);
   const message = campaign.messages.find((item) => item.contactId === contactId);
   if (!message?.contactEmail) return c.json({ error: "This campaign has no email recipient for that contact" }, 404);
-  const consent = await getMarketingConsentFlags(config, admin.agencyId, [{ id: contactId, name: message.contactName, phone: "", email: message.contactEmail, source: message.contactSource }]);
+  let consent: Awaited<ReturnType<typeof getMarketingConsentFlags>>;
+  try {
+    consent = await getMarketingConsentFlags(config, admin.agencyId, [{ id: contactId, name: message.contactName, phone: "", email: message.contactEmail, source: message.contactSource }]);
+  } catch (error) {
+    console.error("Campaign email consent check failed", errMsg(error));
+    return c.json({ error: "Email permission could not be verified. No email was sent; try again shortly." }, 503);
+  }
   if (!consent[0]?.emailConsent) return c.json({ error: "This contact no longer has active email marketing consent" }, 403);
-  const claim = await claimSupabaseMarketingEmail(config, admin.agencyId, campaignId, contactId);
+  let claim: Awaited<ReturnType<typeof claimSupabaseMarketingEmail>>;
+  try {
+    claim = await claimSupabaseMarketingEmail(config, admin.agencyId, campaignId, contactId);
+  } catch (error) {
+    const detail = errMsg(error);
+    console.error("Campaign email delivery claim failed", detail);
+    if (/marketing_message_deliveries/i.test(detail) && /PGRST205|PGRST204|schema cache|could not find the table|relation .* does not exist/i.test(detail)) {
+      return c.json({ error: "Campaign email tracking is not installed. Run supabase/20261108_marketing_message_deliveries.sql in Supabase, wait for the schema cache to refresh, then retry." }, 503);
+    }
+    return c.json({ error: "Campaign email delivery is temporarily unavailable. No email was sent; try again shortly." }, 503);
+  }
   if (claim.state === "sent") return c.json({ error: "This campaign email was already sent to this contact" }, 409);
   if (claim.state === "in_progress") return c.json({ error: "This campaign email is sending or its result is uncertain. Check the email provider before retrying." }, 409);
 
@@ -22622,29 +23350,38 @@ app.post("/api/ai/direct-marketing/send-email", requireAgencyAdminAuth, requireA
     event_type: "marketing.email.approved", agency_id: admin.agencyId, campaign_id: campaignId, contact_ref_hash: contactRefHash,
   }).catch((error) => console.error("Campaign email approval event could not be queued", errMsg(error))));
   const idempotencyKey = `campaign-email/${await sha256Hex(`${admin.agencyId}:${campaignId}:${contactId}`)}`;
-  const emailData = await loadData(c.env, { readOnly: true });
-  const campaignMaids = emailData?.maids.filter((maid) => maid.agencyId === admin.agencyId && maid.isPublic) ?? [];
-  const campaignMaidRefs = Array.isArray(campaign.maidReferences) ? campaign.maidReferences : [];
-  const emailMaids = campaignMaidRefs.length
-    ? campaignMaids.filter((maid) => campaignMaidRefs.includes(maid.referenceCode))
-    : campaignMaids;
-  const featuredEmailMaids = emailMaids.slice(0, 3);
-  const emailAttachments: ResendEmailAttachment[] = [];
-  const logoAttachment = imageDataUrlAttachment(emailData.companyProfile?.logo_data_url || "", "agency-logo", "agency-logo");
-  if (logoAttachment) emailAttachments.push(logoAttachment);
-  const photoResults = await Promise.all(featuredEmailMaids.map((maid, index) => getMarketingPhotoAttachment(c.env, maid, index)));
-  const photoCids = new Map<string, string>();
-  photoResults.forEach((attachment, index) => {
-    if (!attachment) return;
-    emailAttachments.push(attachment);
-    photoCids.set(featuredEmailMaids[index].referenceCode, attachment.content_id);
-  });
-  const emailHtml = buildMarketingEmailHtml(
-    message.message,
-    featuredEmailMaids,
-    new URL(c.req.url).origin,
-    { logoCid: logoAttachment?.content_id, photoCids },
-  );
+  let emailHtml: string;
+  let emailAttachments: ResendEmailAttachment[];
+  try {
+    const emailData = await loadData(c.env, { readOnly: true });
+    const campaignMaids = emailData?.maids.filter((maid) => maid.agencyId === admin.agencyId && maid.isPublic) ?? [];
+    const campaignMaidRefs = Array.isArray(campaign.maidReferences) ? campaign.maidReferences : [];
+    const emailMaids = campaignMaidRefs.length
+      ? campaignMaids.filter((maid) => campaignMaidRefs.includes(maid.referenceCode))
+      : campaignMaids;
+    const featuredEmailMaids = emailMaids.slice(0, 3);
+    emailAttachments = [];
+    const logoAttachment = imageDataUrlAttachment(emailData?.companyProfile?.logo_data_url || "", "agency-logo", "agency-logo");
+    if (logoAttachment) emailAttachments.push(logoAttachment);
+    const photoResults = await Promise.all(featuredEmailMaids.map((maid, index) => getMarketingPhotoAttachment(c.env, maid, index)));
+    const photoCids = new Map<string, string>();
+    photoResults.forEach((attachment, index) => {
+      if (!attachment) return;
+      emailAttachments.push(attachment);
+      photoCids.set(featuredEmailMaids[index].referenceCode, attachment.content_id);
+    });
+    emailHtml = buildMarketingEmailHtml(
+      message.message,
+      featuredEmailMaids,
+      new URL(c.req.url).origin,
+      { logoCid: logoAttachment?.content_id, photoCids },
+    );
+  } catch (error) {
+    console.error("Campaign email content preparation failed", errMsg(error));
+    await updateSupabaseMarketingEmail(config, admin.agencyId, campaignId, contactId, "FAILED", "CONTENT_PREPARATION_FAILED")
+      .catch((updateError) => console.error("Could not record campaign email preparation failure", errMsg(updateError)));
+    return c.json({ error: "Campaign email could not be prepared. No email was sent; try again shortly." }, 503);
+  }
   const result = await sendEmailViaResend(c.env, message.contactEmail, campaign.subject, message.message, idempotencyKey, emailHtml, emailAttachments);
   if (!result.ok) {
     await updateSupabaseMarketingEmail(config, admin.agencyId, campaignId, contactId, "FAILED", result.error)
@@ -22655,12 +23392,18 @@ app.post("/api/ai/direct-marketing/send-email", requireAgencyAdminAuth, requireA
     return c.json({ error: "Email provider could not accept the message" }, 502);
   }
 
-  const statusResponse = await updateSupabaseMarketingEmail(config, admin.agencyId, campaignId, contactId, "SENT");
-  if (!statusResponse.ok) console.error("Email provider accepted the campaign send but delivery status could not be saved", statusResponse.status);
+  let trackingSaved = false;
+  try {
+    const statusResponse = await updateSupabaseMarketingEmail(config, admin.agencyId, campaignId, contactId, "SENT");
+    trackingSaved = statusResponse.ok;
+    if (!statusResponse.ok) console.error("Email provider accepted the campaign send but delivery status could not be saved", statusResponse.status);
+  } catch (error) {
+    console.error("Email provider accepted the campaign send but delivery status could not be saved", errMsg(error));
+  }
   if (hook) runChatBackgroundTask(c, enqueueMakeWebhookEvent(c.env, "marketing_campaign_event", `campaign-email:${campaignId}:${contactRefHash}:sent`, admin.agencyId, {
     event_type: "marketing.email.sent", agency_id: admin.agencyId, campaign_id: campaignId, contact_ref_hash: contactRefHash,
   }).catch((error) => console.error("Campaign email sent event could not be queued", errMsg(error))));
-  return c.json({ ok: true, trackingPending: !statusResponse.ok });
+  return c.json({ ok: true, trackingPending: !trackingSaved });
 }));
 
 app.get(

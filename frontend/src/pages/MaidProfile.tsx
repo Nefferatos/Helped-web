@@ -257,6 +257,12 @@ const availabilityRemarkItems = [
   },
 ] as const;
 
+const pastIllnessDisplayName: Record<string, string> = {
+  mentalIllness: "(I) Mental illness", epilepsy: "(II) Epilepsy", asthma: "(III) Asthma",
+  diabetes: "(IV) Diabetes", hypertension: "(V) Hypertension", tuberculosis: "(VI) Tuberculosis",
+  heartDisease: "(VII) Heart disease", malaria: "(VIII) Malaria", operations: "(IX) Operations",
+};
+
 const fixedLanguageKeyMap = [
   { label: "ENGLISH", keys: ["English"] },
   { label: "MANDARIN/CHINESE dialect", keys: ["Mandarin/Chinese-Dialect", "Mandarin / Chinese Dialect", "Mandarin/Chinese Dialect", "Mandarin"] },
@@ -1337,7 +1343,7 @@ const MaidProfilePage = () => {
                 <div className="grid gap-2 sm:grid-cols-2">
                   {Object.entries(pastIllnesses).map(([illness, value]) => (
                     <div key={illness} className="flex items-center justify-between gap-3 text-sm">
-                      <span className="text-black">{illness}</span>
+                      <span className="text-black">{pastIllnessDisplayName[illness] ?? illness}</span>
                       <YesNoBadge yes={Boolean(value)} />
                     </div>
                   ))}

@@ -87,6 +87,17 @@ const pastIllnessKeys = [
   "(VIII) Malaria",
   "(IX) Operations",
 ] as const;
+const pastIllnessStorageKey: Record<(typeof pastIllnessKeys)[number], string> = {
+  "(I) Mental illness": "mentalIllness",
+  "(II) Epilepsy": "epilepsy",
+  "(III) Asthma": "asthma",
+  "(IV) Diabetes": "diabetes",
+  "(V) Hypertension": "hypertension",
+  "(VI) Tuberculosis": "tuberculosis",
+  "(VII) Heart disease": "heartDisease",
+  "(VIII) Malaria": "malaria",
+  "(IX) Operations": "operations",
+};
 
 const employmentCountries = [
   { value: "", label: "Select Country", disabled: true },
@@ -321,14 +332,23 @@ const toIntroduction = (value: unknown): IntroductionForm => {
   const obj = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
   const pastIllnesses = toBooleanRecord(obj.pastIllnesses);
   const legacyMap: Record<string, (typeof pastIllnessKeys)[number]> = {
+    mentalIllness: "(I) Mental illness",
     "Mental illness": "(I) Mental illness",
+    epilepsy: "(II) Epilepsy",
     Epilepsy: "(II) Epilepsy",
+    asthma: "(III) Asthma",
     Asthma: "(III) Asthma",
+    diabetes: "(IV) Diabetes",
     Diabetes: "(IV) Diabetes",
+    hypertension: "(V) Hypertension",
     Hypertension: "(V) Hypertension",
+    tuberculosis: "(VI) Tuberculosis",
     Tuberculosis: "(VI) Tuberculosis",
+    heartDisease: "(VII) Heart disease",
     "Heart disease": "(VII) Heart disease",
+    malaria: "(VIII) Malaria",
     Malaria: "(VIII) Malaria",
+    operations: "(IX) Operations",
     Operations: "(IX) Operations",
   };
   for (const [legacy, next] of Object.entries(legacyMap)) {
@@ -1363,7 +1383,7 @@ const ProfileTab = ({ form, setForm, onSave, onSaveAndClose, isSaving }: TabProp
                               ...p,
                               introduction: {
                                 ...p.introduction,
-                                pastIllnesses: { ...p.introduction.pastIllnesses, [key]: next },
+                                pastIllnesses: { ...p.introduction.pastIllnesses, [key]: next, [pastIllnessStorageKey[key]]: next },
                               },
                             }
                           : p,
@@ -1373,7 +1393,7 @@ const ProfileTab = ({ form, setForm, onSave, onSaveAndClose, isSaving }: TabProp
                 </div>
               ))}
               <div className="flex items-center gap-3 py-2.5">
-                <span className="text-sm text-slate-700">(X) Others:</span>
+                <span className="text-sm text-slate-700">(X) Other illnesses / medical details:</span>
                 <StyledInput
                   className="w-40 h-9"
                   value={form.introduction.otherIllnesses}
@@ -2289,6 +2309,26 @@ const EditMaid = ({ popup = false }: { popup?: boolean }) => {
 
     try {
       setIsSaving(true);
+
+      // Catch a reference-code collision before sending the full FDW profile.
+      // The server still enforces uniqueness to cover concurrent edits.
+      if (payload.referenceCode !== refCode) {
+        const referenceCheck = await fetch(
+          `/api/maids/${encodeURIComponent(payload.referenceCode)}`,
+          { headers: { ...getAgencyAdminAuthHeaders() } },
+        );
+        const referenceData = (await referenceCheck.json().catch(() => ({}))) as {
+          error?: string;
+          maid?: { id?: number };
+        };
+        if (referenceCheck.ok && referenceData.maid?.id !== maid.id) {
+          throw new Error("Reference code already exists");
+        }
+        if (!referenceCheck.ok && referenceCheck.status !== 404) {
+          throw new Error(referenceData.error || "Could not verify the reference code. Please try again.");
+        }
+      }
+
       const response = await fetch(`/api/maids/${encodeURIComponent(refCode)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
@@ -2302,10 +2342,34 @@ const EditMaid = ({ popup = false }: { popup?: boolean }) => {
       setMaid(data.maid);
       setForm(buildFormState(data.maid));
 
+      // The edit page is addressed by reference code. Keep the address in sync
+      // after changing it, otherwise a refresh (or reopening the page) looks up
+      // the old code and incorrectly reports that the maid is missing.
+      const referenceCodeChanged = data.maid.referenceCode !== refCode;
+      if (referenceCodeChanged && !closeAfterSave) {
+        navigate(adminPath(
+          popup
+            ? `/maid/${encodeURIComponent(data.maid.referenceCode)}/edit-popup`
+            : `/maid/${encodeURIComponent(data.maid.referenceCode)}/edit`,
+        ), { replace: true });
+      }
+
       if (closeAfterSave) {
         toast.success("Maid profile updated successfully");
         if (popup) {
+          const updatedProfilePath = adminPath(
+            `/maid/${encodeURIComponent(data.maid.referenceCode)}`,
+          );
+          try {
+            if (window.opener && !window.opener.closed) {
+              window.opener.location.replace(updatedProfilePath);
+            }
+          } catch {
+            // The edit itself is already saved; the popup can still show the
+            // updated profile if the opener is no longer accessible.
+          }
           window.close();
+          if (!window.closed) navigate(updatedProfilePath, { replace: true });
           return;
         }
         navigate(adminPath(`/maid/${encodeURIComponent(data.maid.referenceCode)}`));

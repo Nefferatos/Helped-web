@@ -584,14 +584,13 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     const selected = uploadedDocuments.filter((file) => selectedDocs.has(docKey(file)));
     if (!refCode || isCreateMode) { toast.error("Save the employer contract before emailing documents."); return; }
     if (!selected.length) { toast.error("Select at least one document to email."); return; }
-    const fileIds = selected.map((file) => file.url.match(/\/api\/employer-files\/(\d+)\/(?:view|download)/)?.[1]);
-    if (fileIds.some((id) => !id)) { toast.error("One or more selected documents must be uploaded again before emailing."); return; }
+    const fileUrls = selected.map((file) => file.url);
     setIsSendingDocuments(true);
     try {
       const response = await fetch(`/api/employer-contract-files/email/${encodeURIComponent(refCode)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
-        body: JSON.stringify({ fileIds }),
+        body: JSON.stringify({ fileUrls }),
       });
       const result = await response.json().catch(() => ({})) as { error?: string; message?: string };
       if (!response.ok) throw new Error(result.error || "Could not email the selected documents.");
@@ -743,7 +742,8 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
         if (r.agency) {
           const a = r.agency as Record<string, unknown>;
           const norm = normalizeEmploymentDateParts(toText(a.dateOfEmployment));
-          setAgency((p) => ({ ...p, ...(r.agency as Record<string, unknown>), dateOfEmploymentDay: toText(a.dateOfEmploymentDay) || norm.day, dateOfEmploymentMonth: toText(a.dateOfEmploymentMonth) || norm.month, dateOfEmploymentYear: toText(a.dateOfEmploymentYear) || norm.year }));
+          const caseReferenceNumber = toText(a.caseReferenceNumber).trim();
+          setAgency((p) => ({ ...p, ...(r.agency as Record<string, unknown>), caseReferenceNumber: /^0+$/.test(caseReferenceNumber) ? "" : caseReferenceNumber, dateOfEmploymentDay: toText(a.dateOfEmploymentDay) || norm.day, dateOfEmploymentMonth: toText(a.dateOfEmploymentMonth) || norm.month, dateOfEmploymentYear: toText(a.dateOfEmploymentYear) || norm.year }));
         }
         if (r.employer) {
           const e = r.employer as Record<string, unknown>;
@@ -851,6 +851,10 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const submitContract = async () => {
     if (isSubmitting) return;
     if (!employer.name.trim()) { toast.error("Employer name is required"); return; }
+    if (!agency.caseReferenceNumber.trim() || /^0+$/.test(agency.caseReferenceNumber.trim())) {
+      toast.error("Enter the real reference printed on the contract. The 00000 template placeholder is not valid.");
+      return;
+    }
     try {
       setIsSubmitting(true);
 
@@ -866,7 +870,6 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
 
       const body = {
         existingRefCode: refCode || null,
-        // refCode is the immutable record key; caseReferenceNumber is business data.
         refCode: refCode || null,
         maid: maidPayload,
         agency,
@@ -1194,7 +1197,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
             <Panel title="Agency Information" icon={<Building2 className="h-3.5 w-3.5 text-white" />} color="sky">
               <div className="grid grid-cols-2 gap-x-4 gap-y-3">
                 <Field2 label="Case Reference Number">
-                  <input className={inp} value={agency.caseReferenceNumber} onChange={(e) => setAgency({ ...agency, caseReferenceNumber: e.target.value })} placeholder="e.g. 06583" />
+                  <input className={inp} value={agency.caseReferenceNumber} onChange={(e) => setAgency({ ...agency, caseReferenceNumber: e.target.value })} placeholder="Enter the reference printed on the contract" />
                 </Field2>
                 <Field2 label="Contract Date">
                   <input className={inp} value={agency.contractDate} onChange={(e) => setAgency({ ...agency, contractDate: e.target.value })} placeholder="YYYY-MM-DD" />

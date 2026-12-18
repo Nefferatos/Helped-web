@@ -572,7 +572,7 @@ const EmploymentContracts = () => {
         const contractDate = String(agency.contractDate ?? "");
         return {
           recordRef: String(record.refCode ?? "").trim(),
-          ref: String(agency.caseReferenceNumber ?? record.refCode ?? "").trim(),
+          ref: String(agency.caseReferenceNumber ?? "").trim(),
           date: contractDate || String(record.updatedAt ?? record.createdAt ?? ""),
           employer: String(emp.name ?? ""),
           employerNationality: String(emp.nationality ?? ""),
@@ -1134,7 +1134,7 @@ const EmploymentContracts = () => {
                     {/* Col 1 — Ref */}
                     <div>
                       <span className="inline-block rounded-lg bg-gray-100 px-2.5 py-1 text-[16px] font-bold text-gray-800 font-mono">
-                        {emp.ref}
+                        {emp.ref || "—"}
                       </span>
                     </div>
 

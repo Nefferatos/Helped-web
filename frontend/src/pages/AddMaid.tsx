@@ -240,7 +240,10 @@ const buildAtsPrefill = ({
 
   return {
     fullName: firstNonEmptyString(queryValue("candidateName"), profile.fullName, applicationProfile?.fullName),
-    referenceCode: firstNonEmptyString(queryValue("maidReferenceCode"), queryValue("applicationCode")),
+    // ATS application codes (APP-...) identify applications, not maid profiles.
+    // Only prefill the maid reference when the ATS record already has one;
+    // otherwise staff can enter the agency's proper reference code here.
+    referenceCode: firstNonEmptyString(queryValue("maidReferenceCode")),
     type: mapEmploymentPreferenceToType(
       firstNonEmptyString(queryValue("employmentPreference"), profile.employmentPreference, applicationProfile?.employmentPreference),
       fdw.workedInSingapore === true ? "Yes" : fdw.workedInSingapore,

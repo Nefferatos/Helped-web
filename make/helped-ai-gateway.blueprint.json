@@ -25,11 +25,10 @@
         "reasoningEffort": "low",
         "systemPrompt": "{{1.systemPrompt}}",
         "message": "{{1.userPrompt}}",
-        "threadId": "{{ifempty(1.threadId; concat(\"helped-\"; ifempty(1.scenario; \"general\")))}}",
         "modelConfig": { "recursionLimit": 20, "iterationsFromHistoryCount": "0" },
         "outputType": "text"
       },
-      "metadata": { "designer": { "x": 0, "y": 0 }, "restore": {}, "notes": "Select a Make AI Provider connection after import. The backend supplies the system and user prompts; return only the requested text or JSON." },
+      "metadata": { "designer": { "x": 0, "y": 0 }, "restore": {}, "notes": "Select a Make AI Provider connection after import. Keep the Conversation ID empty because this scenario is confidential. The backend supplies the system and user prompts; return only the requested text or JSON." },
       "tools": []
     },
     {
