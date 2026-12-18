@@ -84,6 +84,11 @@ OPENAI_MODEL = "openai/gpt-4o-mini"
 #   npx wrangler secret put MAKE_PDF_AUTOFILL_WEBHOOK_URL
 #   npx wrangler secret put MAKE_PDF_AUTOFILL_WEBHOOK_TOKEN
 
+# Applicant document review Make webhook authentication (use the same API key
+# configured in the Make Custom Webhook; Worker sends it in x-make-apikey):
+#   npx wrangler secret put MAKE_WEBHOOK_URL_APPLICANT_DOCUMENT_REVIEW
+#   npx wrangler secret put MAKE_APPLICANT_DOCUMENT_REVIEW_API_KEY
+
 # Make.com AI Receptionist — when set, the /api/ai/receptionist endpoint forwards
 # conversations to Make.com's AI Agent instead of calling the AI directly.
 # The Worker remains the secure proxy; Make.com URLs and secrets never reach the browser.

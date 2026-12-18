@@ -10,6 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/sonner";
 import { submitPublicAtsApplication } from "@/lib/ats";
 import { MAID_APPLICATION_DRAFT_KEY, MAID_DRAFT_SOURCE_CHAT } from "@/lib/maidApplicationDraft";
+import { MAID_LANGUAGE_OPTIONS } from "@/lib/maidLanguages";
 import {
   ArrowRight,
   BriefcaseBusiness,
@@ -443,22 +444,7 @@ const educationLevelOptions = [
   "College / Degree (≥13 yrs)",
 ] as const;
 
-const languageOptions = [
-  "English",
-  "Mandarin / Chinese Dialect",
-  "Bahasa Indonesia / Malaysia",
-  "Hindi",
-  "Tamil",
-  "Malayalam",
-  "Telugu",
-  "Karnataka",
-  "Cantonese",
-  "Arabic",
-  "Tagalog",
-  "Burmese",
-  "Khmer",
-  "Thai",
-] as const;
+const languageOptions = MAID_LANGUAGE_OPTIONS.map(({ label }) => label);
 
 const employmentPreferenceOptions = [
   "Transfer (currently in Singapore)",

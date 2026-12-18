@@ -1,0 +1,16 @@
+export const MAID_LANGUAGE_OPTIONS = [
+  { label: "English", key: "English" },
+  { label: "Mandarin / Chinese Dialect", key: "Mandarin/Chinese-Dialect" },
+  { label: "Bahasa Indonesia / Malaysia", key: "Bahasa Indonesia/Malaysia" },
+  { label: "Hindi", key: "Hindi" },
+  { label: "Tamil", key: "Tamil" },
+  { label: "Malayalam", key: "Malayalam" },
+  { label: "Telugu", key: "Telugu" },
+  { label: "Karnataka", key: "Karnataka" },
+  { label: "Cantonese", key: "Cantonese" },
+  { label: "Arabic", key: "Arabic" },
+  { label: "Tagalog", key: "Tagalog" },
+  { label: "Burmese", key: "Burmese" },
+  { label: "Khmer", key: "Khmer" },
+  { label: "Thai", key: "Thai" },
+] as const;

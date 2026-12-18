@@ -14,11 +14,12 @@ import { toast } from "@/components/ui/sonner";
 import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
 import { fetchAtsApplication, type AtsApplicationListItem } from "@/lib/ats";
 import { defaultMaidProfile, getDialCodePrefillForNationality, type MaidProfile } from "@/lib/maids";
+import { MAID_LANGUAGE_OPTIONS } from "@/lib/maidLanguages";
 import { startMaidSaveTask } from "@/lib/maidSaveProgress";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { adminPath } from "@/lib/routes";
-import { compressImage, compressImageFile, getImageSizeInMB } from "@/lib/imageCompression";
-import { createMaidPhotoVariants } from "@/lib/maidPhotoVariants";
+import { compressImage, getImageSizeInMB } from "@/lib/imageCompression";
+import { createMaidPhotoVariants, updateMaidPhotoVariantAt } from "@/lib/maidPhotoVariants";
 import MaidPhotoCropDialog from "@/components/MaidPhotoCropDialog";
 
 import { PdfAutofillBanner } from "./PdfAutofill";
@@ -311,13 +312,6 @@ const mergeMissingStringMap = (current: Record<string, string>, incoming: Record
   });
   return next;
 };
-
-const PHOTO_UPLOAD_OPTIONS = {
-  maxWidth: 1200,
-  maxHeight: 1200,
-  quality: 0.68,
-  maxSizeMB: 0.32,
-} as const;
 
 const mergeMissingUnknownMap = (current: Record<string, unknown>, incoming: Record<string, unknown>) => {
   const next = { ...current };
@@ -1056,12 +1050,6 @@ const AddMaid = () => {
     [],
   );
 
-  const fileToDataUrl = useCallback(async (file: File) => {
-    const originalSize = file.size / 1024 / 1024;
-    const compressed = await compressImageFile(file, PHOTO_UPLOAD_OPTIONS);
-    return compressed;
-  }, []);
-
   const handleUploadPhoto = useCallback(() => {
     setIsManagePhotosOpen(true);
   }, []);
@@ -1137,7 +1125,7 @@ const AddMaid = () => {
   const hasAppliedFrame = Boolean(detectedFramePreset);
 
   const savePhotos = useCallback(
-    async (nextPhotos: string[]) => {
+    async (nextPhotos: string[], changedIndex?: number) => {
       const referenceCode = String(formData.referenceCode || "").trim();
       const cleaned = nextPhotos.filter(Boolean).slice(0, 5);
       if (!referenceCode) {
@@ -1146,9 +1134,16 @@ const AddMaid = () => {
       }
 
       setIsUploadingPhoto(true);
-      setPhotoUploadStage("Optimizing photos…");
+      setPhotoUploadStage(changedIndex === undefined ? "Optimizing photos…" : "Preparing photo…");
       try {
-        const variants = await createMaidPhotoVariants(cleaned);
+        const variants = changedIndex !== undefined
+          ? await updateMaidPhotoVariantAt(
+              cleaned[changedIndex] ?? "",
+              changedIndex,
+              cleaned,
+              formData,
+            )
+          : await createMaidPhotoVariants(cleaned);
         const optimistic: MaidProfile = {
           ...formData,
           referenceCode,
@@ -1189,12 +1184,19 @@ const AddMaid = () => {
       if (!file || isUploadingPhoto) return;
       setIsUploadingPhoto(true);
       setUploadingPhotoSlot(index);
-      setPhotoUploadStage("Preparing image…");
+      setPhotoUploadStage("Reading cropped image…");
       try {
-        const dataUrl = await fileToDataUrl(file);
+        // The crop dialog already encodes an exact-size JPEG. Recompressing it
+        // would decode and encode the same small image a second time.
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = () => reject(new Error("Failed to read cropped photo"));
+          reader.readAsDataURL(file);
+        });
         const next = [...photos];
         next[index] = dataUrl;
-        await savePhotos(next);
+        await savePhotos(next, index);
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "Failed to read photo");
       } finally {
@@ -1203,7 +1205,7 @@ const AddMaid = () => {
         setPhotoUploadStage("");
       }
     },
-    [fileToDataUrl, isUploadingPhoto, photos, savePhotos],
+    [isUploadingPhoto, photos, savePhotos],
   );
 
   const replacePhotoAt = useCallback((index: number, file?: File) => {
@@ -2313,25 +2315,16 @@ const ProfileTab = memo(({ formData, setFormData, onSave, isSaving, onUploadPhot
 
   const [newLanguageName, setNewLanguageName] = useState("");
 
-  const fixedLanguages = [
-    { label: "English", key: "English" },
-    { label: "Mandarin / Chinese Dialect", key: "Mandarin/Chinese-Dialect" },
-    { label: "Bahasa Indonesia / Malaysia", key: "Bahasa Indonesia/Malaysia" },
-    { label: "Hindi", key: "Hindi" },
-    { label: "Tamil", key: "Tamil" },
-    { label: "Malayalam", key: "Malayalam" },
-    { label: "Telugu", key: "Telugu" },
-    { label: "Karnataka", key: "Karnataka" },
-    { label: "Cantonese", key: "Cantonese" },
-    { label: "Arabic", key: "Arabic" },
-    { label: "Tagalog", key: "Tagalog" },
-    { label: "Burmese", key: "Burmese" },
-    { label: "Khmer", key: "Khmer" },
-    { label: "Thai", key: "Thai" },
-  ] as const;
+  // Keep the core languages visible and let recruiters add the remaining
+  // FDW form choices from the shared canonical list below.
+  const fixedLanguages = MAID_LANGUAGE_OPTIONS.slice(0, 5);
 
   const extraLanguageKeys = Object.keys(formData.languageSkills || {}).filter(
     (key) => !fixedLanguages.some((item) => item.key === key),
+  );
+  const availableLanguageOptions = MAID_LANGUAGE_OPTIONS.filter(
+    (language) => !fixedLanguages.some((item) => item.key === language.key)
+      && !extraLanguageKeys.some((key) => normalizeLanguageKey(key) === language.key),
   );
 
   const setIntroductionField = (key: string, value: unknown) =>
@@ -2347,7 +2340,7 @@ const ProfileTab = memo(({ formData, setFormData, onSave, isSaving, onUploadPhot
     }));
 
   const addLanguage = () => {
-    const name = newLanguageName.trim();
+    const name = newLanguageName;
     if (!name) return;
     setFormData((prev) => {
       const next = { ...(prev.languageSkills || {}) };
@@ -2750,8 +2743,18 @@ const ProfileTab = memo(({ formData, setFormData, onSave, isSaving, onUploadPhot
             </div>
           ))}
           <div className="flex gap-2 pt-3">
-            <StyledInput value={newLanguageName} onChange={(e) => setNewLanguageName(e.target.value)} placeholder="Add other language..." className="max-w-xs" />
-            <Button type="button" variant="outline" onClick={addLanguage} disabled={!newLanguageName.trim()} className="rounded-xl">Add</Button>
+            <select
+              value={newLanguageName}
+              onChange={(event) => setNewLanguageName(event.target.value)}
+              aria-label="Select language to add"
+              className="h-10 max-w-xs flex-1 rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-900"
+            >
+              <option value="">Select language</option>
+              {availableLanguageOptions.map((language) => (
+                <option key={language.key} value={language.key}>{language.label}</option>
+              ))}
+            </select>
+            <Button type="button" variant="outline" onClick={addLanguage} disabled={!newLanguageName} className="rounded-xl">Add</Button>
           </div>
         </div>
       </section>

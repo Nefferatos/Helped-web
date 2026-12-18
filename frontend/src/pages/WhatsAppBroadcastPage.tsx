@@ -303,7 +303,6 @@ export default function WhatsAppBroadcastPage() {
     if (campaignMedia && campaignMessage.length > 1024) { toast.error("Image/video captions must be 1,024 characters or fewer."); return; }
     const recipients = campaignRecipients;
     if (launch && !recipients.length) { toast.error("No opted-in contacts are selected."); return; }
-    if (launch && scheduledAt && selected.length) { toast.error("Scheduled campaigns target a saved contact group or all opted-in contacts. Clear individual contact selections first."); return; }
     if (launch && scheduledAt && (!Number.isFinite(Date.parse(scheduledAt)) || Date.parse(scheduledAt) < Date.now() + 60_000)) { toast.error("Choose a send time at least one minute in the future."); return; }
     if (campaignSaving) return;
     setCampaignSaving(true);
@@ -341,7 +340,6 @@ export default function WhatsAppBroadcastPage() {
     if (!campaignMessage.trim()) { toast.error("Please enter a message for your campaign."); return; }
     if (!eligible.length) { toast.error("No opted-in contacts are available. Record permission for eligible contacts in Contacts, then try again."); return; }
     if (!campaignRecipients.length) { toast.error("No opted-in contacts match this audience. Choose another group or update contact permissions in Contacts."); return; }
-    if (scheduledAt && selected.length) { toast.error("Scheduled campaigns target a saved contact group or all opted-in contacts. Clear individual contact selections first."); return; }
     if (campaignMedia && campaignMessage.length > 1024) { toast.error("Image/video captions must be 1,024 characters or fewer."); return; }
     setCampaignLaunchConfirmOpen(true);
   };

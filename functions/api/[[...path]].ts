@@ -737,6 +737,7 @@ type Bindings = {
   // Set via: npx wrangler secret put MAKE_WEBHOOK_URL_APPLICANT_INTAKE
   MAKE_WEBHOOK_URL_APPLICANT_INTAKE?: string;
   MAKE_WEBHOOK_URL_APPLICANT_DOCUMENT_REVIEW?: string;
+  MAKE_APPLICANT_DOCUMENT_REVIEW_API_KEY?: string;
   // Event-driven Make scenario fired when an arrival contractor task is completed.
   // Set via: npx wrangler secret put MAKE_WEBHOOK_URL_CONTRACTOR_ARRIVAL_ALERT
   MAKE_WEBHOOK_URL_CONTRACTOR_ARRIVAL_ALERT?: string;
@@ -4265,6 +4266,9 @@ const safeApi =
       if (/whatsapp_marketing_campaigns/i.test(message) && /(scheduled_at|contact_tags|campaign_status_check)/i.test(message) && /PGRST204|schema cache|column .* does not exist|Could not find the .* column|check constraint/i.test(message)) {
         return jsonError("WhatsApp scheduling and group targeting storage is out of date. Run supabase/20261126_broadcast_scheduling.sql in the Supabase SQL Editor, wait for the schema cache to refresh, then retry.", 503);
       }
+      if (/whatsapp_marketing_campaigns/i.test(message) && /scheduled_contact_ids/i.test(message) && /PGRST204|schema cache|column .* does not exist|Could not find the .* column/i.test(message)) {
+        return jsonError("Scheduled contact targeting is not installed yet. Run supabase/20261217_whatsapp_scheduled_contact_ids.sql in the Supabase SQL Editor, wait for the schema cache to refresh, then retry.", 503);
+      }
       if (/rename_whatsapp_marketing_contact_tag/i.test(message) && /PGRST202|schema cache|could not find the function/i.test(message)) {
         return jsonError("Group renaming is not installed in the database yet. Run supabase/20261214_whatsapp_group_rename.sql in the Supabase SQL Editor, wait for the schema cache to refresh, then retry.", 503);
       }
@@ -5719,6 +5723,8 @@ const parseAtsFormData = async (env: Bindings, formData: FormData) => {
       });
     }
   }
+  const workHistory = buildEmploymentHistoryRowsFromFormData(formData);
+  fdwFormData.employmentHistory = workHistory;
   const profile: AtsApplicationProfileRecord = {
     id: profileId,
     applicationId,
@@ -5750,7 +5756,7 @@ const parseAtsFormData = async (env: Bindings, formData: FormData) => {
     expectedSalary: toOptionalNumber(formData.get("expectedSalary")),
     employmentPreference: toTrimmedString(formData.get("employmentPreference")),
     coverNote: toTrimmedString(formData.get("coverNote")),
-    workHistory: buildEmploymentHistoryRowsFromFormData(formData),
+    workHistory,
     fdwFormData,
     strengthsTags: [],
     weaknessesTags: [],
@@ -6463,6 +6469,44 @@ const toMaidRecordPayload = (
   };
 };
 
+const normalizeApplicantEmploymentHistory = (profile: AtsApplicationProfileRecord) => {
+  const fdwHistory = profile.fdwFormData?.employmentHistory;
+  const source = Array.isArray(profile.workHistory) && profile.workHistory.length > 0
+    ? profile.workHistory
+    : Array.isArray(fdwHistory)
+      ? fdwHistory as Array<Record<string, unknown>>
+      : [];
+  return source.map((row) => ({
+    from: toTrimmedString(row.from),
+    to: toTrimmedString(row.to),
+    country: toTrimmedString(row.country),
+    employer: toTrimmedString(row.employer),
+    duties: toTrimmedString(row.duties),
+    remarks: toTrimmedString(row.remarks),
+  })).filter((row) => Object.values(row).some(Boolean));
+};
+
+const mergeMissingApplicantEmploymentHistory = (
+  current: Array<Record<string, unknown>>,
+  submitted: Array<Record<string, unknown>>,
+) => {
+  const fields = ["from", "to", "country", "employer", "duties", "remarks"] as const;
+  const merged = (Array.isArray(current) ? current : []).map((row) => ({ ...row }));
+  let changed = false;
+  submitted.forEach((incoming, index) => {
+    const row = merged[index] ?? {};
+    for (const field of fields) {
+      if (!toTrimmedString(row[field]) && toTrimmedString(incoming[field])) {
+        row[field] = toTrimmedString(incoming[field]);
+        changed = true;
+      }
+    }
+    if (!merged[index] && Object.values(row).some(Boolean)) merged.push(row);
+    else if (merged[index]) merged[index] = row;
+  });
+  return { rows: merged, changed };
+};
+
 const createHiddenApplicantMaidDraft = async (
   env: Bindings,
   application: AtsApplicationRecord,
@@ -6471,7 +6515,25 @@ const createHiddenApplicantMaidDraft = async (
 ) => {
   const data = await loadData(env);
   const existing = data.maids.find((maid) => maid.sourceAtsApplicationId === application.id);
-  if (existing) return existing;
+  if (existing) {
+    if (existing.isPublic) return existing;
+    const history = mergeMissingApplicantEmploymentHistory(
+      existing.employmentHistory,
+      normalizeApplicantEmploymentHistory(profile),
+    );
+    if (!history.changed) return existing;
+    const updated = { ...existing, employmentHistory: history.rows, updatedAt: now() };
+    const config = getSupabaseAppDataConfig(env);
+    if (config && isNormalizedSupabaseEnabled(env)) {
+      const saved = await upsertMaidInSupabaseNormalized(config, updated, { create: false });
+      if (!saved) throw new Error("Hidden applicant profile employment history could not be updated");
+      return saved;
+    }
+    const index = data.maids.findIndex((maid) => maid.sourceAtsApplicationId === application.id);
+    if (index >= 0) data.maids[index] = updated;
+    await saveData(env, data);
+    return updated;
+  }
 
   const form = profile.fdwFormData ?? {};
   const referenceCode = `ATS-${application.applicationCode.replace(/[^a-z0-9-]/gi, "").slice(0, 24)}`;
@@ -6518,10 +6580,7 @@ const createHiddenApplicantMaidDraft = async (
     form.homeCountryContactNumber ? `Home country contact: ${toTrimmedString(form.homeCountryContactNumber)}` : "",
     ...intakeDetails,
   ].filter(Boolean).join("\n");
-  const workHistory = profile.workHistory.map((row) => ({
-    from: toTrimmedString(row.from), to: toTrimmedString(row.to), country: toTrimmedString(row.country),
-    employer: toTrimmedString(row.employer), duties: toTrimmedString(row.duties), remarks: toTrimmedString(row.remarks),
-  })).filter((row) => Object.values(row).some(Boolean));
+  const workHistory = normalizeApplicantEmploymentHistory(profile);
   const maidPayload = toMaidRecordPayload({
     ...defaultMaidProfile,
     agencyId: application.agencyId,
@@ -7538,6 +7597,27 @@ app.post("/api/events/applications/:applicationId/document-review", async (c) =>
   const existingDraft = data.maids.find((maid) => maid.sourceAtsApplicationId === applicationId);
   let maid = existingDraft ?? null;
   let maidVisibilityChanged = false;
+  let maidEmploymentHistoryChanged = false;
+  if (existingDraft && !existingDraft.isPublic) {
+    const history = mergeMissingApplicantEmploymentHistory(
+      existingDraft.employmentHistory,
+      normalizeApplicantEmploymentHistory(profile),
+    );
+    if (history.changed) {
+      maid = { ...existingDraft, employmentHistory: history.rows, updatedAt: now() };
+      const config = getSupabaseAppDataConfig(c.env);
+      if (config && isNormalizedSupabaseEnabled(c.env)) {
+        const saved = await upsertMaidInSupabaseNormalized(config, maid, { create: false });
+        if (!saved) throw new Error("Applicant employment history could not be synced to the maid profile");
+        maid = saved;
+        bustAppDataCache();
+      } else {
+        const maidIndex = data.maids.findIndex((item) => item.sourceAtsApplicationId === applicationId);
+        if (maidIndex >= 0) data.maids[maidIndex] = maid;
+      }
+      maidEmploymentHistoryChanged = true;
+    }
+  }
   const publicProfileConsent = profile.fdwFormData?.publicProfileConsent === true;
   if (!maid) {
     const form = profile.fdwFormData ?? {};
@@ -7573,7 +7653,7 @@ app.post("/api/events/applications/:applicationId/document-review", async (c) =>
       airportRepatriation: toTrimmedString(form.repatriationPort),
       educationLevel: toTrimmedString(form.educationLevel),
       languageSkills,
-      employmentHistory: profile.workHistory,
+      employmentHistory: normalizeApplicantEmploymentHistory(profile),
       photoDataUrls: identityPhotoUrls,
       photoDataUrl: identityPhotoUrls[0] ?? "",
       isPublic: publicProfileConsent,
@@ -7646,7 +7726,7 @@ app.post("/api/events/applications/:applicationId/document-review", async (c) =>
       ];
       await saveData(c.env, data);
     }
-  } else if ((!getSupabaseAppDataConfig(c.env) || !isNormalizedSupabaseEnabled(c.env)) && maid && (!existingDraft || maidVisibilityChanged)) {
+  } else if ((!getSupabaseAppDataConfig(c.env) || !isNormalizedSupabaseEnabled(c.env)) && maid && (!existingDraft || maidVisibilityChanged || maidEmploymentHistoryChanged)) {
     await saveData(c.env, data);
   }
 
@@ -8921,7 +9001,7 @@ const buildMakeAutomationInventory = (env: Bindings) => {
       purpose: "Checks an applicant-consented passport against the submitted name, date of birth, and nationality; exact matches create a Manage Maids profile, publishing it only when the applicant separately consents to public display.",
       trigger: "A new applicant explicitly accepts automated document review and has a stored passport.",
       ...makeHook(env.MAKE_WEBHOOK_URL_APPLICANT_DOCUMENT_REVIEW, "MAKE_WEBHOOK_URL_APPLICANT_DOCUMENT_REVIEW"),
-      setupInstructions: "Import /make/helped-applicant-document-review.blueprint.json. Set the Worker secret MAKE_WEBHOOK_URL_APPLICANT_DOCUMENT_REVIEW, replace the Make scenario's website-domain and EVENT_INGEST_SECRET placeholders, then select a Make AI Provider connection and a model that supports PDF and image files. No direct Anthropic API key is used. Test only with synthetic documents before activation. The Worker performs the exact comparison and publishes only when the applicant separately consented to public display; otherwise the profile stays hidden.",
+      setupInstructions: "Import /make/helped-applicant-document-review.blueprint.json. Set Worker secrets MAKE_WEBHOOK_URL_APPLICANT_DOCUMENT_REVIEW and MAKE_APPLICANT_DOCUMENT_REVIEW_API_KEY. Restrict the Make Custom Webhook with that same API key; the Worker sends it as x-make-apikey. Replace the Make scenario's website-domain and EVENT_INGEST_SECRET placeholders, then select a Make AI Provider connection and a model that supports PDF and image files. No direct Anthropic API key is used. Test only with synthetic documents before activation. The Worker performs the exact comparison and publishes only when the applicant separately consented to public display; otherwise the profile stays hidden.",
     },
     {
       id: "placement-alerts", name: "Placement Milestone Alerts", mode: "automatic",
@@ -26315,7 +26395,13 @@ const prepareApplicantMaidDraftAndReview = async (
   await dispatchApplicantDocumentReviewToMake(env, application, profile);
 };
 
-const postMakeEventWithRetry = async (webhookUrl: string, body: string, eventId: string, timeoutMs = 15_000) => {
+const postMakeEventWithRetry = async (
+  webhookUrl: string,
+  body: string,
+  eventId: string,
+  timeoutMs = 15_000,
+  apiKey?: string,
+) => {
   let url: URL;
   try { url = new URL(webhookUrl); } catch { throw new Error("Make event webhook URL is invalid"); }
   if (url.protocol !== "https:" || !/\.make\.com$/i.test(url.hostname)) throw new Error("Make event webhook must use an HTTPS Make.com URL");
@@ -26324,7 +26410,13 @@ const postMakeEventWithRetry = async (webhookUrl: string, body: string, eventId:
     let response: Response;
     try {
       response = await fetch(url, {
-        method: "POST", headers: { "content-type": "application/json", "x-idempotency-key": eventId }, body,
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-idempotency-key": eventId,
+          ...(apiKey?.trim() ? { "x-make-apikey": apiKey.trim() } : {}),
+        },
+        body,
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch {
@@ -26374,7 +26466,13 @@ const deliverMakeWebhookOutboxRow = async (env: Bindings, deliveryId: string) =>
   if (((await claimResponse.json()) as unknown[]).length === 0) return "claimed_elsewhere";
   const attempt = row.attempts + 1;
   try {
-    await postMakeEventWithRetry(url, JSON.stringify(row.payload), row.event_id, 15_000);
+    const apiKey = row.hook_key === "applicant_document_review"
+      ? env.MAKE_APPLICANT_DOCUMENT_REVIEW_API_KEY?.trim()
+      : undefined;
+    if (row.hook_key === "applicant_document_review" && !apiKey) {
+      throw new Error("Applicant document review Make API key is not configured; refusing to send to an unprotected webhook");
+    }
+    await postMakeEventWithRetry(url, JSON.stringify(row.payload), row.event_id, 15_000, apiKey);
     const saved = await fetch(`${config.baseUrl}/rest/v1/make_webhook_deliveries?id=eq.${encodeURIComponent(row.id)}&status=eq.SENDING`, { method: "PATCH", headers: supabaseHeaders(config, { "content-type": "application/json", prefer: "return=minimal" }), body: JSON.stringify({ status: "DELIVERED", delivered_at: now(), last_error: "" }) });
     if (!saved.ok) throw new Error(`Make accepted event but delivery status could not be saved (${saved.status})`);
     return "delivered";
@@ -30949,7 +31047,9 @@ app.post("/api/whatsapp-broadcast/campaigns", requireAgencyAdminAuth, safeApi(as
   } else if (body?.mediaUrl) return c.json({ error: "Choose a supported image or video attachment." }, 400);
   if (mediaType && message.length > 1024) return c.json({ error: "WhatsApp image/video captions must be no longer than 1,024 characters." }, 400);
   const contacts = await (await whatsappMarketingDb(c.env, `whatsapp_marketing_contacts?select=id,full_name,phone_number,company,nationality,tags,consent_status,opted_out_at&agency_id=eq.${admin.agencyId}&tags=not.cs.{__archived_contact__}&consent_status=eq.subscribed&opted_out_at=is.null&limit=2000`)).json() as Array<Record<string, any>>;
-  const requested = Array.isArray(body.contact_ids) && body.contact_ids.length ? new Set(body.contact_ids.map(String)) : null;
+  const requestedContactIds = Array.isArray(body.contact_ids) ? [...new Set(body.contact_ids.map(String))] : [];
+  if (requestedContactIds.length > 2000) return c.json({ error: "Choose no more than 2,000 individual contacts for a campaign." }, 400);
+  const requested = requestedContactIds.length ? new Set(requestedContactIds) : null;
   const contactTags = Array.isArray(body.contact_tags) ? [...new Set(body.contact_tags.map((tag: unknown) => String(tag).trim()).filter((tag: string) => tag && tag.length <= 80))] : [];
   if (contactTags.length > 20) return c.json({ error: "Choose no more than 20 audience tags." }, 400);
   const eligible = contacts.filter(contact => (!requested || requested.has(String(contact.id))) && (!contactTags.length || contactTags.some((tag: string) => Array.isArray(contact.tags) && contact.tags.includes(tag))));
@@ -30957,7 +31057,7 @@ app.post("/api/whatsapp-broadcast/campaigns", requireAgencyAdminAuth, safeApi(as
   if (body.launch && !eligible.length) return c.json({ error: "No actively opted-in recipients are available." }, 409);
   if (scheduledAt && body.launch !== true) return c.json({ error: "A scheduled broadcast must be explicitly approved for launch." }, 400);
   const status = scheduledAt ? "scheduled" : body.launch ? "queued" : "draft";
-  const campaignRows = await (await whatsappMarketingDb(c.env, "whatsapp_marketing_campaigns", { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({ agency_id: admin.agencyId, campaign_name: name, description: String(body.description ?? "").slice(0, 1000), message_content: message, media_type: mediaType, media_url: mediaUrl, campaign_status: status, scheduled_at: scheduledAt, contact_tags: contactTags, total_recipients: body.launch ? eligible.length : 0, pending_count: body.launch ? eligible.length : 0, created_by: String((c.get("agencyAdmin") as AgencyAdminRecord).email ?? "") }) })).json() as Array<Record<string, any>>;
+  const campaignRows = await (await whatsappMarketingDb(c.env, "whatsapp_marketing_campaigns", { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({ agency_id: admin.agencyId, campaign_name: name, description: String(body.description ?? "").slice(0, 1000), message_content: message, media_type: mediaType, media_url: mediaUrl, campaign_status: status, scheduled_at: scheduledAt, contact_tags: contactTags, scheduled_contact_ids: scheduledAt && requested ? [...requested] : [], total_recipients: body.launch ? eligible.length : 0, pending_count: body.launch ? eligible.length : 0, created_by: String((c.get("agencyAdmin") as AgencyAdminRecord).email ?? "") }) })).json() as Array<Record<string, any>>;
   const campaign = campaignRows[0];
   if (!campaign) return c.json({ error: "Could not save the campaign." }, 502);
   if (scheduledAt) return c.json({ campaign, scheduled: true, scheduledAt, recipientCount: eligible.length }, 201);
@@ -31822,7 +31922,8 @@ const runDueScheduledBroadcasts = async (env: Bindings) => {
       const contacts = await (await whatsappMarketingDb(env, `whatsapp_marketing_contacts?select=id,full_name,phone_number,company,nationality,tags,consent_status,opted_out_at&agency_id=eq.${agencyId}&tags=not.cs.{__archived_contact__}&consent_status=eq.subscribed&opted_out_at=is.null&limit=2001`)).json() as Array<Record<string, any>>;
       if (contacts.length > 2000) throw new Error("Eligible audience exceeds the safe scheduled-send limit; no partial campaign was sent.");
       const contactTags = Array.isArray(campaign.contact_tags) ? campaign.contact_tags.map(String) : [];
-      const eligible = contacts.filter((contact) => !contactTags.length || contactTags.some((tag) => Array.isArray(contact.tags) && contact.tags.includes(tag)));
+      const scheduledContactIds = Array.isArray(campaign.scheduled_contact_ids) ? new Set(campaign.scheduled_contact_ids.map(String)) : new Set<string>();
+      const eligible = contacts.filter((contact) => (!scheduledContactIds.size || scheduledContactIds.has(String(contact.id))) && (!contactTags.length || contactTags.some((tag) => Array.isArray(contact.tags) && contact.tags.includes(tag))));
       if (!eligible.length) throw new Error("No active opted-in contacts matched the scheduled audience at send time.");
       const mediaType = campaign.media_type === "image" || campaign.media_type === "video" ? campaign.media_type : null;
       const mediaDescriptor = mediaType ? await getWhatsAppMediaDescriptor(env, campaign.media_url, agencyId, mediaType) : null;

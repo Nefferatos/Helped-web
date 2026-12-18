@@ -6,6 +6,7 @@ This setup uses WasenderAPI for WhatsApp sends. The dashboard talks only to the 
 supabase/20261123_whatsapp_broadcast.sql
 supabase/20261125_whatsapp_campaign_media.sql
 supabase/20261126_broadcast_scheduling.sql
+supabase/20261217_whatsapp_scheduled_contact_ids.sql
 supabase/20261214_whatsapp_group_rename.sql
 supabase/20261215_whatsapp_contact_nationality.sql
 ```

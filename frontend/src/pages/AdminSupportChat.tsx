@@ -369,7 +369,7 @@ function QuickReplyPanel({ onSelect }: { onSelect: (text: string) => void }) {
                 <div className="flex items-center justify-between mb-1">
                   <p className="font-semibold" style={{ fontSize: 12.5, color: "#111827" }}>{r.label}</p>
                   <span className="font-medium rounded-full px-2 py-0.5 opacity-0 group-hover:opacity-100 transition-opacity"
-                    style={{ fontSize: 10, background: "#E1F5EE", color: "#0D6E56" }}>Use â†’</span>
+                    style={{ fontSize: 10, background: "#E1F5EE", color: "#0D6E56" }}>Use -&gt;</span>
                 </div>
                 <p className="leading-relaxed line-clamp-2" style={{ fontSize: 12, color: "#6B7280" }}>{r.text}</p>
               </button>
@@ -705,7 +705,7 @@ const AdminSupportChat = () => {
               status: "OPEN",
               category: "General Inquiry",
               priority: "MEDIUM",
-              subject: "Agency Support Â· General Inquiry",
+              subject: "Agency Support - General Inquiry",
             });
             return queryKey;
           }
@@ -1418,7 +1418,7 @@ const AdminSupportChat = () => {
                 <button type="button" onClick={() => attachmentInputRef.current?.click()} disabled={!activeConversation || isSending} className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50" aria-label="Attach files"><Paperclip className="h-3.5 w-3.5" />Attach</button>
                 {draft.trim() && (
                   <span className="ml-auto" style={{ fontSize: 11, color: "#6B7280" }}>
-                    {draft.length} chars Â· â†µ send
+                    {draft.length} characters | press Enter to send
                   </span>
                 )}
               </div>

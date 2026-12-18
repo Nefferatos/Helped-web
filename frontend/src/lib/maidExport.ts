@@ -630,7 +630,7 @@ const buildMomBiodataHtml = (maid: MaidProfile): string => {
 <html lang="en">
 <head>
   <meta charset="utf-8"/>
-  <title>${esc(maid.fullName)} â€“ MOM Bio-data</title>
+  <title>${esc(maid.fullName)} - MOM Bio-data</title>
   <style>${css}</style>
 </head>
 <body>

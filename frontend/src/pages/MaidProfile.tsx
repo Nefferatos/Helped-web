@@ -1299,10 +1299,18 @@ const MaidProfilePage = () => {
                 <tbody className="divide-y text-sm">
                   {employment.map((e, i) => {
                     const row = e as Record<string, string>;
+                    const displayEmploymentYear = (value?: string) => {
+                      const trimmed = value?.trim() ?? "";
+                      if (!trimmed) return "\u2014";
+                      const year = trimmed.match(/^(?:\d{1,2}\/\d{1,2}\/)?(\d{4})$/)?.[1] ?? trimmed.match(/^(\d{4})(?:-\d{2}-\d{2})$/)?.[1];
+                      if (year) return year;
+                      const parsed = new Date(trimmed);
+                      return Number.isNaN(parsed.getTime()) ? trimmed : String(parsed.getFullYear());
+                    };
                     return (
                       <tr key={i} className="hover:bg-gray-50">
-                        <td className="px-4 py-2 whitespace-nowrap text-black">{formatDate(row.from) === "N/A" ? "—" : formatDate(row.from)}</td>
-                        <td className="px-4 py-2 whitespace-nowrap text-black">{formatDate(row.to) === "N/A" ? "—" : formatDate(row.to)}</td>
+                        <td className="px-4 py-2 whitespace-nowrap text-black">{displayEmploymentYear(row.from)}</td>
+                        <td className="px-4 py-2 whitespace-nowrap text-black">{displayEmploymentYear(row.to)}</td>
                         <td className="px-4 py-2 text-black">{row.country || "—"}</td>
                         <td className="px-4 py-2 text-black">{row.employer || "—"}</td>
                         <td className="px-4 py-2 text-black">{row.duties || "—"}</td>

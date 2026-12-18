@@ -875,7 +875,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
             <div className="relative mt-3 flex items-center gap-2.5 rounded-xl border border-emerald-100 bg-emerald-50 px-4 py-2.5">
               <div className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
               <p className="text-xs font-medium text-slate-600">
-                Apply â review â contact â verify â approve â configure profile â place or close
+                Apply - review - contact - verify - approve - configure profile - place or close
               </p>
             </div>
           </div>
@@ -1004,7 +1004,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
               )}
               <span className="hidden sm:inline">
                 {aiIsLoading
-                  ? "Checking AI setupâ¦"
+                  ? "Checking AI setup..."
                   : aiStatusUnavailable
                     ? "AI status unavailable"
                     : aiIsConfigured
@@ -1077,7 +1077,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                   className="h-10 rounded-xl border-slate-200 bg-slate-50 pl-9 pr-9 text-sm"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search name, nationality, language, email, or WhatsAppâ¦"
+                  placeholder="Search name, nationality, language, email, or WhatsApp..."
                 />
                 {search && (
                   <button
@@ -1429,7 +1429,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                 {getStageDisplayLabel(activeStageTab)}
               </span>
               <span className="text-xs font-normal text-slate-400">
-                {displayedApplications.length} applicants Â· Page {currentPage}{" "}
+                {displayedApplications.length} applicants | Page {currentPage}{" "}
                 of {totalPages}
               </span>
             </label>
@@ -1499,7 +1499,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                   disabled={applicationsQuery.isFetching}
                 >
                   <RefreshCw className={`mr-2 h-4 w-4 ${applicationsQuery.isFetching ? "animate-spin" : ""}`} />
-                  {applicationsQuery.isFetching ? "Retryingâ¦" : "Try again"}
+                  {applicationsQuery.isFetching ? "Retrying..." : "Try again"}
                 </Button>
               </div>
             ) : applicationsQuery.isLoading ? (
@@ -1521,7 +1521,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                 </div>
                 <div role="status" aria-live="polite" className="flex w-full items-center justify-center gap-2 py-2">
                   <Loader2 className="h-4 w-4 animate-spin text-emerald-500" />
-                  <p className="text-xs text-slate-400">Loading applicantsâ¦</p>
+                  <p className="text-xs text-slate-400">Loading applicants...</p>
                 </div>
               </div>
             ) : displayedApplications.length === 0 ? (
@@ -1590,7 +1590,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
                                 <p className="truncate text-sm font-bold text-slate-950 hover:text-emerald-700">{getApplicantDisplayName(item)}</p>
-                                <p className="mt-0.5 truncate text-xs text-slate-500">{item.maidReferenceCode || item.applicationCode} Â· {item.profile.nationality}</p>
+                                <p className="mt-0.5 truncate text-xs text-slate-500">{item.maidReferenceCode || item.applicationCode} | {item.profile.nationality}</p>
                               </div>
                             </div>
                           </button>
@@ -1713,7 +1713,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                                     <p className="mt-0.5 text-xs text-slate-500">
                                       {item.maidReferenceCode ||
                                         item.applicationCode}{" "}
-                                      Â· {item.profile.nationality}
+                                      | {item.profile.nationality}
                                     </p>
                                     <div className="mt-1.5 flex flex-wrap gap-1">
                                       {item.profile.strengthsTags
@@ -1740,7 +1740,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                                           {getApplicantDisplayName(item)}
                                         </p>
                                         <p className="text-[11px] text-slate-500">
-                                          {item.profile.nationality} Â·{" "}
+                                          {item.profile.nationality}  | {" "}
                                           {item.profile.yearsOfExperience} yrs
                                           exp
                                         </p>
@@ -1765,7 +1765,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                                         ],
                                         [
                                           "Care",
-                                          `Childcare ${item.profile.childcareExperience}/5 Â· Elderly ${item.profile.elderlyCareExperience}/5 stars`,
+                                          `Childcare ${item.profile.childcareExperience}/5 | Elderly ${item.profile.elderlyCareExperience}/5 stars`,
                                         ],
                                       ].map(([label, val]) => (
                                         <div
@@ -1835,11 +1835,11 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                               <div className="max-w-[200px] space-y-0.5 text-xs text-slate-600">
                                 <p className="font-medium text-slate-700 truncate">
                                   Salary {item.profile.expectedSalary ?? "N/A"}{" "}
-                                  Â· {formatDate(item.appliedAt)}
+                                  | {formatDate(item.appliedAt)}
                                 </p>
                                 <p className="text-slate-400 truncate">
-                                  {item.profile.yearsOfExperience} yrs Â·{" "}
-                                  Childcare {item.profile.childcareExperience}/5 Â·{" "}
+                                  {item.profile.yearsOfExperience} yrs  | {" "}
+                                  Childcare {item.profile.childcareExperience}/5  | {" "}
                                   Elderly {item.profile.elderlyCareExperience}/5 stars
                                 </p>
                               </div>
@@ -1872,7 +1872,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                                     }
                                     disabled={stageMutation.isPending}
                                   >
-                                    {stageMutation.isPending ? <><Loader2 className="mr-1 h-3 w-3 animate-spin" />Updating stageâ¦</> : nextAction.cta}
+                                    {stageMutation.isPending ? <><Loader2 className="mr-1 h-3 w-3 animate-spin" />Updating stage...</> : nextAction.cta}
                                   </Button>
                                 ) : (
                                   <Button
@@ -2017,7 +2017,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
             <Button variant="outline" onClick={() => setDeleteApplicantsOpen(false)} disabled={deletingApplicants}>Cancel</Button>
             <Button variant="destructive" onClick={() => void confirmDeleteApplicants()} disabled={deletingApplicants}>
               {deletingApplicants ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Trash2 className="mr-2 h-4 w-4" />}
-              {deletingApplicants ? "Deletingâ¦" : "Permanently delete"}
+              {deletingApplicants ? "Deleting..." : "Permanently delete"}
             </Button>
           </div>
         </DialogContent>
@@ -2027,7 +2027,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
         <DialogContent className="max-w-lg rounded-2xl border-slate-200 bg-white p-0 overflow-hidden">
           <div className={`border-b px-6 py-5 ${decisionTarget?.decision === "approve" ? "border-emerald-100 bg-emerald-50" : "border-rose-100 bg-rose-50"}`}>
             <DialogTitle className="flex items-center gap-2 text-lg font-black text-slate-950">{decisionTarget?.decision === "approve" ? <CheckCircle2 className="h-5 w-5 text-emerald-700" /> : <XCircle className="h-5 w-5 text-rose-700" />}{decisionTarget?.decision === "approve" ? "Approve applicant" : "Reject applicant"}</DialogTitle>
-            <DialogDescription className="mt-1 text-sm text-slate-600">This updates the applicantâs stage. You can send the matching email at the same time.</DialogDescription>
+            <DialogDescription className="mt-1 text-sm text-slate-600">This updates the applicant's stage. You can send the matching email at the same time.</DialogDescription>
           </div>
           <div className="space-y-4 px-6 py-5">
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5"><p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Applicant</p><p className="mt-0.5 text-sm font-bold text-slate-900">{decisionTarget?.name}</p></div>
@@ -2074,9 +2074,9 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                   ? `${String(
                       detail.profile?.nationality ||
                         detail.application.profile.nationality
-                    )} Â· ${String(
+                    )} | ${String(
                       detail.application.applicationCode
-                    )} Â· ${String(detail.application.status)}`
+                    )} | ${String(detail.application.status)}`
                       : "Full recruiter view - documents and quick actions."}
               </DialogDescription>
             </div>
@@ -2132,7 +2132,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                         {String(
                           detail.profile?.contactNumber ||
                             detail.application.profile.contactNumber ||
-                            "â"
+                            "-"
                         )}
                       </p>
                     </a>
@@ -2149,7 +2149,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                         Email
                       </p>
                       <p className="mt-0.5 truncate text-slate-500">
-                        {String(detail.profile?.email || detail.application.profile.email || "â")}
+                        {String(detail.profile?.email || detail.application.profile.email || "-")}
                       </p>
                     </a>
                   </div>
@@ -2206,7 +2206,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                               {doc.name}
                             </p>
                             <p className="text-[10px] text-slate-400">
-                              {doc.type} Â· {doc.status}
+                              {doc.type} | {doc.status}
                             </p>
                           </div>
                           {kind === "image" && doc.url && (
@@ -2407,11 +2407,11 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                           >
                             <div className="font-semibold text-slate-800 leading-snug">
                               {item.fromStage
-                                ? `${item.fromStage} â ${item.toStage}`
+                                ? `${item.fromStage} -> ${item.toStage}`
                                 : item.toStage}
                             </div>
                             <div className="mt-0.5 text-slate-400">
-                              {item.actor} Â· {formatDate(item.createdAt)}
+                              {item.actor} | {formatDate(item.createdAt)}
                             </div>
                             {item.reason && (
                               <div className="mt-0.5 text-slate-500">
@@ -2424,7 +2424,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                     </div>
                   </>
                 ) : (
-                  <p className="text-xs text-slate-400">Loading profileâ¦</p>
+                  <p className="text-xs text-slate-400">Loading profile...</p>
                 )}
               </div>
             </div>

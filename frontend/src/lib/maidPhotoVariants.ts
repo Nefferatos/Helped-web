@@ -1,6 +1,5 @@
 /** Creates exact-size, center-weighted cover crops for maid profile photography. */
-export const createMaidPhotoVariants = async (sources: string[]) => {
-  const variants = await Promise.all(sources.map(async (source) => {
+const createMaidPhotoVariant = async (source: string) => {
     if (!source) return { thumbnail: "", portrait: "" };
     const image = await new Promise<HTMLImageElement>((resolve, reject) => {
       const element = new Image();
@@ -26,9 +25,32 @@ export const createMaidPhotoVariants = async (sources: string[]) => {
       return canvas.toDataURL("image/webp", 0.86);
     };
     return { thumbnail: crop(100, 125), portrait: crop(240, 400) };
-  }));
+};
+
+export const createMaidPhotoVariants = async (sources: string[]) => {
+  const variants = await Promise.all(sources.map(createMaidPhotoVariant));
   return {
     photoThumbnailDataUrls: variants.map((item) => item.thumbnail),
     photoPortraitDataUrls: variants.map((item) => item.portrait),
   };
+};
+
+/** Builds variants for a single edited gallery slot without decoding other photos. */
+export const updateMaidPhotoVariantAt = async (
+  source: string,
+  index: number,
+  sources: string[],
+  existing: { photoThumbnailDataUrls?: string[]; photoPortraitDataUrls?: string[] },
+) => {
+  const thumbnails = existing.photoThumbnailDataUrls ?? [];
+  const portraits = existing.photoPortraitDataUrls ?? [];
+  if (thumbnails.length < sources.length || portraits.length < sources.length) {
+    return createMaidPhotoVariants(sources);
+  }
+  const variant = await createMaidPhotoVariant(source);
+  const thumbnail = [...thumbnails];
+  const portrait = [...portraits];
+  thumbnail[index] = variant.thumbnail;
+  portrait[index] = variant.portrait;
+  return { photoThumbnailDataUrls: thumbnail, photoPortraitDataUrls: portrait };
 };
