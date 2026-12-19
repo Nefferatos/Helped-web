@@ -133,6 +133,33 @@ export default defineConfig(({ mode }) => {
         target: workerApiProxyTarget,
         changeOrigin: true,
       },
+      "/api/ats/public/referral-whatsapp-opt-in": {
+        target: workerApiProxyTarget,
+        changeOrigin: true,
+      },
+      // WASender campaign and auto-reply callbacks are served by the Worker.
+      // Keep this route ahead of the generic Express `/api` proxy.
+      "/api/whatsapp-broadcast": {
+        target: workerApiProxyTarget,
+        changeOrigin: true,
+      },
+      // The secure website referral form is served by the Worker. Keep this
+      // exact endpoint ahead of the generic Express `/api` proxy.
+      "/api/public/referrals": {
+        target: workerApiProxyTarget,
+        changeOrigin: true,
+        configure: (proxy) => {
+          proxy.on("error", (error, _request, response) => {
+            console.error("Public referral API Worker proxy failed:", error.message);
+            const serverResponse = response as ServerResponse;
+            if (typeof serverResponse.writeHead !== "function" || serverResponse.headersSent || serverResponse.writableEnded) return;
+            serverResponse.writeHead(503, { "Content-Type": "application/json; charset=utf-8" });
+            serverResponse.end(JSON.stringify({
+              error: "Referral service is unavailable. Start the full app so its Cloudflare Worker runs on port 8787.",
+            }));
+          });
+        },
+      },
       // FDW application chatbot + Make blueprint events live in the Worker
       // (they need MAKE_WEBHOOK_URL_FDW_CHATBOT + the Google Sheets service
       // account secret). Route to the Worker, not the Express API.

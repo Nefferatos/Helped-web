@@ -544,6 +544,23 @@
       "id": 4,
       "module": "http:ActionSendData",
       "version": 3,
+      "filter": {
+        "name": "Send only when recipient and AI reply are present",
+        "conditions": [
+          [
+            {
+              "a": "{{2.data.phone}}",
+              "b": "",
+              "o": "text:notequal"
+            },
+            {
+              "a": "{{3.response}}",
+              "b": "",
+              "o": "text:notequal"
+            }
+          ]
+        ]
+      },
       "parameters": {
         "handleErrors": true,
         "useNewZLibDeCompress": true

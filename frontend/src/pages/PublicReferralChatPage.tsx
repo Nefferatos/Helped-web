@@ -2,14 +2,15 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { Bot, CheckCircle2, LoaderCircle, MessageCircle, Send, ShieldCheck, UserRound } from "lucide-react";
 import PublicSiteNavbar from "@/components/PublicSiteNavbar";
 import { Button } from "@/components/ui/button";
+import { PhoneNumberInput } from "@/components/ui/phone-input";
 import { Textarea } from "@/components/ui/textarea";
 import { callAiAgent } from "@/lib/aiAgents";
 import { toast } from "@/components/ui/sonner";
 
 type ChatMessage = { role: "user" | "assistant"; text: string; time: Date };
-type ReferralDetails = { referrerName: string; referrerPhone: string; referredName: string; referredPhone: string; country: string; notes: string; shareContactConsent: boolean; website: string };
+type ReferralDetails = { referrerName: string; referrerPhone: string; referredName: string; referredPhone: string; country: string; notes: string; shareContactConsent: boolean; whatsappContactConsent: boolean; website: string };
 
-const initialDetails: ReferralDetails = { referrerName: "", referrerPhone: "", referredName: "", referredPhone: "", country: "", notes: "", shareContactConsent: false, website: "" };
+const initialDetails: ReferralDetails = { referrerName: "", referrerPhone: "", referredName: "", referredPhone: "", country: "", notes: "", shareContactConsent: false, whatsappContactConsent: false, website: "" };
 const initialMessage: ChatMessage = { role: "assistant", text: "Hello! I’m the At The Agency AI assistant. I can explain how referrals work while you fill in the secure referral details beside this chat. A referral is sent to our team only after you confirm you have permission to share the person’s details.", time: new Date() };
 
 export default function PublicReferralChatPage() {
@@ -60,11 +61,17 @@ export default function PublicReferralChatPage() {
     setSubmitting(true);
     try {
       const response = await fetch("/api/public/referrals", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(details) });
-      const result = await response.json().catch(() => ({})) as { error?: string };
+      const result = await response.json().catch(() => ({})) as { error?: string; whatsappContactConsentProvided?: boolean; whatsappContactConsentRecorded?: boolean; whatsappWelcomeQueued?: boolean };
       if (!response.ok) throw new Error(result.error || "We couldn’t submit your referral. Please check the details and try again.");
       setSubmitted(true);
-      setMessages((current) => [...current, { role: "assistant", text: "Thank you. Your referral has been sent to the agency team for review. We have not subscribed anyone to marketing messages.", time: new Date() }]);
-      toast.success("Your referral was sent to the agency team.");
+      setMessages((current) => [...current, { role: "assistant", text: result.whatsappWelcomeQueued
+        ? "Thank you. Your referral was sent to the agency team, and a one-time WhatsApp welcome has been queued for the referred person. The AI can reply after they respond."
+        : result.whatsappContactConsentRecorded
+          ? "Thank you. The referral and WhatsApp permission were recorded, but the welcome message could not be queued. The agency's WhatsApp connection may need attention."
+          : result.whatsappContactConsentProvided
+            ? "Your referral was saved, but WhatsApp permission could not be connected to the sender. Please ask the agency to check its WhatsApp storage and Make/WASender setup."
+            : "Thank you. Your referral was sent to the agency team for review. No WhatsApp message was sent because separate WhatsApp contact permission was not confirmed.", time: new Date() }]);
+      toast.success(result.whatsappWelcomeQueued ? "Referral sent and WhatsApp welcome queued." : "Your referral was sent to the agency team.");
     } catch (error) { toast.error(error instanceof Error ? error.message : "We couldn’t submit your referral."); }
     finally { setSubmitting(false); }
   };
@@ -95,12 +102,13 @@ export default function PublicReferralChatPage() {
         <section className="overflow-hidden rounded-3xl border border-teal-100 bg-white shadow-lg" aria-label="Referral details form">
           <div className="bg-gradient-to-r from-amber-400 to-orange-400 px-5 py-4 text-slate-950"><p className="text-xs font-bold uppercase tracking-[.18em]">Secure referral form</p><h2 className="mt-1 text-xl font-black">Send a referral to our team</h2></div>
           {submitted ? <div className="p-8 text-center"><CheckCircle2 className="mx-auto h-14 w-14 text-emerald-600"/><h3 className="mt-4 text-xl font-bold">Referral received</h3><p className="mt-2 text-sm leading-6 text-slate-600">The agency team will review the details. Sharing these details does not subscribe anyone to marketing messages.</p></div> : <form onSubmit={(event) => void submitReferral(event)} className="space-y-4 p-5 sm:p-6">
-            <div className="grid gap-4 sm:grid-cols-2"><label className={labelClass}>Your name *<input required minLength={2} maxLength={160} autoComplete="name" className={fieldClass} value={details.referrerName} onChange={(event) => update("referrerName", event.target.value)} placeholder="Your full name"/></label><label className={labelClass}>Your phone number *<input required type="tel" autoComplete="tel" maxLength={32} className={fieldClass} value={details.referrerPhone} onChange={(event) => update("referrerPhone", event.target.value)} placeholder="Include country code"/></label></div>
-            <div className="grid gap-4 sm:grid-cols-2"><label className={labelClass}>Person you’re referring *<input required minLength={2} maxLength={160} className={fieldClass} value={details.referredName} onChange={(event) => update("referredName", event.target.value)} placeholder="Their full name"/></label><label className={labelClass}>Their phone number<input type="tel" maxLength={32} className={fieldClass} value={details.referredPhone} onChange={(event) => update("referredPhone", event.target.value)} placeholder="Optional"/></label></div>
+            <div className="grid gap-4 sm:grid-cols-2"><label className={labelClass}>Your name *<input required minLength={2} maxLength={160} autoComplete="name" className={fieldClass} value={details.referrerName} onChange={(event) => update("referrerName", event.target.value)} placeholder="Your full name"/></label><label className={labelClass}>Your phone number *<PhoneNumberInput required defaultCountry={null} autoComplete="tel" value={details.referrerPhone} onChange={(value) => update("referrerPhone", value)} className={fieldClass} inputClassName="text-[15px] text-slate-900 placeholder:text-slate-400" placeholder="Choose country, then enter number" aria-label="Your phone number"/></label></div>
+            <div className="grid gap-4 sm:grid-cols-2"><label className={labelClass}>Person you’re referring *<input required minLength={2} maxLength={160} className={fieldClass} value={details.referredName} onChange={(event) => update("referredName", event.target.value)} placeholder="Their full name"/></label><label className={labelClass}>Their phone number<PhoneNumberInput required={details.whatsappContactConsent} defaultCountry={null} value={details.referredPhone} onChange={(value) => update("referredPhone", value)} className={fieldClass} inputClassName="text-[15px] text-slate-900 placeholder:text-slate-400" placeholder="Optional; choose country code" aria-label="Referred person phone number"/></label></div>
             <label className={labelClass}>Nationality or country<input maxLength={100} className={fieldClass} value={details.country} onChange={(event) => update("country", event.target.value)} placeholder="For example, India"/></label>
             <label className={labelClass}>How do you know them? <span className="font-normal text-slate-500">(optional)</span><Textarea maxLength={1000} rows={3} className="mt-1 rounded-xl border-slate-300 text-sm" value={details.notes} onChange={(event) => update("notes", event.target.value)} placeholder="Add any useful context for the agency"/></label>
             <label className="absolute -left-[10000px] top-auto h-px w-px overflow-hidden" aria-hidden="true">Website<input tabIndex={-1} autoComplete="off" value={details.website} onChange={(event) => update("website", event.target.value)}/></label>
             <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-teal-100 bg-teal-50 p-3 text-sm leading-5 text-slate-800"><input required type="checkbox" checked={details.shareContactConsent} onChange={(event) => update("shareContactConsent", event.target.checked)} className="mt-1 h-4 w-4 accent-teal-800"/><span>I have permission to share the referred person’s details with At The Agency for this referral. *<span className="mt-1 block text-xs text-slate-600">This does not give consent for WhatsApp or marketing messages.</span></span></label>
+            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-emerald-100 bg-emerald-50 p-3 text-sm leading-5 text-slate-800"><input type="checkbox" checked={details.whatsappContactConsent} onChange={(event) => update("whatsappContactConsent", event.target.checked)} className="mt-1 h-4 w-4 accent-teal-800"/><span>I confirm the referred person has agreed to receive a WhatsApp message from At The Agency about this referral.<span className="mt-1 block text-xs text-slate-600">Optional. If checked, the system queues one welcome message through WASender when the connection is available. The AI replies if they respond and auto-replies are enabled. This does not authorize unrelated marketing.</span></span></label>
             <Button type="submit" disabled={submitting} className="h-12 w-full rounded-xl bg-teal-800 text-base font-bold text-white shadow-md hover:bg-teal-900">{submitting ? <><LoaderCircle className="h-4 w-4 animate-spin"/> Sending referral…</> : "Send referral to agency"}</Button>
             <p className="text-center text-xs leading-5 text-slate-500">Your details go to At The Agency for referral review. Our AI assistant is not a human agent.</p>
           </form>}

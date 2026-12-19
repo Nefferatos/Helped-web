@@ -27,7 +27,6 @@ import {
   Settings2,
   CalendarDays,
   Send,
-  Bot,
   MessageCircle,
 } from "lucide-react";
 import {
@@ -126,16 +125,6 @@ const navItems = [
     label: "Maid Interviews",
     path: adminPath("/maid-interviews"),
     icon: CalendarDays,
-    iconBg: "linear-gradient(145deg, #C4B5FD, #7C3AED)",
-    iconShadow: "0 4px 0 #6D28D9, 0 6px 12px rgba(124,58,237,0.35)",
-    iconShadowActive: "0 2px 0 #6D28D9, 0 3px 8px rgba(124,58,237,0.3)",
-    iconColor: "#fff",
-    badgeKey: null,
-  },
-  {
-    label: "AI HR Interviewer",
-    path: adminPath("/ai-hr-interviewer"),
-    icon: Bot,
     iconBg: "linear-gradient(145deg, #C4B5FD, #7C3AED)",
     iconShadow: "0 4px 0 #6D28D9, 0 6px 12px rgba(124,58,237,0.35)",
     iconShadowActive: "0 2px 0 #6D28D9, 0 3px 8px rgba(124,58,237,0.3)",
@@ -275,7 +264,6 @@ const preloadAdminRoute = (path: string) => {
     [adminPath("/edit-maids")]: () => import("@/pages/EditMaids"),
     [adminPath("/agency-profile")]: () => import("@/pages/AgencyProfile"),
     [adminPath("/maid-interviews")]: () => import("@/pages/MaidInterviewsPage"),
-    [adminPath("/ai-hr-interviewer")]: () => import("@/pages/AiHrInterviewerPage"),
     [adminPath("/recruitment")]: () => import("@/pages/AtsRecruitmentPage"),
     [adminPath("/chat-support")]: () => import("@/pages/AdminSupportChat"),
     [adminPath("/employment-contracts")]: () => import("@/pages/EmploymentContracts"),
@@ -1970,7 +1958,7 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
             color: "#6B7280",
           }}
         >
-          © 2026 STREET PTE LTD. All Rights Reserved.
+          © 2026 At The Agency (formerly Rinzin Agency Pte. Ltd.). All Rights Reserved.
         </footer>
       </div>
     </div>

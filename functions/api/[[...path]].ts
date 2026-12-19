@@ -538,6 +538,8 @@ interface AtsReferralLeadRecord {
   telegramStartedAt?: string | null;
   telegramInviteToken?: string | null;
   telegramInviteExpiresAt?: string | null;
+  whatsappOptInToken?: string | null;
+  whatsappOptInExpiresAt?: string | null;
   shareContactConsentAt: string | null;
   possibleDuplicateOf?: string;
   referrerName: string;
@@ -658,6 +660,7 @@ type Bindings = {
   MAKE_WEBHOOK_URL_MEDIA_TRANSCRIBE?: string;
   // Retired WhatsApp variables retained only for legacy storage cleanup.
   MAKE_WHATSAPP_BROADCAST_WEBHOOK_URL?: string;
+  MAKE_WHATSAPP_REFERRAL_WELCOME_WEBHOOK_URL?: string;
   WHATSAPP_AUTOMATION_SECRET?: string;
   WAHA_API_URL?: string;
   WAHA_API_KEY?: string;
@@ -4338,7 +4341,7 @@ const safeApi =
         return jsonError("Contractor acknowledgement storage is not installed yet. Apply supabase/20261101_contractor_self_service_acknowledgement.sql after the contractor assignment migration, then retry.", 503);
       }
       if (/ats_referral_leads/i.test(message) && /PGRST205|PGRST204|schema cache|could not find the table|column .* does not exist/i.test(message)) {
-        return jsonError("Referral lead storage is not installed or is out of date. Apply supabase/20261113_ats_referral_leads.sql and supabase/20261119_ats_referral_telegram_invites.sql, then retry.", 503);
+        return jsonError("Referral lead storage is not installed or is out of date. Apply supabase/20261113_ats_referral_leads.sql, supabase/20261119_ats_referral_telegram_invites.sql, and supabase/20261219_ats_referral_whatsapp_optin.sql, then retry.", 503);
       }
       if (/Google OAuth|Google Sheets|Google Spreadsheet/i.test(message)) {
         return jsonError(message, 502);
@@ -21813,6 +21816,33 @@ app.post("/api/operations-board/maid-interviews", requireAgencyAdminAuth, canMan
   return c.json({ interview }, 201);
 }));
 
+app.delete("/api/operations-board/maid-interviews/:interviewId", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
+  const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Maid interview scheduling requires Supabase storage" }, 503);
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const interviewId = toTrimmedString(c.req.param("interviewId"));
+  if (!/^[0-9a-f-]{36}$/i.test(interviewId)) return c.json({ error: "A valid interview is required" }, 400);
+  const params = new URLSearchParams({
+    id: `eq.${interviewId}`,
+    agency_id: `eq.${admin.agencyId}`,
+    maid_reference_code: "not.is.null",
+    select: "id",
+  });
+  const response = await fetch(`${config.baseUrl}/rest/v1/interviews?${params}`, {
+    method: "DELETE",
+    headers: supabaseHeaders(config, { prefer: "return=representation" }),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) {
+    const details = await readSupabaseError(response);
+    if (isMissingSupabaseSchemaObject(details)) return c.json({ error: "Maid interview scheduling requires the maid interview database migration" }, 503);
+    throw new Error(`Unable to delete maid interview (${response.status}): ${details}`);
+  }
+  const deleted = await response.json() as Array<{ id: string }>;
+  if (!deleted.length) return c.json({ error: "Maid interview was not found" }, 404);
+  return c.json({ deleted: true });
+}));
+
 app.patch("/api/operations-board/maid-interviews/:interviewId", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
   const config = getSupabaseAppDataConfig(c.env);
   if (!config) return c.json({ error: "Maid interview scheduling requires Supabase storage" }, 503);
@@ -21998,6 +22028,7 @@ app.post("/api/operations-board/maid-interviews/:interviewId/invitation", requir
           type: "interview_invitation",
           subject: "Interview invitation",
           body: `Dear ${interview.candidate_name},\n\nWe would like to invite you to an interview on ${scheduledDate} at ${scheduledTime} Singapore time. Interview format: ${interview.mode.replace(/_/g, " ")}.${interview.meeting_url ? `\nMeeting link: ${interview.meeting_url}` : ""}\n\nBest regards,\nAt The Agency`,
+          scheduledAt: interview.scheduled_at,
           scheduledDate,
           scheduledTime,
           scheduledTime24,
@@ -27947,6 +27978,7 @@ type AtsReferralLeadDbRow = {
   preferred_language: string; campaign_id: string; whatsapp_consent_at: string | null; whatsapp_consent_withdrawn_at: string | null;
   whatsapp_consent_source: string; share_contact_consent_at: string | null; possible_duplicate_of: string | null;
   telegram_chat_id?: string | null; telegram_started_at?: string | null; telegram_invite_token?: string | null; telegram_invite_expires_at?: string | null;
+  whatsapp_optin_token?: string | null; whatsapp_optin_expires_at?: string | null;
   referrer_name: string; referrer_phone: string; notes: string; interest_status: AtsReferralLeadRecord["interestStatus"];
   lead_classification: NonNullable<AtsReferralLeadRecord["leadClassification"]>;
   lead_hunter_status: NonNullable<AtsReferralLeadRecord["leadHunterStatus"]>; eligible_for_next_step: boolean;
@@ -27961,6 +27993,7 @@ const referralLeadToDbRow = (lead: AtsReferralLeadRecord): AtsReferralLeadDbRow 
   whatsapp_consent_source: lead.whatsappConsentSource, share_contact_consent_at: lead.shareContactConsentAt,
   telegram_chat_id: lead.telegramChatId ?? null, telegram_started_at: lead.telegramStartedAt ?? null,
   telegram_invite_token: lead.telegramInviteToken ?? null, telegram_invite_expires_at: lead.telegramInviteExpiresAt ?? null,
+  whatsapp_optin_token: lead.whatsappOptInToken ?? null, whatsapp_optin_expires_at: lead.whatsappOptInExpiresAt ?? null,
   possible_duplicate_of: lead.possibleDuplicateOf ?? null, referrer_name: lead.referrerName,
   referrer_phone: lead.referrerPhone, notes: lead.notes, interest_status: lead.interestStatus,
   lead_classification: lead.leadClassification ?? "unknown", lead_hunter_status: lead.leadHunterStatus ?? "not_configured",
@@ -27975,6 +28008,7 @@ const referralLeadFromDbRow = (row: AtsReferralLeadDbRow): AtsReferralLeadRecord
   whatsappConsentSource: row.whatsapp_consent_source, shareContactConsentAt: row.share_contact_consent_at,
   telegramChatId: row.telegram_chat_id ?? null, telegramStartedAt: row.telegram_started_at ?? null,
   telegramInviteToken: row.telegram_invite_token ?? null, telegramInviteExpiresAt: row.telegram_invite_expires_at ?? null,
+  whatsappOptInToken: row.whatsapp_optin_token ?? null, whatsappOptInExpiresAt: row.whatsapp_optin_expires_at ?? null,
   ...(row.possible_duplicate_of ? { possibleDuplicateOf: row.possible_duplicate_of } : {}),
   referrerName: row.referrer_name, referrerPhone: row.referrer_phone, notes: row.notes,
   interestStatus: row.interest_status, leadClassification: row.lead_classification, leadHunterStatus: row.lead_hunter_status,
@@ -28280,9 +28314,11 @@ app.post("/api/public/referrals", safeApi(async (c) => {
   const referredPhone = referredPhoneInput ? canonicalReferralPhone(referredPhoneInput) : "";
   const country = toTrimmedString(body.country).slice(0, 100);
   const notes = toTrimmedString(body.notes).slice(0, 1000);
+  const whatsappContactConsent = body.whatsappContactConsent === true;
   if (referrerName.length < 2 || !referrerPhone || referredName.length < 2 || (referredPhoneInput && !referredPhone)) {
     return c.json({ error: "Enter your name and valid phone number, plus the referred person's name. Their phone number is optional." }, 400);
   }
+  if (whatsappContactConsent && !referredPhone) return c.json({ error: "Enter the referred person's phone number to send the WhatsApp welcome." }, 400);
   if (body.shareContactConsent !== true) return c.json({ error: "Please confirm you have permission to share the referral details with the agency." }, 400);
 
   const submittedAt = now();
@@ -28296,7 +28332,45 @@ app.post("/api/public/referrals", safeApi(async (c) => {
     lastMessageAt: null, createdAt: submittedAt, updatedAt: submittedAt,
   };
   await saveAtsReferralLeadRecords(c.env, 1, [lead]);
-  return c.json({ received: true, message: "Your referral was sent to the agency team." }, 201);
+  let whatsappWelcomeQueued = false;
+  let whatsappContactConsentRecorded = false;
+  if (whatsappContactConsent) {
+    try {
+      const source = `Referrer confirmed WhatsApp contact permission on website form ${submittedAt}`;
+      whatsappWelcomeQueued = (await activateAtsReferralWhatsappConsent(c.env, 1, lead, source)).welcomeMessageAccepted;
+      whatsappContactConsentRecorded = true;
+    } catch (error) {
+      console.error("Referral was saved but WhatsApp setup failed:", errMsg(error));
+    }
+  }
+  return c.json({ received: true, message: "Your referral was sent to the agency team.", whatsappContactConsentProvided: whatsappContactConsent, whatsappContactConsentRecorded, whatsappWelcomeQueued }, 201);
+}));
+
+app.get("/api/ats/public/referral-whatsapp-opt-in/:token", safeApi(async (c) => {
+  const token = c.req.param("token");
+  const agencyId = Number(token.match(/^w(\d+)_/)?.[1]);
+  if (!Number.isSafeInteger(agencyId) || agencyId < 1) return c.json({ error: "This WhatsApp opt-in link is invalid." }, 404);
+  const lead = (await loadAtsReferralLeadsForAgency(c.env, agencyId)).find((item) => item.whatsappOptInToken === token);
+  if (!lead || !lead.whatsappOptInExpiresAt || Date.parse(lead.whatsappOptInExpiresAt) <= Date.now()) return c.json({ error: "This WhatsApp opt-in link has expired. Please ask the person who referred you for a new link." }, 404);
+  return c.json({ name: lead.name, agencyName: "At The Agency", expiresAt: lead.whatsappOptInExpiresAt, alreadyConsented: isAtsReferralLeadWhatsappConsented(lead) });
+}));
+
+app.post("/api/ats/public/referral-whatsapp-opt-in/:token", safeApi(async (c) => {
+  const ip = c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "unknown";
+  try { assertAiRateLimit(`referral-whatsapp-opt-in:${ip}`, 10, 60 * 60 * 1000); }
+  catch { return c.json({ error: "Please wait before trying this opt-in link again." }, 429); }
+  const token = c.req.param("token");
+  const agencyId = Number(token.match(/^w(\d+)_/)?.[1]);
+  if (!Number.isSafeInteger(agencyId) || agencyId < 1) return c.json({ error: "This WhatsApp opt-in link is invalid." }, 404);
+  const leads = await loadAtsReferralLeadsForAgency(c.env, agencyId);
+  const lead = leads.find((item) => item.whatsappOptInToken === token);
+  if (!lead || !lead.whatsappOptInExpiresAt || Date.parse(lead.whatsappOptInExpiresAt) <= Date.now()) return c.json({ error: "This WhatsApp opt-in link has expired. Please ask the person who referred you for a new link." }, 404);
+  if (!lead.phone) return c.json({ error: "This referral does not have a phone number for WhatsApp." }, 400);
+  if (isAtsReferralLeadWhatsappConsented(lead)) return c.json({ consented: true, phone: lead.phone, alreadyConsented: true });
+
+  const source = `Referral opt-in link ${now()}`;
+  const result = await activateAtsReferralWhatsappConsent(c.env, agencyId, lead, source);
+  return c.json({ consented: true, phone: canonicalReferralPhone(lead.phone), welcomeMessageAccepted: result.welcomeMessageAccepted });
 }));
 
 app.get("/api/ats/referral-leads", requireAgencyAdminAuth, async (c) => {
@@ -28310,6 +28384,7 @@ app.get("/api/ats/referral-leads", requireAgencyAdminAuth, async (c) => {
     telegramNotStarted: leads.filter((lead) => !lead.telegramChatId).length,
     interested: leads.filter((lead) => lead.interestStatus === "interested" || lead.interestStatus === "replied").length,
     needsReview: leads.filter((lead) => lead.staffReviewRequired === true).length,
+    whatsappOptedIn: leads.filter(isAtsReferralLeadWhatsappConsented).length,
     acceptedByMake: leads.filter((lead) => lead.lastDeliveryStatus === "accepted").length,
     failed: leads.filter((lead) => lead.lastDeliveryStatus === "failed").length,
     countries: new Set(leads.map((lead) => toTrimmedString(lead.country).toLowerCase()).filter(Boolean)).size,
@@ -28333,8 +28408,9 @@ app.get("/api/ats/referral-leads", requireAgencyAdminAuth, async (c) => {
   const page = Math.max(1, Number(c.req.query("page")) || 1);
   const start = (page - 1) * pageSize;
   const pageLeads = filtered.slice(start, start + pageSize).map((lead) => {
-    const { telegramInviteToken, telegramChatId, ...publicLead } = lead;
+    const { telegramInviteToken, telegramChatId, whatsappOptInToken, ...publicLead } = lead;
     void telegramInviteToken;
+    void whatsappOptInToken;
     return { ...publicLead, telegramJoined: Boolean(telegramChatId) };
   });
   return c.json({
@@ -28471,6 +28547,24 @@ app.post("/api/ats/referral-leads/:leadId/telegram-invite", requireAgencyAdminAu
   return c.json({ inviteLink: `https://t.me/${encodeURIComponent(botUsername)}?start=${encodeURIComponent(token)}`, expiresAt });
 }));
 
+app.post("/api/ats/referral-leads/:leadId/whatsapp-opt-in-link", requireAgencyAdminAuth, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const leads = await loadAtsReferralLeadsForAgency(c.env, admin.agencyId);
+  const lead = leads.find((item) => item.id === c.req.param("leadId"));
+  if (!lead) return c.json({ error: "Referral lead not found." }, 404);
+  if (!lead.phone) return c.json({ error: "Add the referred person's phone number before creating a WhatsApp opt-in link." }, 400);
+  if (isAtsReferralLeadWhatsappConsented(lead)) return c.json({ error: "This person has already opted in to WhatsApp." }, 409);
+  const token = `w${admin.agencyId}_${crypto.randomUUID().replaceAll("-", "")}`;
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  lead.whatsappOptInToken = token;
+  lead.whatsappOptInExpiresAt = expiresAt;
+  lead.updatedAt = now();
+  await saveAtsReferralLeadRecords(c.env, admin.agencyId, [lead]);
+  const origin = c.req.header("origin");
+  const linkBase = origin && /^https?:\/\/(?:localhost|127\.0\.0\.1|rinzinagency\.com)(?::\d+)?$/i.test(origin) ? origin : "https://rinzinagency.com";
+  return c.json({ inviteLink: new URL(`/referral-whatsapp-opt-in/${encodeURIComponent(token)}`, linkBase).toString(), expiresAt });
+}));
+
 app.delete("/api/ats/referral-leads/imported", requireAgencyAdminAuth, safeApi(async (c) => {
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   if (!getSupabaseAppDataConfig(c.env) && !c.env.APP_DATA) return c.json({ error: "Referral storage is not configured" }, 503);
@@ -28550,6 +28644,16 @@ app.patch("/api/ats/referral-leads/:leadId", requireAgencyAdminAuth, async (c) =
     },
   });
 });
+
+app.delete("/api/ats/referral-leads/:leadId", requireAgencyAdminAuth, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  if (!getSupabaseAppDataConfig(c.env) && !c.env.APP_DATA) return c.json({ error: "Referral storage is not configured" }, 503);
+  const leads = await loadAtsReferralLeadsForAgency(c.env, admin.agencyId);
+  const lead = leads.find((item) => item.id === c.req.param("leadId"));
+  if (!lead) return c.json({ error: "Referral lead not found." }, 404);
+  await deleteAtsReferralLeadRecords(c.env, admin.agencyId, [lead.id]);
+  return c.json({ deleted: true, id: lead.id });
+}));
 
 app.get(
   "/api/ats/public/applications/:applicationId",
@@ -31748,6 +31852,84 @@ const whatsappCampaignCounts = async (env: Bindings, campaignId: string, agencyI
   return { sent_count: sent, failed_count: failed, pending_count: pending, campaign_status };
 };
 
+const activateAtsReferralWhatsappConsent = async (
+  env: Bindings,
+  agencyId: number,
+  lead: AtsReferralLeadRecord,
+  source: string,
+) => {
+  const consentedAt = now();
+  lead.whatsappConsentAt = consentedAt;
+  lead.whatsappConsentWithdrawnAt = null;
+  lead.whatsappConsentSource = source.slice(0, 240);
+  lead.whatsappOptInToken = null;
+  lead.whatsappOptInExpiresAt = null;
+  lead.updatedAt = consentedAt;
+  const phone = canonicalReferralPhone(lead.phone);
+  if (!phone) throw new Error("A valid referred person's phone number is required for WhatsApp.");
+
+  const existingRows = await (await whatsappMarketingDb(env, `whatsapp_marketing_contacts?select=id,full_name,tags&agency_id=eq.${agencyId}&phone_number=eq.${encodeURIComponent(phone)}&limit=1`)).json() as Array<{ id: string; full_name?: string; tags?: string[] }>;
+  const existing = existingRows[0];
+  const tags = [...new Set([...(existing?.tags ?? []), "Referral lead"])].slice(0, 30);
+  const contacts = await (await whatsappMarketingDb(env, "whatsapp_marketing_contacts?on_conflict=agency_id,phone_number", {
+    method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+    body: JSON.stringify({ agency_id: agencyId, full_name: existing?.full_name || lead.name, phone_number: phone, tags, consent_status: "subscribed", consent_source: source.slice(0, 240), consent_timestamp: consentedAt, opted_out_at: null, updated_at: consentedAt }),
+  })).json() as Array<{ id: string }>;
+  await updateWhatsappConsentLedger(getSupabaseAppDataConfig(env), agencyId, phone, true, source);
+  await saveAtsReferralLeadRecords(env, agencyId, [lead]);
+
+  if (env.APP_DATA) {
+    const key = `${WHATSAPP_OPT_OUT_CONTACT_PREFIX}${phone.replace(/\D/g, "")}`;
+    const previous = await env.APP_DATA.get(key);
+    const previousState = previous ? JSON.parse(previous) as Partial<WhatsAppOptOutState> : {};
+    await env.APP_DATA.put(key, JSON.stringify({ ...previousState, name: lead.name, optedOut: false, consentSource: source.slice(0, 240), consentedAt, processedMessageIds: Array.isArray(previousState.processedMessageIds) ? previousState.processedMessageIds.slice(-100) : [] } satisfies WhatsAppOptOutState), { expirationTtl: 180 * 86400 });
+  }
+
+  const contactId = contacts[0]?.id || existing?.id;
+  const webhook = env.MAKE_WHATSAPP_REFERRAL_WELCOME_WEBHOOK_URL?.trim();
+  if (!contactId || !webhook || !/^https:\/\/[^/]*\.make\.com\//i.test(webhook)) return { welcomeMessageAccepted: false };
+  const campaignId = crypto.randomUUID();
+  let recipientId = "";
+  const message = `Hi ${lead.name}, thanks for agreeing to hear from At The Agency about this referral. Our AI assistant is ready to help. Reply with your question to get started, or reply STOP at any time to opt out.`;
+  try {
+    const campaign = await (await whatsappMarketingDb(env, "whatsapp_marketing_campaigns", {
+      method: "POST", headers: { Prefer: "return=representation" },
+      body: JSON.stringify({ id: campaignId, agency_id: agencyId, campaign_name: `Referral welcome · ${lead.name}`.slice(0, 160), description: "One-time referral welcome queued after WhatsApp contact permission was confirmed.", message_content: message, campaign_status: "queued", total_recipients: 1, pending_count: 1, created_by: "Referral automation", dispatch_key: `referral-welcome-${lead.id}-${consentedAt}`, updated_at: consentedAt }),
+    })).json() as Array<{ id: string }>;
+    if (!campaign[0]) throw new Error("Could not create the referral welcome campaign.");
+    const recipients = await (await whatsappMarketingDb(env, "whatsapp_marketing_recipients", {
+      method: "POST", headers: { Prefer: "return=representation" },
+      body: JSON.stringify([{ campaign_id: campaignId, contact_id: contactId, agency_id: agencyId, phone_number: phone, personalized_message: message, delivery_status: "pending" }]),
+    })).json() as Array<{ id: string }>;
+    if (!recipients[0]) throw new Error("Could not queue the referral welcome message.");
+    recipientId = recipients[0].id;
+    const dispatch = await fetch(webhook, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scenario: "whatsapp_broadcast", campaignId, agencyId, mediaType: "text", mediaUrl: null, recipients: [{ recipientId, contactId, name: lead.name, phone, message, mediaType: "text", mediaUrl: null }] }),
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!dispatch.ok) throw new Error(`WASender Make dispatch returned ${dispatch.status}`);
+    await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?id=eq.${campaignId}&agency_id=eq.${agencyId}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ campaign_status: "sending", started_at: now(), dispatched_at: now(), updated_at: now() }) });
+    lead.lastDeliveryStatus = "accepted";
+    lead.lastMessageAt = now();
+    lead.updatedAt = now();
+    await saveAtsReferralLeadRecords(env, agencyId, [lead]);
+    return { welcomeMessageAccepted: true };
+  } catch (error) {
+    console.error("Could not send the referral WhatsApp welcome message:", errMsg(error));
+    try {
+      if (recipientId) await whatsappMarketingDb(env, `whatsapp_marketing_recipients?id=eq.${recipientId}&agency_id=eq.${agencyId}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ delivery_status: "failed", last_error: "Make did not accept the referral welcome dispatch.", updated_at: now() }) });
+      await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?id=eq.${campaignId}&agency_id=eq.${agencyId}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ campaign_status: "failed", pending_count: 0, failed_count: 1, completed_at: now(), updated_at: now() }) });
+      await whatsappCampaignCounts(env, campaignId, agencyId);
+    } catch (cleanupError) { console.error("Could not mark the failed referral welcome campaign:", errMsg(cleanupError)); }
+    lead.lastDeliveryStatus = "failed";
+    lead.lastMessageAt = now();
+    lead.updatedAt = now();
+    await saveAtsReferralLeadRecords(env, agencyId, [lead]);
+    return { welcomeMessageAccepted: false };
+  }
+};
+
 app.get("/api/whatsapp-broadcast/status", requireAgencyAdminAuth, safeApi(async (c) => {
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const [contacts, campaigns, settings] = await Promise.all([
@@ -31755,7 +31937,7 @@ app.get("/api/whatsapp-broadcast/status", requireAgencyAdminAuth, safeApi(async 
     whatsappMarketingDb(c.env, `whatsapp_marketing_campaigns?select=id&agency_id=eq.${admin.agencyId}`),
     whatsappMarketingDb(c.env, `whatsapp_marketing_settings?select=ai_auto_reply_enabled&agency_id=eq.${admin.agencyId}`),
   ]);
-  return c.json({ configured: true, makeConfigured: Boolean(c.env.MAKE_WHATSAPP_BROADCAST_WEBHOOK_URL?.trim()), automationSecretConfigured: Boolean(c.env.WHATSAPP_AUTOMATION_SECRET?.trim()), wahaConfigured: Boolean(c.env.WAHA_API_URL?.trim() && c.env.WAHA_API_KEY?.trim()), wahaSessionName: c.env.WAHA_SESSION_NAME?.trim() || "default", totalContacts: (await contacts.json() as unknown[]).length, totalCampaigns: (await campaigns.json() as unknown[]).length, aiAutoReplyEnabled: ((await settings.json() as Array<{ ai_auto_reply_enabled: boolean }>)[0]?.ai_auto_reply_enabled ?? false) });
+  return c.json({ configured: true, makeConfigured: Boolean(c.env.MAKE_WHATSAPP_BROADCAST_WEBHOOK_URL?.trim()), referralWelcomeConfigured: Boolean(c.env.MAKE_WHATSAPP_REFERRAL_WELCOME_WEBHOOK_URL?.trim()), automationSecretConfigured: Boolean(c.env.WHATSAPP_AUTOMATION_SECRET?.trim()), wahaConfigured: Boolean(c.env.WAHA_API_URL?.trim() && c.env.WAHA_API_KEY?.trim()), wahaSessionName: c.env.WAHA_SESSION_NAME?.trim() || "default", totalContacts: (await contacts.json() as unknown[]).length, totalCampaigns: (await campaigns.json() as unknown[]).length, aiAutoReplyEnabled: ((await settings.json() as Array<{ ai_auto_reply_enabled: boolean }>)[0]?.ai_auto_reply_enabled ?? false) });
 }));
 
 app.get("/api/whatsapp-broadcast/contacts", requireAgencyAdminAuth, safeApi(async (c) => {
@@ -31913,7 +32095,12 @@ app.post("/api/whatsapp-broadcast/campaigns", requireAgencyAdminAuth, safeApi(as
   const requested = requestedContactIds.length ? new Set(requestedContactIds) : null;
   const contactTags = Array.isArray(body.contact_tags) ? [...new Set(body.contact_tags.map((tag: unknown) => String(tag).trim()).filter((tag: string) => tag && tag.length <= 80))] : [];
   if (contactTags.length > 20) return c.json({ error: "Choose no more than 20 audience tags." }, 400);
-  const eligible = contacts.filter(contact => (!requested || requested.has(String(contact.id))) && (!contactTags.length || contactTags.some((tag: string) => Array.isArray(contact.tags) && contact.tags.includes(tag))));
+  const eligible = contacts.filter(contact => {
+    const tags = Array.isArray(contact.tags) ? contact.tags : [];
+    const referralOnlyConsent = tags.includes("Referral lead");
+    return !referralOnlyConsent && (!requested || requested.has(String(contact.id))) &&
+      (!contactTags.length || contactTags.some((tag: string) => tags.includes(tag)));
+  });
   if (requested && eligible.length !== requested.size) return c.json({ error: "Some selected contacts are not actively opted in." }, 409);
   if (body.launch && !eligible.length) return c.json({ error: "No actively opted-in recipients are available." }, 409);
   if (scheduledAt && body.launch !== true) return c.json({ error: "A scheduled broadcast must be explicitly approved for launch." }, 400);

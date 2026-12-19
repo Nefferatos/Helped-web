@@ -1469,6 +1469,9 @@ const PublicMaidApplicationPage = () => {
   };
 
   const handleStepClick = (i: number) => {
+    // Move forward through Continue, which validates each section. The stepper
+    // remains available for returning to the current or a completed section.
+    if (i > activeStep) return;
     if (i === 0) {
       if (introCompleted) return;
       setActiveStep(0);
@@ -1594,7 +1597,10 @@ const PublicMaidApplicationPage = () => {
                   const Icon = s.icon;
                   const isActive = i === activeStep;
                   const isDone = s.isComplete;
-                  const isLocked = (i === 0 && introCompleted) || (i > 0 && !termsAccepted);
+                  const isLocked =
+                    (i === 0 && introCompleted) ||
+                    i > activeStep ||
+                    (i > 0 && !termsAccepted);
                   return (
                     <button
                       key={s.id}
@@ -1661,7 +1667,7 @@ const PublicMaidApplicationPage = () => {
                 </div>
                 <button
                   type="button"
-                  onClick={() => handleStepClick(Math.min(stepItems.length - 1, activeStep + 1))}
+                  onClick={goNext}
                   disabled={activeStep === stepItems.length - 1 || !termsAccepted}
                   className="flex h-9 w-9 items-center justify-center rounded-lg bg-white text-slate-500 disabled:opacity-30 touch-manipulation"
                   aria-label="Next step"
@@ -1677,7 +1683,7 @@ const PublicMaidApplicationPage = () => {
                     key={s.id}
                     type="button"
                     onClick={() => handleStepClick(i)}
-                    disabled={(i === 0 && introCompleted) || (i > 0 && !termsAccepted)}
+                    disabled={(i === 0 && introCompleted) || i > activeStep || (i > 0 && !termsAccepted)}
                     className={`h-2 rounded-full transition-all touch-manipulation ${
                       i === activeStep ? "w-6 bg-emerald-600" : s.isComplete ? "w-2 bg-emerald-300" : "w-2 bg-slate-300"
                     }`}
@@ -1811,7 +1817,7 @@ const PublicMaidApplicationPage = () => {
 
                     {introCompleted && (
                       <p className="mt-2 pl-1 text-left text-xs font-medium text-slate-600" role="status">
-                        ✓ Introduction completed — you may navigate freely between all steps.
+                        ✓ Introduction completed — use Continue to complete each section in order. You can revisit earlier sections any time.
                       </p>
                     )}
                   </div>

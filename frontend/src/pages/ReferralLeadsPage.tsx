@@ -29,6 +29,10 @@ type ReferralLead = {
   telegramJoined?: boolean;
   telegramStartedAt?: string | null;
   telegramInviteExpiresAt?: string | null;
+  whatsappConsentAt?: string | null;
+  whatsappConsentWithdrawnAt?: string | null;
+  whatsappConsentSource?: string;
+  whatsappOptInExpiresAt?: string | null;
   interestStatus: "new" | "interested" | "not_interested" | "replied";
   leadClassification?: "new_applicant" | "existing_applicant" | "referral" | "general_enquiry" | "unknown";
   leadHunterStatus?: "classified" | "not_configured" | "failed";
@@ -46,11 +50,12 @@ type ReferralLeadResponse = {
   page: number;
   pageCount: number;
   countries: string[];
-  summary: { total: number; telegramJoined: number; telegramNotStarted: number; interested: number; needsReview: number; imported: number; acceptedByMake: number; failed: number; countries: number };
+  summary: { total: number; telegramJoined: number; telegramNotStarted: number; interested: number; needsReview: number; whatsappOptedIn: number; imported: number; acceptedByMake: number; failed: number; countries: number };
 };
 
 type AutomationInventory = { workflows: Array<{ id: string; configured: boolean; scenarioStatus?: string }> };
-type AutomationState = { referral: boolean | null; agent1: boolean | null; broadcast: boolean | null };
+type AutomationState = { referral: boolean | null; agent1: boolean | null; broadcast: boolean | null; whatsapp: boolean | null };
+type WhatsAppAutomationStatus = { makeConfigured?: boolean; referralWelcomeConfigured?: boolean; automationSecretConfigured?: boolean; aiAutoReplyEnabled?: boolean };
 type Segment = "all" | "joined" | "notStarted" | "review";
 
 const normalizeHeader = (value: unknown) => String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
@@ -107,10 +112,13 @@ export default function ReferralLeadsPage() {
   const [classifying, setClassifying] = useState(false);
   const [clearingImports, setClearingImports] = useState(false);
   const [clearImportsOpen, setClearImportsOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<ReferralLead | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [inviteLoadingId, setInviteLoadingId] = useState<string | null>(null);
+  const [whatsappInviteLoadingId, setWhatsappInviteLoadingId] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const [automation, setAutomation] = useState<AutomationState>({ referral: null, agent1: null, broadcast: null });
+  const [automation, setAutomation] = useState<AutomationState>({ referral: null, agent1: null, broadcast: null, whatsapp: null });
   const [automationLoading, setAutomationLoading] = useState(true);
   const [referralChatQr, setReferralChatQr] = useState("");
 
@@ -130,13 +138,20 @@ export default function ReferralLeadsPage() {
 
   const loadAutomation = useCallback(async () => {
     setAutomationLoading(true);
-    try {
-      const inventory = await request<AutomationInventory>("/api/dashboard/automations");
-      const configured = (id: string) => inventory.workflows.find((workflow) => workflow.id === id)?.configured ?? false;
-      setAutomation({ referral: configured("maid-referral"), agent1: configured("agent-1-lead-hunter"), broadcast: configured("telegram-broadcast") });
-    } catch {
-      setAutomation({ referral: null, agent1: null, broadcast: null });
-    } finally { setAutomationLoading(false); }
+    const [inventoryResult, whatsappResult] = await Promise.allSettled([
+      request<AutomationInventory>("/api/dashboard/automations"),
+      request<WhatsAppAutomationStatus>("/api/whatsapp-broadcast/status"),
+    ]);
+    const inventory = inventoryResult.status === "fulfilled" ? inventoryResult.value : null;
+    const configured = (id: string) => inventory?.workflows.find((workflow) => workflow.id === id)?.configured ?? null;
+    const whatsapp = whatsappResult.status === "fulfilled" ? whatsappResult.value : null;
+    setAutomation({
+      referral: configured("maid-referral"),
+      agent1: configured("agent-1-lead-hunter"),
+      broadcast: configured("telegram-broadcast"),
+      whatsapp: whatsapp ? Boolean(whatsapp.referralWelcomeConfigured && whatsapp.automationSecretConfigured && whatsapp.aiAutoReplyEnabled) : null,
+    });
+    setAutomationLoading(false);
   }, []);
 
   useEffect(() => { void load(); }, [load]);
@@ -275,6 +290,21 @@ export default function ReferralLeadsPage() {
     } finally { setClearingImports(false); }
   };
 
+  const deleteLead = async () => {
+    if (!deleteTarget || deletingId) return;
+    const lead = deleteTarget;
+    setDeletingId(lead.id);
+    try {
+      await request(`/api/ats/referral-leads/${encodeURIComponent(lead.id)}`, { method: "DELETE" });
+      toast.success(`${lead.name} was removed from referral leads.`);
+      setDeleteTarget(null);
+      if ((data?.leads.length ?? 0) === 1 && page > 1) setPage((current) => Math.max(1, current - 1));
+      else await load();
+    } catch (deleteError) {
+      toast.error(deleteError instanceof Error ? deleteError.message : "Could not delete referral lead.");
+    } finally { setDeletingId(null); }
+  };
+
   const visibleLeads = useMemo(() => (data?.leads ?? []).filter((lead) => {
     if (segment === "joined") return Boolean(lead.telegramJoined);
     if (segment === "notStarted") return !lead.telegramJoined;
@@ -300,7 +330,7 @@ export default function ReferralLeadsPage() {
     } catch (exportError) { toast.error(exportError instanceof Error ? exportError.message : "Could not export Telegram subscribers."); }
   };
 
-  const prepareBroadcast = () => navigate(adminPath("/telegram-broadcast"));
+  const prepareBroadcast = () => navigate(adminPath("/whatsapp-broadcast"));
 
   const updateLead = async (lead: ReferralLead, update: { interestStatus: ReferralLead["interestStatus"] }) => {
     setSavingId(lead.id);
@@ -327,9 +357,23 @@ export default function ReferralLeadsPage() {
     } finally { setInviteLoadingId(null); }
   };
 
+  const createWhatsAppOptInLink = async (lead: ReferralLead) => {
+    setWhatsappInviteLoadingId(lead.id);
+    try {
+      const result = await request<{ inviteLink: string; expiresAt: string }>(`/api/ats/referral-leads/${encodeURIComponent(lead.id)}/whatsapp-opt-in-link`, { method: "POST" });
+      await navigator.clipboard.writeText(result.inviteLink);
+      toast.success("WhatsApp opt-in link copied. The referred person must open it and agree before WhatsApp contact is enabled.");
+      await load();
+    } catch (inviteError) {
+      toast.error(inviteError instanceof Error ? inviteError.message : "Could not create the WhatsApp opt-in link.");
+    } finally { setWhatsappInviteLoadingId(null); }
+  };
+
   const summary = data?.summary;
   const workflowSteps = [
     { title: "Referral intake", detail: "Website form and Telegram /referral submissions save to this list after contact-sharing permission is confirmed.", status: "Connected", ready: true, icon: Users },
+    { title: "WhatsApp opt-in", detail: "Share a personal consent link. A one-time welcome is queued after opt-in; AI replies after they message back.", status: "Consent first", ready: true, icon: ShieldCheck },
+    { title: "WhatsApp AI replies", detail: automation.whatsapp === null ? "Connection status unavailable." : automation.whatsapp ? "Referral welcome scenario, automation callback, and AI auto-replies are enabled." : "Configure the Referral Welcome Make webhook and callback secret, then enable AI auto-replies in WhatsApp settings.", status: automationLoading ? "Checking" : automation.whatsapp === null ? "Unknown" : automation.whatsapp ? "AI reply ready" : "Needs setup", ready: automation.whatsapp === true, icon: MessageCircle },
     { title: "Agent 1 triage", detail: automation.agent1 === null ? "Connection status unavailable." : automation.agent1 ? "Make webhook configured; scenario run state is not checked here." : "Configure the Agent 1 Make webhook to classify website referrals.", status: automationLoading ? "Checking" : automation.agent1 === null ? "Unknown" : automation.agent1 ? "Webhook ready" : "Needs setup", ready: automation.agent1 === true, icon: Sparkles },
     { title: "Telegram broadcast", detail: automation.broadcast === null ? "Connection status unavailable." : automation.broadcast ? "Only applicants who started the Telegram bot can receive broadcasts." : "Configure the Telegram Make webhook before sending.", status: automationLoading ? "Checking" : automation.broadcast === null ? "Unknown" : automation.broadcast ? "Webhook ready" : "Needs setup", ready: automation.broadcast === true, icon: MessageCircle },
   ];
@@ -354,7 +398,7 @@ export default function ReferralLeadsPage() {
           <div className="max-w-3xl">
             <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold uppercase tracking-[.18em] text-black"><Sparkles className="h-4 w-4" /> Referral operations · Agent 1</div>
             <h1 className="mt-4 text-3xl font-black tracking-tight text-black sm:text-5xl">Referral leads</h1>
-            <p className="mt-3 max-w-2xl text-base leading-7 text-black">Collect referrals and review Agent 1 triage. Invite interested applicants to voluntarily start Telegram before any broadcast.</p>
+    <p className="mt-3 max-w-2xl text-base leading-7 text-black">Collect referrals, review Agent 1 triage, and share a personal WhatsApp opt-in link. After the referred person opts in and messages first, the AI can reply through your WASender workflow.</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <input ref={inputRef} type="file" accept=".csv,.xls,.xlsx" className="hidden" onChange={(event) => void importFile(event)} />
@@ -368,11 +412,11 @@ export default function ReferralLeadsPage() {
               {clearingImports ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <X className="h-4 w-4" />}Clear imported numbers{data?.summary.imported ? ` (${data.summary.imported})` : ""}
             </Button>
             <Button onClick={prepareBroadcast} className="h-11 bg-emerald-200 text-black hover:bg-emerald-300">
-              <MessageCircle className="h-4 w-4" />Open Telegram broadcast<ArrowRight className="h-4 w-4" />
+              <MessageCircle className="h-4 w-4" />Open WhatsApp<ArrowRight className="h-4 w-4" />
             </Button>
           </div>
         </div>
-        <div className="relative mt-7 grid gap-2 sm:grid-cols-3">
+        <div className="relative mt-7 grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
           {workflowSteps.map((step, index) => {
             const Icon = step.icon;
             return <div key={step.title} className={`referral-enter referral-delay-${index + 1} relative flex min-h-[90px] items-center gap-3 rounded-2xl border border-slate-200 bg-white/90 p-4 ${index < 2 ? "" : ""}`}>
@@ -413,12 +457,36 @@ export default function ReferralLeadsPage() {
         </AlertDialogContent>
       </AlertDialog>
 
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5" aria-label="Referral lead summary">
+      <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(open) => { if (!deletingId) setDeleteTarget(open ? deleteTarget : null); }}>
+        <AlertDialogContent className="w-[calc(100vw-2rem)] max-w-md rounded-2xl border border-rose-100 bg-white p-6 text-slate-900 shadow-2xl">
+          <AlertDialogHeader className="space-y-3 text-left">
+            <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-rose-50 text-rose-700"><Trash2 className="h-5 w-5" /></span>
+            <AlertDialogTitle className="text-xl font-bold">Delete this referral lead?</AlertDialogTitle>
+            <AlertDialogDescription className="text-sm leading-6 text-slate-600">
+              Remove <strong className="font-semibold text-slate-900">{deleteTarget?.name}</strong> from this agency’s referral leads. Existing WhatsApp contact and message records are retained.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="gap-2 sm:gap-2">
+            <AlertDialogCancel disabled={Boolean(deletingId)} className="mt-0">Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={Boolean(deletingId)}
+              onClick={(event) => { event.preventDefault(); void deleteLead(); }}
+              className="bg-rose-600 text-white hover:bg-rose-700 focus:ring-rose-600"
+            >
+              {deletingId ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+              {deletingId ? "Deleting…" : "Delete referral lead"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6" aria-label="Referral lead summary">
         {[
           { id: "all" as const, label: "Total leads", value: summary?.total ?? 0, icon: Users, active: segment === "all" },
           { id: "joined" as const, label: "Joined Telegram", value: summary?.telegramJoined ?? 0, icon: BadgeCheck, active: segment === "joined" },
           { id: "notStarted" as const, label: "Not joined", value: summary?.telegramNotStarted ?? 0, icon: Clock3, active: segment === "notStarted" },
           { id: "review" as const, label: "Staff review", value: summary?.needsReview ?? 0, icon: FileSpreadsheet, active: segment === "review" },
+          { id: null, label: "WhatsApp opted in", value: summary?.whatsappOptedIn ?? 0, icon: ShieldCheck, active: false },
           { id: null, label: "Interested / replied", value: summary?.interested ?? 0, icon: MessageCircle, active: false },
         ].map((item, index) => {
           const Icon = item.icon;
@@ -447,7 +515,7 @@ export default function ReferralLeadsPage() {
           <>
             <div className="mt-4 overflow-x-auto rounded-2xl border border-slate-200">
               <table className="w-full min-w-[1050px] text-left text-sm text-black">
-                <thead className="bg-slate-50 text-xs font-bold uppercase tracking-wide text-black"><tr><th className="px-4 py-3">Contact</th><th className="px-4 py-3">Location</th><th className="px-4 py-3">Source & triage</th><th className="px-4 py-3">Telegram</th><th className="px-4 py-3">Interest</th><th className="px-4 py-3">Last message</th></tr></thead>
+                <thead className="bg-slate-50 text-xs font-bold uppercase tracking-wide text-black"><tr><th className="px-4 py-3">Contact</th><th className="px-4 py-3">Location</th><th className="px-4 py-3">Source & triage</th><th className="px-4 py-3">Telegram</th><th className="px-4 py-3">WhatsApp</th><th className="px-4 py-3">Interest</th><th className="px-4 py-3">Last message</th><th className="px-4 py-3">Actions</th></tr></thead>
                 <tbody>
                   {visibleLeads.map((lead, index) => <tr key={lead.id} className="referral-row border-t border-slate-200 align-top transition-colors hover:bg-emerald-50/40" style={{ animationDelay: `${Math.min(index, 8) * 35}ms` }}>
                     <td className="px-4 py-4"><p className="font-bold text-black">{lead.name}</p><p className="mt-1 font-mono text-xs text-black">{lead.phone || "No phone"}</p>{lead.referrerName && <p className="mt-2 text-xs text-black">Referred by <strong>{lead.referrerName}</strong>{lead.referrerPhone ? ` · ${lead.referrerPhone}` : ""}</p>}{lead.notes && <p className="mt-1 max-w-64 whitespace-normal text-xs text-black">Note: {lead.notes}</p>}{lead.possibleDuplicateOf && <p className="mt-2 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-1 text-xs font-semibold text-black"><CircleAlert className="h-3 w-3" />Possible duplicate · review {lead.possibleDuplicateOf}</p>}</td>
@@ -456,8 +524,14 @@ export default function ReferralLeadsPage() {
                     <td className="px-4 py-4">
                       {lead.telegramJoined ? <><span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-black"><Check className="h-3 w-3" />Started bot</span><p className="mt-2 max-w-56 text-xs text-black">{lead.telegramStartedAt ? `Started ${formatDate(lead.telegramStartedAt)}` : "Invite used; identity is unverified"}</p></> : <><span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold text-black"><Clock3 className="h-3 w-3" />Not started</span><p className="mt-1 max-w-56 text-xs text-black">{lead.telegramInviteExpiresAt && new Date(lead.telegramInviteExpiresAt).getTime() > Date.now() ? `Invite active until ${formatDate(lead.telegramInviteExpiresAt)}` : "Share an invite; applicant must press Start."}</p><Button size="sm" variant="outline" className="mt-2 h-8 border-slate-300 text-black" disabled={inviteLoadingId === lead.id} onClick={() => void createTelegramInvite(lead)}>{inviteLoadingId === lead.id ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <Copy className="h-3 w-3" />}{lead.telegramInviteExpiresAt ? "Copy new invite" : "Create invite"}</Button></>}
                     </td>
+                    <td className="px-4 py-4">
+                      {lead.whatsappConsentAt && (!lead.whatsappConsentWithdrawnAt || lead.whatsappConsentWithdrawnAt < lead.whatsappConsentAt)
+                        ? <><span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-black"><Check className="h-3 w-3" />Opted in</span><p className="mt-2 max-w-56 text-xs text-black">{formatDate(lead.whatsappConsentAt)} · {lead.whatsappConsentSource || "Website opt-in"}</p><p className="mt-1 text-xs text-emerald-800">One-time welcome {lead.lastDeliveryStatus === "accepted" ? "queued" : lead.lastDeliveryStatus === "failed" ? "failed" : "will be queued if connected"}. AI replies after they respond.</p></>
+                        : <><span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold text-black"><Clock3 className="h-3 w-3" />No consent</span><p className="mt-2 max-w-56 text-xs text-black">{lead.whatsappOptInExpiresAt && new Date(lead.whatsappOptInExpiresAt).getTime() > Date.now() ? `Link active until ${formatDate(lead.whatsappOptInExpiresAt)}` : "The referred person must opt in directly."}</p>{lead.phone && <Button size="sm" variant="outline" className="mt-2 h-8 border-slate-300 text-black" disabled={whatsappInviteLoadingId === lead.id} onClick={() => void createWhatsAppOptInLink(lead)}>{whatsappInviteLoadingId === lead.id ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <Copy className="h-3 w-3" />}{lead.whatsappOptInExpiresAt ? "Copy new opt-in link" : "Create opt-in link"}</Button>}</>}
+                    </td>
                     <td className="px-4 py-4"><select value={lead.interestStatus} onChange={(event) => void updateLead(lead, { interestStatus: event.target.value as ReferralLead["interestStatus"] })} disabled={savingId === lead.id} aria-label={`Interest status for ${lead.name}`} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-black focus:border-emerald-600 focus:outline-none"><option value="new">New</option><option value="interested">Interested</option><option value="replied">Replied</option><option value="not_interested">Not interested</option></select></td>
                     <td className="px-4 py-4"><span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold capitalize text-black">{lead.lastDeliveryStatus.replace(/_/g, " ")}</span><p className="mt-2 text-xs text-black">{formatDate(lead.lastMessageAt)}</p></td>
+                    <td className="px-4 py-4"><Button type="button" size="icon" variant="ghost" aria-label={`Delete referral lead ${lead.name}`} title="Delete referral lead" disabled={deletingId === lead.id} onClick={() => setDeleteTarget(lead)} className="h-9 w-9 text-rose-700 hover:bg-rose-50 hover:text-rose-800"><Trash2 className="h-4 w-4" /></Button></td>
                   </tr>)}
                 </tbody>
               </table>

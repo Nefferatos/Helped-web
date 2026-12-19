@@ -21,15 +21,17 @@ Import each blueprint through **Make → Scenarios → Create a new scenario →
 
 1. `helped-whatsapp-broadcast-delivery-tracking.blueprint.json` sends approved campaigns and test messages, then reports each successful campaign send to the website so campaign totals can complete. It contains placeholders; configure your website URL, WasenderAPI key, and WhatsApp automation secret after import.
 2. `helped-whatsapp-ai-autoreply.blueprint.json` receives WasenderAPI `messages.received` events, handles opt-outs in the Worker, and sends an AI reply only when the workspace setting is enabled.
+3. `helped-referral-whatsapp-welcome.blueprint.json` handles the one-time referral welcome separately. The Worker sends it only after the referral form records the submitter's confirmation that the referred person agreed to WhatsApp contact.
 
 After import, create the custom webhook in the first scenario and copy its URL. Configure the Worker secrets (do not put secrets into frontend variables):
 
 ```powershell
 npx wrangler secret put MAKE_WHATSAPP_BROADCAST_WEBHOOK_URL
+npx wrangler secret put MAKE_WHATSAPP_REFERRAL_WELCOME_WEBHOOK_URL
 npx wrangler secret put WHATSAPP_AUTOMATION_SECRET
 ```
 
-Paste the Make webhook URL for the first command. For the second, use a long random value and enter the same value in the `x-whatsapp-automation-secret` header fields in the Make blueprints. Deploy the Worker after setting both secrets.
+Paste the broadcast scenario webhook URL for the first command and the dedicated referral welcome scenario webhook URL for the second. For the third, use a long random value and enter the same value in the `x-whatsapp-automation-secret` header fields in all three Make blueprints. Deploy the Worker after setting the secrets.
 
 ## Connect WasenderAPI
 

@@ -14,7 +14,7 @@ import "react-phone-number-input/style.css";
 import "./phone-input.css";
 import { cn } from "@/lib/utils";
 
-/** Every phone field in the app opens on Singapore unless told otherwise. */
+/** Phone fields default to Singapore unless a call site requests no selection. */
 export const DEFAULT_PHONE_COUNTRY: Country = "SG";
 
 /** Matches the look of <Input>, for call sites that used a bare shadcn input. */
@@ -202,7 +202,7 @@ const CountrySelector = ({
  * this component existed ("91234567", "+65 9123 4567", "65-9123 4567") still
  * show up in the field instead of being silently dropped.
  */
-const toE164 = (raw: string | null | undefined, country: Country): string | undefined => {
+const toE164 = (raw: string | null | undefined, country?: Country | null): string | undefined => {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) return undefined;
 
@@ -212,7 +212,7 @@ const toE164 = (raw: string | null | undefined, country: Country): string | unde
   }
 
   try {
-    const parsed = parsePhoneNumber(trimmed, country);
+    const parsed = country ? parsePhoneNumber(trimmed, country) : parsePhoneNumber(trimmed);
     if (parsed?.number) return parsed.number;
   } catch {
     /* fall through to the raw-digits guess below */
@@ -220,6 +220,8 @@ const toE164 = (raw: string | null | undefined, country: Country): string | unde
 
   const digits = trimmed.replace(/\D/g, "");
   if (!digits) return undefined;
+
+  if (!country) return undefined;
 
   const callingCode = getCountryCallingCode(country);
   return digits.startsWith(callingCode) ? `+${digits}` : `+${callingCode}${digits}`;
@@ -236,7 +238,7 @@ export interface PhoneNumberInputProps
   /** Applied to the number input inside the wrapper. */
   inputClassName?: string;
   /** Country preselected in the dropdown when the field is empty. */
-  defaultCountry?: Country;
+  defaultCountry?: Country | null;
 }
 
 /**
@@ -287,7 +289,7 @@ export const PhoneNumberInput = React.forwardRef<HTMLInputElement, PhoneNumberIn
         withCountryCallingCode
         countryCallingCodeEditable={false}
         addInternationalOption={false}
-        defaultCountry={defaultCountry}
+        defaultCountry={defaultCountry ?? undefined}
         labels={countryLabels}
         countrySelectComponent={CountrySelector}
         value={normalized}

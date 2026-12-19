@@ -892,6 +892,21 @@ const EmploymentContracts = () => {
           </div>
         </div>
 
+        {selected.size > 0 && (
+          <div className="sticky top-0 z-40 -my-2 flex justify-end py-2 pointer-events-none">
+            <button
+              type="button"
+              disabled={isMutating}
+              onClick={() => void handleDuplicate()}
+              className="pointer-events-auto inline-flex items-center gap-2 rounded-xl border border-sky-200 bg-white px-4 py-2.5 text-[14px] font-bold text-sky-700 shadow-lg hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-50 transition-colors"
+            >
+              {isMutating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Copy className="h-4 w-4" />}
+              {isMutating ? "Duplicating…" : "Duplicate selected"}
+              <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[12px] font-bold">{selected.size}</span>
+            </button>
+          </div>
+        )}
+
         {/* ── Stat strip ── */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {[

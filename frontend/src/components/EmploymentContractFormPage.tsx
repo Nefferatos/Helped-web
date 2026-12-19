@@ -19,7 +19,7 @@ import { downloadEmployerDocuments, downloadMergedEmployerPdf, openEmployerDocum
 import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
 import { adminPath } from "@/lib/routes";
 import { getExperienceBucket } from "@/lib/maids";
-import { ContractDetailsPdfImport } from "@/components/ContractDraftAutofill";
+import { ContractDraftAutofill } from "@/components/ContractDraftAutofill";
 import { extractLabeledContractPdf } from "@/pages/PdfAutofill";
 
 /* ─── types ─── */
@@ -991,7 +991,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
             </div>
           </div>
           {mode !== "view" && (
-            <ContractDetailsPdfImport onApply={handleLocalContractImport} />
+            <ContractDraftAutofill onApply={handleLocalContractImport} />
           )}
         </div>
 
@@ -1540,12 +1540,15 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
 
         {/* ── Bottom action bar ── */}
         {isCreateMode ? (
-          <div className="flex justify-end pt-2 pb-6">
-            <button type="button" onClick={() => void submitContract()} disabled={isSubmitting}
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-6 py-2.5 text-[14px] font-bold text-white shadow-md hover:bg-emerald-700 active:scale-95 disabled:opacity-50 disabled:cursor-default transition-all">
-              {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-              {isSubmitting ? "Saving…" : "Save Contract"}
-            </button>
+          <div className="sticky bottom-0 z-40 -mx-4 px-4 pb-4 pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white/95 px-4 py-3 shadow-xl backdrop-blur-md">
+              <p className="text-[13px] font-medium text-gray-600">Next moves between sections. Save Contract stores the full record.</p>
+              <button type="button" onClick={() => void submitContract()} disabled={isSubmitting}
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-6 py-2.5 text-[14px] font-bold text-white shadow-md hover:bg-emerald-700 active:scale-95 disabled:opacity-50 disabled:cursor-default transition-all">
+                {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                {isSubmitting ? "Saving…" : "Save Contract"}
+              </button>
+            </div>
           </div>
         ) : (
           <div className="sticky bottom-0 z-40 -mx-4 px-4 pb-4">

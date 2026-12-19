@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { CalendarDays, Clock3, LoaderCircle, Mail, RefreshCw, Video } from "lucide-react";
+import { CalendarDays, Clock3, LoaderCircle, Mail, RefreshCw, Trash2, Video } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { getAgencyAdminAuthHeaders, getStoredAgencyAdmin } from "@/lib/agencyAdminAuth";
 import type { MaidProfile } from "@/lib/maids";
@@ -162,6 +162,7 @@ const MaidInterviewsPage = () => {
       });
       let invitationError = "";
       let employerCalendarAttachment = false;
+      let maidInvitationSent = false;
       if (sendEmployerInvitation) {
         try {
           const invitation = await api<{ calendarAttachment?: boolean }>(`/api/operations-board/maid-interviews/${encodeURIComponent(result.interview.id)}/employer-invitation`, { method: "POST" });
@@ -170,11 +171,22 @@ const MaidInterviewsPage = () => {
           invitationError = sendError instanceof Error ? sendError.message : "Unable to send employer invitation";
         }
       }
+      let maidInvitationError = "";
+      if (sendEmployerInvitation && candidateEmail.trim() && isValidEmail(candidateEmail)) {
+        try {
+          await api(`/api/operations-board/maid-interviews/${encodeURIComponent(result.interview.id)}/invitation`, { method: "POST" });
+          maidInvitationSent = true;
+        } catch (sendError) {
+          maidInvitationError = sendError instanceof Error ? sendError.message : "Unable to send maid invitation";
+        }
+      }
       if (invitationError) {
         setError(`Interview scheduled, but the employer invitation was not sent: ${invitationError}`);
+      } else if (maidInvitationError) {
+        setError(`Interview scheduled and employer invitation sent, but the maid invitation was not sent: ${maidInvitationError}`);
       } else {
         setNotice(sendEmployerInvitation
-          ? `Interview scheduled and employer invitation sent to ${employerEmail}.${employerCalendarAttachment ? " An .ics calendar file is attached." : ""}`
+          ? `Interview scheduled and employer invitation sent to ${employerEmail}.${employerCalendarAttachment ? " An .ics calendar file is attached." : ""}${isValidEmail(candidateEmail) ? ` Maid invitation sent to ${candidateEmail}.` : " Add a valid maid email to send her an invitation too."}`
           : `Interview scheduled for ${result.interview.candidate_name}.`);
       }
       setCandidateEmail("");
@@ -184,7 +196,18 @@ const MaidInterviewsPage = () => {
       setMeetingUrl("");
       setNotes("");
       setScheduledAt(defaultInterviewTime());
-      await loadPage();
+      const created = {
+        ...result.interview,
+        employer_invitation_sent_at: sendEmployerInvitation && !invitationError ? new Date().toISOString() : result.interview.employer_invitation_sent_at,
+        candidate_invitation_sent_at: maidInvitationSent ? new Date().toISOString() : result.interview.candidate_invitation_sent_at,
+      };
+      setInterviews((current) => [created, ...current.filter((item) => item.id !== created.id)]);
+      setDrafts((current) => ({ ...current, [created.id]: {
+        scheduledAt: toLocalDateTimeInput(created.scheduled_at), mode: created.mode, status: created.status,
+        candidateEmail: created.candidate_email ?? "", meetingUrl: created.meeting_url ?? "", notes: created.notes ?? "",
+        outcome: created.outcome ?? "", employerName: created.employer_name ?? "", employerEmail: created.employer_email ?? "",
+        employerContactVerified: Boolean(created.employer_contact_verified_at),
+      } }));
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Unable to schedule interview");
     } finally {
@@ -192,11 +215,28 @@ const MaidInterviewsPage = () => {
     }
   };
 
+  const deleteInterview = async (interview: Interview) => {
+    if (!window.confirm(`Delete the interview for ${interview.candidate_name || interview.maid_reference_code}? This removes the interview record.`)) return;
+    setSavingId(interview.id);
+    setError("");
+    setNotice("");
+    try {
+      await api(`/api/operations-board/maid-interviews/${encodeURIComponent(interview.id)}`, { method: "DELETE" });
+      setInterviews((current) => current.filter((item) => item.id !== interview.id));
+      setDrafts((current) => { const next = { ...current }; delete next[interview.id]; return next; });
+      setNotice("Interview deleted.");
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : "Unable to delete interview");
+    } finally {
+      setSavingId(null);
+    }
+  };
+
   const updateDraft = (interviewId: string, patch: Partial<InterviewDraft>) => {
     setDrafts((current) => ({ ...current, [interviewId]: { ...current[interviewId], ...patch } }));
   };
 
-  const saveInterview = async (interview: Interview): Promise<boolean> => {
+  const saveInterview = async (interview: Interview, refresh = true): Promise<boolean> => {
     const draft = drafts[interview.id];
     if (!draft) return false;
     setSavingId(interview.id);
@@ -221,7 +261,7 @@ const MaidInterviewsPage = () => {
         }),
       });
       setNotice("Interview details saved.");
-      await loadPage();
+      if (refresh) await loadPage();
       return true;
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Unable to save interview");
@@ -244,7 +284,9 @@ const MaidInterviewsPage = () => {
       setNotice(result.meetingUrl
         ? `Invitation sent to ${interview.candidate_email}; the meeting link was saved.${calendarMessage}`
         : `Invitation sent to ${interview.candidate_email}.${calendarMessage}`);
-      await loadPage();
+      setInterviews((current) => current.map((item) => item.id === interview.id
+        ? { ...item, candidate_invitation_sent_at: new Date().toISOString(), meeting_url: result.meetingUrl ?? item.meeting_url }
+        : item));
     } catch (sendError) {
       setError(sendError instanceof Error ? sendError.message : "Unable to send interview invitation");
     } finally {
@@ -259,7 +301,9 @@ const MaidInterviewsPage = () => {
     try {
       const result = await api<{ calendarAttachment?: boolean }>(`/api/operations-board/maid-interviews/${encodeURIComponent(interviewId)}/employer-invitation`, { method: "POST" });
       setNotice(`Employer invitation sent to ${email}.${result.calendarAttachment ? " An .ics calendar file is attached." : ""}`);
-      await loadPage();
+      setInterviews((current) => current.map((item) => item.id === interviewId
+        ? { ...item, employer_invitation_sent_at: new Date().toISOString() }
+        : item));
     } catch (sendError) {
       setError(sendError instanceof Error ? sendError.message : "Unable to send employer invitation");
     } finally {
@@ -329,7 +373,7 @@ const MaidInterviewsPage = () => {
               {modes.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
             </select>
           </label>
-          <label className="text-sm font-semibold">Maid email <span className="font-normal text-black">(optional; sends the maid invitation)</span>
+          <label className="text-sm font-semibold">Maid email <span className="font-normal text-black">(optional; sent when you choose the employer invitation action)</span>
             <input type="email" value={candidateEmail} onChange={(event) => setCandidateEmail(event.target.value)} placeholder="name@example.com" className="mt-1 block h-11 w-full rounded-lg border border-slate-300 bg-white px-3 font-normal" />
           </label>
           <label className="text-sm font-semibold">Employer contact name <span className="font-normal text-black">(optional)</span>
@@ -459,12 +503,15 @@ const MaidInterviewsPage = () => {
                   </p>
                 </div>}
                 <div className="mt-4 flex flex-wrap justify-end gap-2">
-                  {employerInvitationNeedsSending && <Button type="button" variant="outline" disabled={savingId === interview.id || !draft.employerContactVerified || !isValidEmail(draft.employerEmail)} onClick={() => void saveInterview(interview).then((saved) => saved && sendEmployerInvitation(interview.id, draft.employerEmail))}>
+                  {employerInvitationNeedsSending && <Button type="button" variant="outline" disabled={savingId === interview.id || !draft.employerContactVerified || !isValidEmail(draft.employerEmail)} onClick={() => void saveInterview(interview, false).then((saved) => saved && sendEmployerInvitation(interview.id, draft.employerEmail))}>
                     {savingId === interview.id ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Mail className="mr-2 h-4 w-4" />}Save and send employer invitation
                   </Button>}
-                  {maidInvitationNeedsSending && <Button type="button" variant="outline" disabled={savingId === interview.id || !draft.candidateEmail.trim() || !isValidEmail(draft.candidateEmail)} onClick={() => void saveInterview(interview).then((saved) => saved && sendInvitation(interview))}>
+                  {maidInvitationNeedsSending && <Button type="button" variant="outline" disabled={savingId === interview.id || !draft.candidateEmail.trim() || !isValidEmail(draft.candidateEmail)} onClick={() => void saveInterview(interview, false).then((saved) => saved && sendInvitation(interview))}>
                     {savingId === interview.id ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Mail className="mr-2 h-4 w-4" />}Save and send maid invitation
                   </Button>}
+                  <Button type="button" variant="outline" disabled={savingId === interview.id} onClick={() => void deleteInterview(interview)}>
+                    {savingId === interview.id ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Trash2 className="mr-2 h-4 w-4" />}Delete interview
+                  </Button>
                   <Button type="button" disabled={savingId === interview.id} onClick={() => void saveInterview(interview)}>
                     {savingId === interview.id ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Video className="mr-2 h-4 w-4" />}Save interview
                   </Button>

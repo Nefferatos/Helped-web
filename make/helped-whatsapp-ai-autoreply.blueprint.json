@@ -120,6 +120,11 @@
               "a": "{{3.response}}",
               "o": "text:notequal",
               "b": ""
+            },
+            {
+              "a": "{{2.data.phone}}",
+              "o": "text:notequal",
+              "b": ""
             }
           ]
         ]

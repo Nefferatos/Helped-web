@@ -82,6 +82,7 @@ const WhatsAppBroadcastPage = lazyRoute(() => import("@/pages/WhatsAppBroadcastP
 const ReferralLeadsPage = lazyRoute(() => import("@/pages/ReferralLeadsPage"));
 const ReferralChatsPage = lazyRoute(() => import("@/pages/ReferralChatsPage"));
 const PublicReferralChatPage = lazyRoute(() => import("@/pages/PublicReferralChatPage"));
+const PublicReferralWhatsAppOptInPage = lazyRoute(() => import("@/pages/PublicReferralWhatsAppOptInPage"));
 const PublicMaidApplicationPage = lazyRoute(() => import("@/pages/PublicMaidApplicationPage"));
 const PublicMaidApplicationStatusPage = lazyRoute(() => import("@/pages/PublicMaidApplicationStatusPage"));
 const ContractorAcknowledgementPage = lazyRoute(() => import("@/pages/ContractorAcknowledgementPage"));
@@ -97,7 +98,6 @@ const AiAgentsPage = lazyRoute(() => import("@/pages/AiAgentsPage"));
 const AiCommandCenterPage = lazyRoute(() => import("@/pages/AiCommandCenterPage"));
 const GlobalAiCommandCenter = lazy(() => import("@/pages/AiAgentsPage").then((module) => ({ default: module.GlobalAiCommandCenter })));
 const AiDirectMarketingPage = lazyRoute(() => import("@/pages/AiDirectMarketingPage"));
-const AiHrInterviewerPage = lazyRoute(() => import("@/pages/AiHrInterviewerPage"));
 const ClientEmployerLogin = lazyRoute(() => import("@/ClientPage/ClientEmployerLogin"));
 const ClientSupportChat = lazyRoute(() => import("@/ClientPage/ClientSupportChat"));
 const ClientAccountDashboard = lazyRoute(() => import("@/ClientPage/ClientAccountDashboard"));
@@ -375,6 +375,7 @@ const App = () => {
           <Routes>
             <Route path="/contractor/acknowledge" element={withRouteLoader(<ContractorAcknowledgementPage />)} />
             <Route path="/referral-chat" element={withRouteLoader(<PublicReferralChatPage />)} />
+            <Route path="/referral-whatsapp-opt-in/:token" element={withRouteLoader(<PublicReferralWhatsAppOptInPage />)} />
             <Route path="/employer-login" element={withRouteLoader(<ClientEmployerLogin />)} />
             <Route path="/auth/callback" element={withRouteLoader(<AuthCallback />)} />
             <Route path="/auth/tiktok/callback" element={withRouteLoader(<TikTokCallback />)} />
@@ -406,7 +407,6 @@ const App = () => {
               <Route path="referral-chats" element={<ReferralChatsPage />} />
               <Route path="ai-agents" element={<AiAgentsPage />} />
               <Route path="ai-command-center" element={<AiCommandCenterPage />} />
-              <Route path="ai-hr-interviewer" element={<AiHrInterviewerPage />} />
               <Route path="ai-marketing" element={<AiDirectMarketingPage />} />
               <Route path="recruitment" element={<AtsRecruitmentPage />} />
               <Route path="recruitment/applicant/:applicantId" element={<AtsRecruitmentPage />} />

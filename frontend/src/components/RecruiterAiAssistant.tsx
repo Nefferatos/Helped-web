@@ -462,7 +462,7 @@ const RecruiterAiAssistant = ({
                 <p className="text-xs font-bold text-indigo-800">AI Recommendation</p>
                 <p className="mt-1 text-[11px] leading-5 text-indigo-700">
                   {analytics.approvedWithScore.length > 0
-                    ? `${analytics.approvedWithScore.length} approved candidates have a score of 70+. Complete their interview on the AI HR Interviewer page to send pass/fail result emails.`
+                    ? `${analytics.approvedWithScore.length} approved candidates have a score of 70+. Review their interview outcome and update their recruitment status.`
                     : analytics.readyForScreening.length > 3
                     ? `${analytics.readyForScreening.length} candidates are waiting for screening. Focus on those scoring above 70% first.`
                     : analytics.needsAttention.length > 0
@@ -707,7 +707,7 @@ const RecruiterAiAssistant = ({
               {(analytics.approvedWithScore.length > 0 || analytics.rejected.length > 0) && (
                 <div className="flex items-start gap-2 rounded-lg bg-white/80 p-2.5">
                   <Mail className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-500" />
-                  <p className="text-[11px] leading-4 text-slate-700"><strong>Send pass/fail emails</strong> — complete the interview on the AI HR Interviewer page to send result emails.</p>
+                  <p className="text-[11px] leading-4 text-slate-700"><strong>Review interview outcomes</strong> — update each candidate’s recruitment status after the interview.</p>
                 </div>
               )}
               {analytics.readyForScreening.length >= 3 && (
