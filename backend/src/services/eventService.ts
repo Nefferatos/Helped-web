@@ -75,6 +75,22 @@ const MAKE_DISPATCH: Record<string, MakeDispatch> = {
       agency_id: e.payload?.agencyId ?? null,
       full_name: e.payload?.fullName ?? '',
       nationality: e.payload?.nationality ?? '',
+      email: e.payload?.email ?? '',
+      contact_number: e.payload?.contactNumber ?? '',
+      years_of_experience: e.payload?.yearsOfExperience ?? 0,
+      expected_salary: e.payload?.expectedSalary ?? null,
+      payload: {
+        childcareExperience: e.payload?.childcareExperience ?? 0,
+        newbornCareExperience: e.payload?.newbornCareExperience ?? 0,
+        elderlyCareExperience: e.payload?.elderlyCareExperience ?? 0,
+        disabledCareExperience: e.payload?.disabledCareExperience ?? 0,
+        housekeepingExperience: e.payload?.housekeepingExperience ?? 0,
+        petCareExperience: e.payload?.petCareExperience ?? 0,
+      },
+      documents: e.payload?.documents ?? [],
+      document_summary: Array.isArray(e.payload?.documents) && e.payload.documents.length > 0
+        ? e.payload.documents.map((item) => typeof item === 'object' && item ? String((item as Record<string, unknown>).name ?? '') : '').filter(Boolean).join(', ')
+        : 'No documents attached',
       // Echo the trigger so Make can verify / route on it.
       event_type: e.eventType,
       actor: e.actor ?? 'system',
@@ -159,13 +175,20 @@ export const recordWorkflowEvent = async (
       : 'completed'
     const payload =
       input.payload && typeof input.payload === 'object' ? input.payload : {}
+    const persistedPayload = eventType === 'candidate.created'
+      ? {
+          applicationCode: payload.applicationCode,
+          agencyId: payload.agencyId,
+          attachmentCount: payload.attachmentCount,
+        }
+      : payload
 
     const result = await query(
       sql`
         INSERT INTO public.workflow_events
           (event_type, entity_type, entity_id, actor, payload, status)
         VALUES
-          (${eventType}, ${entityType}, ${entityId}, ${actor}, ${JSON.stringify(payload)}::jsonb, ${status})
+          (${eventType}, ${entityType}, ${entityId}, ${actor}, ${JSON.stringify(persistedPayload)}::jsonb, ${status})
         RETURNING id
       `,
     )

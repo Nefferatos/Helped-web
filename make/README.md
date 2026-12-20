@@ -11,7 +11,7 @@ Importable blueprints that wire the marketing → application → recruiter → 
 | `helped-telegram-broadcast.blueprint.json` | Webhook → registered subscriber iterator → Telegram text/image/video/document → delivery callback (staged by Telegram file ID; no R2) | Custom Webhook (from Worker) |
 | `helped-telegram-chatbot.blueprint.json` | Webhook → Make AI Agent → reply/profile/handover callbacks | Custom Webhook (from Worker) |
 | `helped-content-engine.blueprint.json` | Scheduler → Claude → social channels | Schedule (time-based) |
-| `helped-applicant-intake.blueprint.json` | Application form → Supabase → recruiter | Poll Supabase every 15 min |
+| `helped-applicant-intake.blueprint.json` | ATS application event → recruiter | Event-driven webhook |
 | `helped-ai-receptionist.blueprint.json` | Webhook → AI Agent → response | Custom Webhook (from Worker) |
 | `helped-applicant-assistant.blueprint.json` | Webhook → AI → Tracker/Google Docs → response | Custom Webhook (from Backend) |
 | `helped-marketing-campaign-events.blueprint.json` | Webhook → internal Gmail notification → response | Custom Webhook (from Worker durable outbox) |
@@ -95,9 +95,9 @@ Daily, e.g. 09:00 / 14:00 / 19:00.
 
 ## 2. Applicant Intake (`helped-applicant-intake.blueprint.json`)
 
-`Poll ats_applications (status=New Applicant) → Iterator → dedupe → fetch profile → Claude screening → Router (recruiter Gmail + Telegram)`
+`candidate.created webhook → AI screening → Router (recruiter Gmail + Telegram)`
 
-Reads the real columns of `helped_query_ats_applications` and `helped_query_ats_profiles` (see `supabase/helped_full_production_schema.sql`). It does **not** message the applicant — `createPublicAtsApplication` (`backend/src/atsStore.ts`) already queues their WhatsApp + email confirmation. Make only does recruiter-side alerting + AI screening.
+The backend sends the saved applicant profile and uploaded document names in the event, so this scenario no longer queries the unrelated Supabase ATS views. Recruiter email lists submitted filenames and links to the protected applicant record for review; identity and medical files are not attached to email. It does **not** message the applicant — `createPublicAtsApplication` (`backend/src/atsStore.ts`) already queues their WhatsApp + email confirmation.
 
 ### Fill these placeholders
 - `YOUR-PROJECT-REF` — your Supabase project ref (modules 1 and 9 URLs).

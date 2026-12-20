@@ -14,7 +14,7 @@
                                       "dlq":  false
                                   },
                      "notes":  [
-                                   "Dedicated interview invitation pipeline for MAKE_WEBHOOK_URL_INTERVIEW_PIPELINE. Creates a private Calendar event, emails the candidate through Calendar guest notifications, writes one Google Sheets row, and returns the event id/URL and row number to the website. A video meeting URL must be supplied by the website or verified in the Calendar module output; this blueprint does not guarantee Google Meet generation. Reschedules update the saved Calendar event and existing sheet row. Reconnect Google Calendar and Google Sheets and select the agency calendar/spreadsheet after import.",
+                                   "Dedicated interview invitation pipeline for MAKE_WEBHOOK_URL_INTERVIEW_PIPELINE. Creates a private Calendar event, emails the candidate through Calendar guest notifications, writes one Google Sheets row, and returns the event id/URL and row number to the website. Video interviews request Google Meet conferencing automatically; an explicitly supplied meetingUrl remains supported. Phone and in-person interviews do not request Meet. Reschedules update the saved Calendar event and existing sheet row. Reconnect Google Calendar and Google Sheets and select the agency calendar/spreadsheet after import.",
                                    "Router filters are mutually exclusive: new interview when calendarEventId is empty; reschedule existing row when calendarEventId and sheetRowNumber are nonempty; legacy reschedule when calendarEventId is nonempty and sheetRowNumber is empty. Verify filters after import. Do not run a live booking just to detect webhook data because Calendar may notify guests.",
                                    "The Worker sends scheduledAt as an ISO 8601 UTC timestamp. Map it directly to Calendar start and use addMinutes(1.scheduledAt; ifempty(1.durationMinutes; 30)) for end; do not parse or concatenate separate date/time fields."
                                ],
@@ -81,6 +81,7 @@
                                                                         "allDayEvent":  false,
                                                                         "start":  "{{1.scheduledAt}}",
                                                                         "end":  "{{addMinutes(1.scheduledAt; ifempty(1.durationMinutes; 30))}}",
+                                                                        "conferenceDate":  "{{if(1.interviewMode = \"video\"; true; false)}}",
                                                                         "description":  "At The Agency interview\nInterview ID: {{1.interviewId}}\nFormat: {{1.interviewMode}}\nApplication ID: {{1.applicationId}}\n{{ifempty(1.meetingUrl; \"\")}}",
                                                                         "location":  "{{if(1.interviewMode = \"in_person\"; \"At The Agency\"; ifempty(1.meetingUrl; \"\"))}}",
                                                                         "attendees":  [
@@ -153,7 +154,7 @@
                                                                                        "4":  "{{1.scheduledDate}}",
                                                                                        "5":  "{{1.scheduledTime24}}",
                                                                                        "6":  "{{1.interviewMode}}",
-                                                                                       "7":  "{{3.hangoutLink}}",
+                                                                                       "7":  "{{ifempty(3.hangoutLink; 1.meetingUrl)}}",
                                                                                        "8":  "{{3.id}}",
                                                                                        "9":  "{{3.htmlLink}}",
                                                                                        "10":  "SCHEDULED"

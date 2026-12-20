@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from "fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
 import { getMaidsStore, type MaidRecord } from "./store";
@@ -1210,6 +1210,19 @@ export const createPublicAtsApplication = async (
       agencyId: payload.agencyId,
       fullName: payload.fullName,
       nationality: payload.nationality,
+      email: payload.email,
+      contactNumber: payload.contactNumber,
+      yearsOfExperience: payload.yearsOfExperience,
+      expectedSalary: payload.expectedSalary,
+      childcareExperience: payload.childcareExperience,
+      newbornCareExperience: payload.newbornCareExperience,
+      elderlyCareExperience: payload.elderlyCareExperience,
+      disabledCareExperience: payload.disabledCareExperience,
+      housekeepingExperience: payload.housekeepingExperience,
+      petCareExperience: payload.petCareExperience,
+      documents: documents
+        .filter((document) => document.status !== "missing")
+        .map(({ name, type }) => ({ name, type })),
       attachmentCount: payload.files.length,
     },
   });
@@ -1354,6 +1367,39 @@ export const getAtsApplication = async (
   );
   if (!application) return null;
   return getApplicationBundleInternal(data, application);
+};
+
+export const getAtsApplicationDocumentPath = async (
+  agencyId: number,
+  applicationId: string,
+  documentId: string,
+) => {
+  const data = await readData();
+  const application = data.applications.find(
+    (item) => item.id === applicationId && item.agencyId === agencyId,
+  );
+  if (!application) return null;
+  const document = (data.documents[applicationId] ?? []).find(
+    (item) => item.id === documentId,
+  );
+  if (!document?.url.startsWith("/uploads/ats-applicants/")) return null;
+
+  const relativePath = document.url.slice("/uploads/".length);
+  const absolutePath = path.resolve(uploadsRoot, relativePath);
+  const allowedRoot = path.resolve(
+    uploadsRoot,
+    "ats-applicants",
+    `agency-${agencyId}`,
+    sanitizePathSegment(applicationId, "application"),
+  );
+  if (!absolutePath.startsWith(`${allowedRoot}${path.sep}`)) return null;
+  try {
+    const info = await stat(absolutePath);
+    if (!info.isFile()) return null;
+    return { path: absolutePath, name: path.basename(absolutePath) };
+  } catch {
+    return null;
+  }
 };
 
 export const getPublicAtsApplicationSummary = async (

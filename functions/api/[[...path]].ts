@@ -21676,7 +21676,7 @@ app.get("/api/operations-board/maid-interviews", requireAgencyAdminAuth, canRevi
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   try {
     const interviews = await fetchSupabaseTableRows<Record<string, unknown>>(config, "interviews", {
-      select: "id,maid_reference_code,scheduled_at,duration_minutes,mode,meeting_url,status,notes,candidate_name,candidate_email,candidate_invitation_sent_at,outcome,employer_name,employer_email,employer_contact_verified_at,employer_invitation_sent_at,employer_confirmed_at,applicant_confirmed_at,created_at,updated_at",
+      select: "id,maid_reference_code,scheduled_at,duration_minutes,mode,meeting_url,status,notes,candidate_name,candidate_email,candidate_whatsapp,candidate_invitation_sent_at,outcome,employer_name,employer_email,employer_contact_verified_at,employer_invitation_sent_at,employer_confirmed_at,applicant_confirmed_at,created_at,updated_at",
       filters: { agency_id: admin.agencyId },
       orderBy: "scheduled_at.desc",
       limit: 500,
@@ -21756,7 +21756,7 @@ app.post("/api/operations-board/maid-interviews", requireAgencyAdminAuth, canMan
   if (!config) return c.json({ error: "Maid interview scheduling requires Supabase storage" }, 503);
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const body = await parseBody<{
-    maidReferenceCode?: unknown; scheduledAt?: unknown; mode?: unknown; meetingUrl?: unknown; candidateEmail?: unknown; notes?: unknown;
+    maidReferenceCode?: unknown; scheduledAt?: unknown; mode?: unknown; meetingUrl?: unknown; candidateEmail?: unknown; candidateWhatsApp?: unknown; notes?: unknown;
     employerName?: unknown; employerEmail?: unknown; employerContactVerified?: unknown;
   }>(c.req.raw);
   const maidReferenceCode = toTrimmedString(body?.maidReferenceCode);
@@ -21764,6 +21764,7 @@ app.post("/api/operations-board/maid-interviews", requireAgencyAdminAuth, canMan
   const mode = toTrimmedString(body?.mode) || "video";
   const meetingUrl = toTrimmedString(body?.meetingUrl);
   const candidateEmail = normalizeEmail(toTrimmedString(body?.candidateEmail));
+  const candidateWhatsApp = toTrimmedString(body?.candidateWhatsApp).slice(0, 40);
   const employerName = toTrimmedString(body?.employerName).slice(0, 120);
   const employerEmail = normalizeEmail(toTrimmedString(body?.employerEmail));
   const employerContactVerified = body?.employerContactVerified === true;
@@ -21773,6 +21774,7 @@ app.post("/api/operations-board/maid-interviews", requireAgencyAdminAuth, canMan
   if (!["video", "phone", "in_person"].includes(mode)) return c.json({ error: "Interview mode must be video, phone, or in_person" }, 400);
   if (meetingUrl && !/^https:\/\/\S+$/i.test(meetingUrl)) return c.json({ error: "Meeting link must use HTTPS" }, 400);
   if (candidateEmail && !isEmailLike(candidateEmail)) return c.json({ error: "Enter a valid maid email address" }, 400);
+  if (candidateWhatsApp && !/^\+?[\d\s().-]{8,24}$/.test(candidateWhatsApp)) return c.json({ error: "Enter a valid WhatsApp number with country code" }, 400);
   if ((employerName || employerEmail) && (!isEmailLike(employerEmail) || !employerContactVerified)) {
     return c.json({ error: "Verify the employer participant email before saving it" }, 400);
   }
@@ -21782,7 +21784,7 @@ app.post("/api/operations-board/maid-interviews", requireAgencyAdminAuth, canMan
   if (!maid) return c.json({ error: "Maid profile was not found for this agency" }, 404);
   if (maid.isPublic !== true) return c.json({ error: "Only maid profiles on the public list can be scheduled for an interview" }, 409);
 
-  const response = await fetch(`${config.baseUrl}/rest/v1/interviews?select=id,maid_reference_code,scheduled_at,duration_minutes,mode,meeting_url,status,notes,candidate_name,candidate_email,candidate_invitation_sent_at,outcome,employer_name,employer_email,employer_contact_verified_at,employer_invitation_sent_at,employer_confirmed_at,applicant_confirmed_at,created_at,updated_at`, {
+  const response = await fetch(`${config.baseUrl}/rest/v1/interviews?select=id,maid_reference_code,scheduled_at,duration_minutes,mode,meeting_url,status,notes,candidate_name,candidate_email,candidate_whatsapp,candidate_invitation_sent_at,outcome,employer_name,employer_email,employer_contact_verified_at,employer_invitation_sent_at,employer_confirmed_at,applicant_confirmed_at,created_at,updated_at`, {
     method: "POST",
     headers: supabaseHeaders(config, { "content-type": "application/json", prefer: "return=representation" }),
     body: JSON.stringify({
@@ -21798,6 +21800,7 @@ app.post("/api/operations-board/maid-interviews", requireAgencyAdminAuth, canMan
       notes: toTrimmedString(body?.notes).slice(0, 4000),
       candidate_name: maid.fullName,
       candidate_email: candidateEmail,
+      candidate_whatsapp: candidateWhatsApp,
       employer_name: employerName,
       employer_email: employerEmail,
       employer_contact_verified_at: employerContactVerified ? now() : null,
@@ -21849,13 +21852,13 @@ app.patch("/api/operations-board/maid-interviews/:interviewId", requireAgencyAdm
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const interviewId = toTrimmedString(c.req.param("interviewId"));
   const body = await parseBody<{
-    scheduledAt?: unknown; mode?: unknown; status?: unknown; notes?: unknown; outcome?: unknown; candidateEmail?: unknown; meetingUrl?: unknown;
+    scheduledAt?: unknown; mode?: unknown; status?: unknown; notes?: unknown; outcome?: unknown; candidateEmail?: unknown; candidateWhatsApp?: unknown; meetingUrl?: unknown;
     employerName?: unknown; employerEmail?: unknown; employerContactVerified?: unknown;
   }>(c.req.raw);
   const filters = new URLSearchParams({
     id: `eq.${interviewId}`,
     agency_id: `eq.${admin.agencyId}`,
-    select: "id,maid_reference_code,candidate_email,employer_name,employer_email,employer_contact_verified_at",
+    select: "id,maid_reference_code,candidate_email,candidate_whatsapp,employer_name,employer_email,employer_contact_verified_at",
     limit: "1",
   });
   const readResponse = await fetch(`${config.baseUrl}/rest/v1/interviews?${filters}`, {
@@ -21863,7 +21866,7 @@ app.patch("/api/operations-board/maid-interviews/:interviewId", requireAgencyAdm
   });
   if (!readResponse.ok) throw new Error(`Unable to load maid interview (${readResponse.status}): ${await readSupabaseError(readResponse)}`);
   const [existing] = await readResponse.json() as Array<{
-    id: string; maid_reference_code: string | null; candidate_email: string | null; employer_name: string; employer_email: string;
+    id: string; maid_reference_code: string | null; candidate_email: string | null; candidate_whatsapp: string | null; employer_name: string; employer_email: string;
     employer_contact_verified_at: string | null;
   }>;
   if (!existing?.maid_reference_code) return c.json({ error: "Maid interview was not found" }, 404);
@@ -21905,6 +21908,11 @@ app.patch("/api/operations-board/maid-interviews/:interviewId", requireAgencyAdm
   }
   if (body?.notes !== undefined) patch.notes = toTrimmedString(body.notes).slice(0, 4000);
   if (body?.outcome !== undefined) patch.outcome = toTrimmedString(body.outcome).slice(0, 4000);
+  if (body?.candidateWhatsApp !== undefined) {
+    const candidateWhatsApp = toTrimmedString(body.candidateWhatsApp).slice(0, 40);
+    if (candidateWhatsApp && !/^\+?[\d\s().-]{8,24}$/.test(candidateWhatsApp)) return c.json({ error: "Enter a valid WhatsApp number with country code" }, 400);
+    patch.candidate_whatsapp = candidateWhatsApp;
+  }
   if (body?.meetingUrl !== undefined) {
     const meetingUrl = toTrimmedString(body.meetingUrl);
     if (meetingUrl && !/^https:\/\/\S+$/i.test(meetingUrl)) return c.json({ error: "Meeting link must use HTTPS" }, 400);
@@ -32037,7 +32045,12 @@ app.post("/api/whatsapp-broadcast/groups/rename", requireAgencyAdminAuth, safeAp
 app.get("/api/whatsapp-broadcast/campaigns", requireAgencyAdminAuth, safeApi(async (c) => {
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const rows = await (await whatsappMarketingDb(c.env, `whatsapp_marketing_campaigns?select=*&agency_id=eq.${admin.agencyId}&order=created_at.desc&limit=250`)).json();
-  return c.json({ campaigns: rows });
+  const campaigns = Array.isArray(rows) ? rows.filter((row: Record<string, unknown>) => {
+    const createdBy = toTrimmedString(row.created_by).toLowerCase();
+    const name = toTrimmedString(row.campaign_name).toLowerCase();
+    return createdBy !== "referral automation" && !name.startsWith("referral welcome ·") && !name.startsWith("referral welcome:");
+  }) : [];
+  return c.json({ campaigns });
 }));
 app.post("/api/whatsapp-broadcast/translate", requireAgencyAdminAuth, safeApi(async (c) => {
   const body = await parseBody<any>(c.req.raw);

@@ -1457,7 +1457,7 @@ const NationalityPreviewPanel = ({
   const [guestPromptAnchor, setGuestPromptAnchor] = useState<DOMRect | null>(null);
   const [shortlistRefs, setShortlistRefs] = useState(() => getSavedShortlistRefs());
   const [poppingRef, setPoppingRef] = useState<string | null>(null);
-  const guestCardRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const guestCardRefs = useRef<Record<string, HTMLElement | null>>({});
   const guestPromptTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const heartPopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const openGuestPrompt = (referenceCode: string) => {
@@ -1537,7 +1537,7 @@ const NationalityPreviewPanel = ({
               {isLoggedIn ? (
                 <Link to={`/maids/${encodeURIComponent(maid.referenceCode)}`} className="nationality-preview-main" aria-label={`View ${maid.fullName || `${nationality} helper`} profile`}>{cardContent}</Link>
               ) : (
-                <button ref={(element) => { guestCardRefs.current[maid.referenceCode] = element; }} type="button" className="nationality-preview-main" onClick={() => openGuestPrompt(maid.referenceCode)} onMouseEnter={() => openGuestPrompt(maid.referenceCode)} onMouseLeave={closeGuestPrompt} onFocus={() => openGuestPrompt(maid.referenceCode)} onBlur={closeGuestPrompt} aria-label="Log in to view this helper's full profile">{cardContent}</button>
+                <Link ref={(element) => { guestCardRefs.current[maid.referenceCode] = element; }} to={`/maids/${encodeURIComponent(maid.referenceCode)}`} state={{ maidProfile: maid }} className="nationality-preview-main" onMouseEnter={() => openGuestPrompt(maid.referenceCode)} onMouseLeave={closeGuestPrompt} onFocus={() => openGuestPrompt(maid.referenceCode)} onBlur={closeGuestPrompt} aria-label={`View ${maid.fullName || `${nationality} helper`} profile; sign in to unlock full biodata`}>{cardContent}</Link>
               )}
               <div className="nationality-preview-actions">
                 <button type="button" className={`nationality-preview-action${isShortlisted ? " is-saved" : ""}`} aria-label={isShortlisted ? "Remove from shortlist" : "Add to shortlist"} aria-pressed={isShortlisted} onClick={() => {

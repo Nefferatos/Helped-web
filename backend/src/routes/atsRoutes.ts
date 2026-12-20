@@ -4,6 +4,7 @@ import {
   createPublicAtsApplicationController,
   deletePublicAtsApplicationsController,
   getAtsApplicationController,
+  getAtsApplicationDocumentController,
   getAtsDashboardController,
   getUnreadAtsApplicationCountController,
   getPublicAtsApplicationSummaryController,
@@ -40,6 +41,7 @@ router.post('/presets', requireAgencyAuth, canRecruitApplicant, saveAtsPresetCon
 router.post('/bulk-actions', requireAgencyAuth, canRecruitApplicant, bulkAtsActionController)
 router.post('/match', requireAgencyAuth, canRecruitApplicant, matchAtsApplicationsController)
 router.get('/applications/:applicationId', requireAgencyAuth, canReviewApplicant, getAtsApplicationController)
+router.get('/applications/:applicationId/documents/:documentId/file', requireAgencyAuth, canReviewApplicant, getAtsApplicationDocumentController)
 router.patch('/applications/:applicationId/stage', requireAgencyAuth, canRecruitApplicant, updateAtsStageController)
 router.put('/applications/:applicationId/interview', requireAgencyAuth, canRecruitApplicant, upsertInterviewController)
 router.put('/applications/:applicationId/background-check', requireAgencyAuth, canReviewApplicant, upsertBackgroundCheckController)

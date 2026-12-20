@@ -24,6 +24,7 @@ import {
   bulkAtsAction,
   deleteAtsApplications,
   fetchAtsApplication,
+  fetchAtsApplicationDocument,
   fetchAtsApplications,
   fetchAtsDashboard,
   fetchAtsPresets,
@@ -444,6 +445,8 @@ const AtsRecruitmentPage = () => {
   const [sendApplicantEmail, setSendApplicantEmail] = useState(true);
   const [workflowSaving, setWorkflowSaving] = useState(false);
   const [activeDocumentIndex, setActiveDocumentIndex] = useState(0);
+  const [activeDocumentFileUrl, setActiveDocumentFileUrl] = useState("");
+  const [documentLoadError, setDocumentLoadError] = useState("");
   const [activeQuickFilter, setActiveQuickFilter] = useState<string | null>(null);
   const [activeStageTab, setActiveStageTab] = useState<string>(ALL_STAGE_TAB);
   const [currentPage, setCurrentPage] = useState(1);
@@ -785,12 +788,32 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
   };
 
   const activeDocument = documents[activeDocumentIndex] ?? null;
+  useEffect(() => {
+    let objectUrl = "";
+    setActiveDocumentFileUrl("");
+    setDocumentLoadError("");
+    if (!activeDocument?.url || !selectedId || !detail) return;
+    let cancelled = false;
+    void fetchAtsApplicationDocument(selectedId, activeDocument.id)
+      .then((blob) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setActiveDocumentFileUrl(objectUrl);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) setDocumentLoadError(error instanceof Error ? error.message : "Could not load document");
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [activeDocument?.id, activeDocument?.url, selectedId, detail]);
   const activeDocumentKind = getDocumentKind(
     activeDocument?.name,
     activeDocument?.url
   );
   const canPreviewActiveDocument = Boolean(
-    activeDocument?.url &&
+    activeDocumentFileUrl &&
       ["image", "pdf", "video"].includes(activeDocumentKind)
   );
 
@@ -2280,7 +2303,7 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                       className="h-7 text-xs"
                     >
                       <a
-                        href={activeDocument.url}
+                        href={activeDocumentFileUrl}
                         target="_blank"
                         rel="noreferrer"
                       >
@@ -2301,23 +2324,29 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                       Select a document from the list
                     </p>
                   </div>
+                ) : documentLoadError ? (
+                  <div className="max-w-sm rounded-xl bg-white p-5 text-center text-sm text-rose-700" role="alert">
+                    The submitted file could not be opened. {documentLoadError}
+                  </div>
+                ) : !activeDocumentFileUrl ? (
+                  <div className="text-center text-sm text-slate-300" role="status">Loading submitted document…</div>
                 ) : canPreviewActiveDocument ? (
                   activeDocumentKind === "image" ? (
                     <img
-                      src={activeDocument.url}
+                      src={activeDocumentFileUrl}
                       alt={activeDocument.name}
                       className="max-h-full max-w-full rounded-xl object-contain"
                     />
                   ) : activeDocumentKind === "video" ? (
                     <video
-                      src={activeDocument.url}
+                      src={activeDocumentFileUrl}
                       controls
                       className="max-h-full max-w-full rounded-xl"
                     />
                   ) : (
                     <iframe
                       title={activeDocument.name}
-                      src={activeDocument.url}
+                      src={activeDocumentFileUrl}
                       className="h-full w-full rounded-xl bg-white"
                     />
                   )
@@ -2331,10 +2360,10 @@ toast.warning(`${approved ? "Approval" : "Rejection"} was saved, but the email w
                       This file type can't be previewed inline. Open it in a
                       new tab to review.
                     </p>
-                    {activeDocument.url && (
+                    {activeDocumentFileUrl && (
                       <Button asChild className="mt-4 h-8 text-xs">
                         <a
-                          href={activeDocument.url}
+                          href={activeDocumentFileUrl}
                           target="_blank"
                           rel="noreferrer"
                         >

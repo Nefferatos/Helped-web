@@ -1102,7 +1102,7 @@ CREATE TABLE IF NOT EXISTS public.interviews (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(), agency_id INTEGER NOT NULL DEFAULT 1,
   application_id TEXT, placement_id UUID REFERENCES public.placements(id) ON DELETE SET NULL,
   scheduled_at TIMESTAMPTZ NOT NULL, duration_minutes INTEGER NOT NULL DEFAULT 30 CHECK (duration_minutes BETWEEN 10 AND 240),
-  mode TEXT NOT NULL DEFAULT 'video' CHECK (mode IN ('video','phone','in_person')), meeting_url TEXT, status TEXT NOT NULL DEFAULT 'SCHEDULED' CHECK (status IN ('SCHEDULED','COMPLETED','CANCELLED','NO_SHOW')),
+  mode TEXT NOT NULL DEFAULT 'video' CHECK (mode IN ('video','phone','in_person')), meeting_url TEXT, candidate_whatsapp TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'SCHEDULED' CHECK (status IN ('SCHEDULED','COMPLETED','CANCELLED','NO_SHOW')),
   notes TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE TABLE IF NOT EXISTS public.interview_participants (

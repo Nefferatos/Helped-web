@@ -10,6 +10,7 @@ import {
   deletePublicAtsApplications,
   ensureApplicationForMaid,
   getAtsApplication,
+  getAtsApplicationDocumentPath,
   getAtsDashboard,
   getAtsFilterPresets,
   getUnreadAtsApplicationCount,
@@ -293,6 +294,24 @@ export const getAtsApplicationController = async (req: Request, res: Response) =
   } catch (error) {
     console.error('Error loading ATS application:', error)
     res.status(500).json({ error: 'Failed to load ATS application' })
+  }
+}
+
+export const getAtsApplicationDocumentController = async (req: Request, res: Response) => {
+  try {
+    const agencyId = await getRequestAgencyId(req)
+    const file = await getAtsApplicationDocumentPath(
+      agencyId,
+      String(req.params.applicationId ?? ''),
+      String(req.params.documentId ?? ''),
+    )
+    if (!file) return res.status(404).json({ error: 'Document not found' })
+    res.setHeader('Cache-Control', 'private, no-store')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    return res.sendFile(file.path, { headers: { 'Content-Disposition': `inline; filename="${file.name.replace(/[\\"\r\n]/g, '_')}"` } })
+  } catch (error) {
+    console.error('Error loading ATS application document:', error)
+    return res.status(500).json({ error: 'Failed to load application document' })
   }
 }
 

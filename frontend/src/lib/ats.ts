@@ -192,6 +192,18 @@ export const fetchAtsApplication = async (applicationId: string) => {
   return ensureOk<AtsApplicationBundle & { error?: string }>(response);
 };
 
+export const fetchAtsApplicationDocument = async (applicationId: string, documentId: string) => {
+  const response = await fetch(
+    `/api/ats/applications/${encodeURIComponent(applicationId)}/documents/${encodeURIComponent(documentId)}/file`,
+    { headers: { ...getAgencyAdminAuthHeaders() } },
+  );
+  if (!response.ok) {
+    const data = await readSafeJson<{ error?: string }>(response);
+    throw new Error(data.error || `Request failed (${response.status})`);
+  }
+  return response.blob();
+};
+
 
 export const updateAtsStage = async (applicationId: string, stage: string, reason?: string) => {
   const response = await fetch(`/api/ats/applications/${encodeURIComponent(applicationId)}/stage`, {
