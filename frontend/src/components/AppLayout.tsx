@@ -660,7 +660,7 @@ const WelcomeModal = ({
               textTransform: "uppercase",
             }}
           >
-            Agecy Portal
+            Agency Portal
           </p>
           <p
             style={{
@@ -878,7 +878,7 @@ const SidebarContent = ({
               lineHeight: 1.2,
             }}
           >
-            Agecy Portal
+            Agency Portal
           </p>
           <span style={{ fontSize: 11, fontWeight: 600, color: "#6B7280" }}>
             Agency Management
@@ -1550,7 +1550,7 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
             >
               {isDesktop
                 ? "Dashboard"
-                : "Agecy Portal Admin"}
+                : "Agency Portal Admin"}
             </span>
           </div>
 

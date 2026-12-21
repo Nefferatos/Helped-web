@@ -19,24 +19,17 @@ import { adminPath } from "@/lib/routes";
 import { createMaidProfilePdf } from "@/lib/maidExport";
 import SendMaidToClientDialog from "@/components/SendMaidToClientDialog";
 import MaidPhotoCropDialog from "@/components/MaidPhotoCropDialog";
+import { PASSPORT_BACKGROUNDS, type PassportBgId as PassportBgIdType } from "@/lib/maidPassportFrame";
 
 type LocationState = { fromView?: "public" | "hidden"; maid?: MaidProfile };
 
 // ── Passport background presets ──────────────────────────────────────────────
-const PASSPORT_BACKGROUNDS = [
-  { id: "manipur-new",   label: "Manipur - NEW",    color: "#FFFFFF" },
-  { id: "myanmar-new",   label: "Myanmar - NEW",    color: "#EF0000" },
-  { id: "transfer-maid", label: "Transfer Maid",    color: "#00DD00" },
-  { id: "punjabi-maid",  label: "Punjabi Maid",     color: "#FFE600" },
-  { id: "darjeeling-new",label: "Darjeeling - NEW", color: "#000000" },
-] as const;
-
-type PassportBgId = typeof PASSPORT_BACKGROUNDS[number]["id"];
+type PassportBgId = PassportBgIdType;
 
 // Proportions for the frame compositor — also used (in reverse) by
 // stripPassportFrame() to recover the original photo, so keep these in sync.
-const FRAME_BORDER_RATIO = 0.05;        // colored mat visible on each side & top (5% of photo width)
-const FRAME_LABEL_RATIO = 0.16;         // label strip height relative to photo height
+const FRAME_BORDER_RATIO = 0.03;        // narrow colored edge matching the reference cards
+const FRAME_LABEL_RATIO = 0.16;         // white caption strip at the bottom
 const FRAME_LABEL_BORDER_RATIO = 0.006; // label border thickness relative to photo width
 
 /**
@@ -89,8 +82,8 @@ const applyPassportBackground = (
         ctx.strokeRect(outerW / 2, outerW / 2, FRAME_W - outerW, FRAME_H - outerW);
       }
 
-      // 3. White backing + photo inset at (BORDER_W, BORDER_W)
-      ctx.fillStyle = "#FFFFFF";
+      // 3. Match any transparent pixels around the photo to the frame color.
+      ctx.fillStyle = frameColor;
       ctx.fillRect(BORDER_W, BORDER_W, imgW, imgH);
       ctx.drawImage(img, BORDER_W, BORDER_W, imgW, imgH);
 
@@ -105,10 +98,11 @@ const applyPassportBackground = (
       // 5. Bold centered label text
       const fontSize = LABEL_H * 0.50;
       ctx.fillStyle = "#000000";
-      ctx.font = `bold ${Math.round(fontSize)}px Arial, Helvetica, sans-serif`;
+      ctx.font = `bold ${Math.round(fontSize)}px Georgia, "Times New Roman", serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(frameLabel.toUpperCase(), FRAME_W / 2, labelY + LABEL_H / 2);
+      const maxLabelWidth = FRAME_W - LABEL_BORDER_W * 2 - 8;
+      ctx.fillText(frameLabel.toUpperCase(), FRAME_W / 2, labelY + LABEL_H / 2, maxLabelWidth);
 
       try {
         canvas.toBlob((blob) => {
@@ -174,21 +168,27 @@ const detectPassportFrame = (dataUrl: string): Promise<FramePreset | null> =>
         // New design: solid fill mat (BORDER_W = 4.5 % of FW).
         // mat1/mat2 are inside the left mat at 2.5 % — well within the solid fill.
         // edge is at 0.3 % — inside the purple outer stroke for white frames.
-        const mat1 = sample(0.025, 0.25);
-        const mat2 = sample(0.025, 0.75);
         const edge = sample(0.003, 0.5);
 
         for (const preset of PASSPORT_BACKGROUNDS) {
-          const fillRgb = hexToRgb(preset.color);
+          const fillColors = preset.id === "manipur-new"
+            ? [hexToRgb(preset.color), hexToRgb("#FFFFFF")]
+            : [hexToRgb(preset.color)];
           // For white frames the outer stroke is purple; use that for the edge check.
-          const strokeRgb = hexToRgb(preset.color === "#FFFFFF" ? "#9333ea" : preset.color);
-          if (
-            colorDistance(mat1, fillRgb) < FRAME_COLOR_TOLERANCE &&
-            colorDistance(mat2, fillRgb) < FRAME_COLOR_TOLERANCE &&
-            colorDistance(edge, strokeRgb) < FRAME_COLOR_TOLERANCE
-          ) {
-            resolve(preset);
-            return;
+          const strokeColors = preset.id === "manipur-new"
+            ? [hexToRgb(preset.color), hexToRgb("#9333ea")]
+            : [hexToRgb(preset.color)];
+          for (const matX of [0.0075, 0.011, 0.025]) {
+            const mat1 = sample(matX, 0.25);
+            const mat2 = sample(matX, 0.75);
+            if (
+              fillColors.some((fillRgb) => colorDistance(mat1, fillRgb) < FRAME_COLOR_TOLERANCE
+                && colorDistance(mat2, fillRgb) < FRAME_COLOR_TOLERANCE) &&
+              strokeColors.some((strokeRgb) => colorDistance(edge, strokeRgb) < FRAME_COLOR_TOLERANCE)
+            ) {
+              resolve(preset);
+              return;
+            }
           }
         }
         resolve(null);
@@ -207,7 +207,7 @@ const detectPassportFrame = (dataUrl: string): Promise<FramePreset | null> =>
  * (5% side/top padding, 9% bottom label strip). Returns the input unchanged
  * if no frame is detected, so it's always safe to call.
  */
-const stripPassportFrame = async (dataUrl: string, knownPreset?: FramePreset | null): Promise<string> => {
+const stripOnePassportFrame = async (dataUrl: string, knownPreset?: FramePreset | null): Promise<string> => {
   const preset = knownPreset === undefined ? await detectPassportFrame(dataUrl) : knownPreset;
   if (!preset) return dataUrl;
   return new Promise((resolve, reject) => {
@@ -216,12 +216,41 @@ const stripPassportFrame = async (dataUrl: string, knownPreset?: FramePreset | n
       try {
         const FW = img.naturalWidth;
         const FH = img.naturalHeight;
+        const sampleCanvas = document.createElement("canvas");
+        sampleCanvas.width = FW;
+        sampleCanvas.height = FH;
+        const sampleCtx = sampleCanvas.getContext("2d");
+        if (!sampleCtx) { reject(new Error("Canvas not supported")); return; }
+        sampleCtx.drawImage(img, 0, 0);
         // Invert applyPassportBackground:
         //   FRAME_W = imgW*(1+2*BORDER_RATIO)  →  imgW = FW/(1+2*ratio)
         //   FRAME_H = BORDER_W + imgH*(1+LABEL_RATIO)  →  imgH = (FH-BORDER_W)/(1+LABEL_RATIO)
-        const imgW = FW / (1 + 2 * FRAME_BORDER_RATIO);
-        const BORDER_W = imgW * FRAME_BORDER_RATIO;
-        const imgH = (FH - BORDER_W) / (1 + FRAME_LABEL_RATIO);
+        // Keep legacy photos framed with the previous 5% mat removable too.
+        const fillColors = preset.id === "manipur-new"
+          ? [hexToRgb(preset.color), hexToRgb("#FFFFFF")]
+          : [hexToRgb(preset.color)];
+        const isMatAt = (x: number) => {
+          const samples = [0.25, 0.5, 0.75].map((yFrac) => {
+            const pixel = sampleCtx.getImageData(x, Math.round(FH * yFrac), 1, 1).data;
+            return [pixel[0], pixel[1], pixel[2]] as [number, number, number];
+          });
+          return fillColors.some((fillRgb) => samples.every((pixel) => colorDistance(pixel, fillRgb) < FRAME_COLOR_TOLERANCE));
+        };
+        let firstPhotoX = Math.round(FW * 0.011);
+        const maxMatScanX = Math.round(FW * 0.12);
+        while (firstPhotoX < maxMatScanX && isMatAt(firstPhotoX)) firstPhotoX += 1;
+        if (firstPhotoX >= maxMatScanX) { resolve(dataUrl); return; }
+        const edgeFraction = firstPhotoX / FW;
+        const borderRatio = edgeFraction / (1 - 2 * edgeFraction);
+        const imgW = FW / (1 + 2 * borderRatio);
+        const BORDER_W = imgW * borderRatio;
+        const sampleLabel = (xFrac: number, y: number) => {
+          const pixel = sampleCtx.getImageData(Math.round(FW * xFrac), y, 1, 1).data;
+          return pixel[0] > 220 && pixel[1] > 220 && pixel[2] > 220;
+        };
+        let labelTop = FH - Math.max(4, Math.round(FH * 0.01));
+        while (labelTop > FH * 0.55 && sampleLabel(0.06, labelTop) && sampleLabel(0.94, labelTop)) labelTop -= 1;
+        const imgH = labelTop - BORDER_W;
         const PAD = BORDER_W;
         const canvas = document.createElement("canvas");
         canvas.width = Math.round(imgW);
@@ -238,6 +267,22 @@ const stripPassportFrame = async (dataUrl: string, knownPreset?: FramePreset | n
     img.crossOrigin = "anonymous";
     img.src = dataUrl;
   });
+};
+
+// Photos may already contain stacked frames from earlier replacements. Strip
+// each detectable outer layer before applying or previewing another preset.
+const stripPassportFrame = async (dataUrl: string, knownPreset?: FramePreset | null): Promise<string> => {
+  let current = dataUrl;
+  let preset = knownPreset === undefined ? await detectPassportFrame(current) : knownPreset;
+  let layersRemoved = 0;
+  while (preset && layersRemoved < 8) {
+    const stripped = await stripOnePassportFrame(current, preset);
+    if (stripped === current) break;
+    current = stripped;
+    layersRemoved += 1;
+    preset = await detectPassportFrame(current);
+  }
+  return current;
 };
 
 const availabilityRemarkItems = [
@@ -439,6 +484,9 @@ const MaidProfilePage = () => {
 
   // ── Passport background state ──
   const [selectedPassportBg, setSelectedPassportBg] = useState<PassportBgId | null>(null);
+  const [passportFramePreview, setPassportFramePreview] = useState("");
+  const [passportFramePreviewFor, setPassportFramePreviewFor] = useState<PassportBgId | null>(null);
+  const [isPreparingFramePreview, setIsPreparingFramePreview] = useState(false);
   const [isApplyingBg, setIsApplyingBg] = useState(false);
   const [detectedFramePreset, setDetectedFramePreset] = useState<FramePreset | null>(null);
   const [isDetectingFrame, setIsDetectingFrame] = useState(false);
@@ -461,6 +509,35 @@ const MaidProfilePage = () => {
       .finally(() => { if (!cancelled) setIsDetectingFrame(false); });
     return () => { cancelled = true; };
   }, [currentPassportPhoto]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const preset = PASSPORT_BACKGROUNDS.find((item) => item.id === selectedPassportBg);
+    if (!preset || !currentPassportPhoto) {
+      setPassportFramePreview("");
+      setPassportFramePreviewFor(null);
+      setIsPreparingFramePreview(false);
+      return;
+    }
+    setPassportFramePreview("");
+    setPassportFramePreviewFor(null);
+    setIsPreparingFramePreview(true);
+    void (async () => {
+      const cleanPhoto = detectedFramePreset
+        ? await stripPassportFrame(currentPassportPhoto, detectedFramePreset)
+        : await stripPassportFrame(currentPassportPhoto);
+      const preview = await applyPassportBackground(cleanPhoto, preset.color, preset.label);
+      if (!cancelled) {
+        setPassportFramePreview(preview);
+        setPassportFramePreviewFor(preset.id);
+      }
+    })().catch(() => {
+      if (!cancelled) setPassportFramePreview("");
+    }).finally(() => {
+      if (!cancelled) setIsPreparingFramePreview(false);
+    });
+    return () => { cancelled = true; };
+  }, [selectedPassportBg, currentPassportPhoto, detectedFramePreset]);
 
   // ── Inline switch-maid search ──
   const [replaceSearch, setReplaceSearch] = useState("");
@@ -698,7 +775,11 @@ const MaidProfilePage = () => {
       const data = (await response.json().catch(() => ({}))) as { error?: string; maid?: MaidProfile };
       if (!response.ok || !data.maid) throw new Error(data.error || "Failed to update photos");
       setMaid(data.maid); toast.success("Photos updated");
-    } catch (error) { toast.error(error instanceof Error ? error.message : "Failed to update photos"); }
+      return true;
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to update photos");
+      return false;
+    }
     finally { setIsMediaSaving(false); }
   };
 
@@ -748,43 +829,23 @@ const MaidProfilePage = () => {
       // of stacking on top of whatever was already there.
       // Frame detection already runs when the photo loads. Reuse its result
       // instead of decoding and scanning the same full image again.
-      const cleanBase = detectedFramePreset
-        ? await stripPassportFrame(passportOrTwoByTwoPhoto, detectedFramePreset)
-        : passportOrTwoByTwoPhoto;
-      const composited = await applyPassportBackground(cleanBase, preset.color, preset.label);
+      const composited = passportFramePreviewFor === selectedPassportBg && passportFramePreview
+        ? passportFramePreview
+        : await (async () => {
+        const cleanBase = detectedFramePreset
+          ? await stripPassportFrame(passportOrTwoByTwoPhoto, detectedFramePreset)
+          : await stripPassportFrame(passportOrTwoByTwoPhoto);
+        return applyPassportBackground(cleanBase, preset.color, preset.label);
+      })();
       const optimisticPhotos = [...photos];
       optimisticPhotos[0] = composited;
-      // Show the completed frame as soon as local compositing finishes; the
-      // storage upload can take longer on a slow connection.
-      setMaid({
-        ...maid,
-        photoDataUrl: composited,
-        photoDataUrls: optimisticPhotos,
-        photoThumbnailDataUrls: [],
-        photoPortraitDataUrls: [],
-      });
-      setDetectedFramePreset(preset);
-      setSelectedPassportBg(null);
-      setIsApplyingBg(false);
-      setIsMediaSaving(true);
-      const response = await fetch(`/api/maids/${encodeURIComponent(maid.referenceCode)}/photo-gallery/0`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
-        body: JSON.stringify({ photoDataUrl: composited }),
-      });
-      const data = (await response.json().catch(() => ({}))) as { error?: string; maid?: MaidProfile };
-      if (!response.ok || !data.maid) throw new Error(data.error || "Failed to save framed photo");
-      setMaid(data.maid);
+      const saved = await savePhotos(optimisticPhotos);
+      if (!saved) return;
       setSelectedPassportBg(null);
       toast.success(`Frame color set to "${preset.label}"`);
     } catch (e) {
-      // Roll back the optimistic preview if the server could not save it.
-      setMaid(maid);
-      setDetectedFramePreset(detectedFramePreset);
-      setSelectedPassportBg(selectedPassportBg);
       toast.error(e instanceof Error ? e.message : "Failed to apply background");
     } finally {
-      setIsMediaSaving(false);
       setIsApplyingBg(false);
     }
   };
@@ -801,7 +862,11 @@ const MaidProfilePage = () => {
       }
       const next = [...photos];
       next[0] = stripped;
-      await savePhotos(next);
+      const saved = await savePhotos(next);
+      if (!saved) return;
+      setSelectedPassportBg(null);
+      setPassportFramePreview("");
+      setPassportFramePreviewFor(null);
       toast.success("Frame removed");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Failed to remove frame");
@@ -1544,7 +1609,10 @@ const MaidProfilePage = () => {
                     >
                       {passportOrTwoByTwoPhoto ? (
                         <>
-                          <img src={passportOrTwoByTwoPhoto} alt="passport" className="absolute inset-0 h-full w-full object-contain" />
+                          <img src={passportFramePreview || passportOrTwoByTwoPhoto} alt="passport frame preview" className="absolute inset-0 h-full w-full object-contain" />
+                          {selectedPassportBg && isPreparingFramePreview && (
+                            <span className="absolute inset-x-1 bottom-1 rounded bg-slate-950/75 px-1 py-1 text-center text-[9px] font-bold text-white">Preparing preview…</span>
+                          )}
                           <button
                             type="button"
                             disabled={isMediaSaving}
@@ -1580,7 +1648,11 @@ const MaidProfilePage = () => {
                         <input type="file" accept="image/*" className="sr-only" disabled={isMediaSaving} onChange={(e) => { const file = e.target.files?.[0]; e.currentTarget.value = ""; replacePhotoAt(0, file); }} />
                       </label>
                       <span className="text-[11px] font-medium text-slate-500">100 × 125 px · JPG/PNG</span>
-                      {detectedFramePreset && (
+                      {selectedPassportBg ? (
+                        <span className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 text-[10px] font-bold text-sky-800">
+                          <Eye className="h-3 w-3" /> {PASSPORT_BACKGROUNDS.find((item) => item.id === selectedPassportBg)?.label} preview
+                        </span>
+                      ) : detectedFramePreset && (
                         <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md px-2 py-1 w-fit">
                           <Check className="h-3 w-3" /> {detectedFramePreset.label} applied
                         </span>
@@ -1662,13 +1734,11 @@ const MaidProfilePage = () => {
                 </p>
 
                 {/* Frame cards — larger, punchier grid */}
-                <div className="grid gap-4 mb-5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(110px, 1fr))" }}>
+                <div className="grid gap-4 mb-5 overflow-y-auto pr-2" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(110px, 1fr))", maxHeight: "min(48vh, 420px)" }}>
                   {PASSPORT_BACKGROUNDS.map((bg) => {
                     const isSelected = selectedPassportBg === bg.id;
                     const isCurrentlyApplied = detectedFramePreset?.id === bg.id;
-                    const textColor = bg.color === "#000000" || bg.color === "#EF0000"
-                      ? "#ffffff"
-                      : bg.color === "#FFFFFF" ? "#1e293b" : "#0f172a";
+                    const textColor = "#111111";
                     return (
                       <button
                         key={bg.id}
@@ -1702,26 +1772,27 @@ const MaidProfilePage = () => {
                               bottom: 0,
                               left: 0,
                               right: 0,
-                              height: "24%",
+                              height: "20%",
                               display: "flex",
                               alignItems: "center",
                               justifyContent: "center",
-                              background: bg.color === "#FFFFFF" ? "rgba(0,0,0,0.06)" : "rgba(0,0,0,0.22)",
-                              borderTop: `1px solid ${bg.color === "#FFFFFF" ? "rgba(0,0,0,0.15)" : "rgba(255,255,255,0.25)"}`,
+                              background: "#ffffff",
+                              border: "1px solid #111111",
+                              boxSizing: "border-box",
                             }}
                           >
                             <span
                               style={{
-                                fontSize: 10,
+                                fontSize: bg.label.length > 12 ? 6 : bg.label.length > 9 ? 8 : 10,
                                 fontWeight: 800,
                                 textTransform: "uppercase",
                                 letterSpacing: "0.03em",
                                 color: textColor,
                                 whiteSpace: "nowrap",
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
+                                overflow: "visible",
+                                maxWidth: "100%",
                                 textAlign: "center",
-                                fontFamily: "Tahoma, Arial, sans-serif",
+                                fontFamily: 'Georgia, "Times New Roman", serif',
                                 lineHeight: 1,
                                 padding: "0 4px",
                               }}
@@ -1751,7 +1822,7 @@ const MaidProfilePage = () => {
                   <div className="flex items-center gap-2.5 flex-wrap">
                     <button
                       type="button"
-                      disabled={!selectedPassportBg || !passportOrTwoByTwoPhoto || isApplyingBg || isMediaSaving || isDetectingFrame}
+      disabled={!selectedPassportBg || passportFramePreviewFor !== selectedPassportBg || !passportFramePreview || isPreparingFramePreview || !passportOrTwoByTwoPhoto || isApplyingBg || isMediaSaving || isDetectingFrame}
                       onClick={() => void handleApplyPassportBg()}
                       className="inline-flex items-center gap-2 text-[13px] font-bold px-5 py-2.5 rounded-xl transition-all disabled:opacity-40 disabled:cursor-not-allowed"
                       style={{
@@ -1873,3 +1944,4 @@ const MaidProfilePage = () => {
 };
 
 export default MaidProfilePage;
+

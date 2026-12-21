@@ -11,6 +11,7 @@ import { toast } from "@/components/ui/sonner";
 import { submitPublicAtsApplication } from "@/lib/ats";
 import { MAID_APPLICATION_DRAFT_KEY, MAID_DRAFT_SOURCE_CHAT } from "@/lib/maidApplicationDraft";
 import { MAID_LANGUAGE_OPTIONS } from "@/lib/maidLanguages";
+import { framePassportPhotoFile, resolveApplicantPassportFrame } from "@/lib/maidPassportFrame";
 import {
   ArrowRight,
   BriefcaseBusiness,
@@ -1170,9 +1171,25 @@ const PublicMaidApplicationPage = () => {
         formData.set(key, value)
       );
       formData.set("employmentHistoryCount", String(employmentHistory.length));
-      Object.entries(files).forEach(([key, selected]) => {
-        selected.forEach((file) => formData.append(key, file));
+      const passportFrame = resolveApplicantPassportFrame({
+        nationality: form.nationality,
+        placeOfBirth: form.placeOfBirth,
+        employmentPreference: form.employmentPreference,
+        workedInSingapore: form.workedInSingapore,
       });
+      if (passportFrame) formData.set("passportFrameId", passportFrame.id);
+      Object.entries(files).forEach(([key, selected]) => {
+        selected.forEach((file, index) => {
+          if (key === "passportPhoto" && index === 0 && passportFrame) {
+            return;
+          }
+          formData.append(key, file);
+        });
+      });
+      const passportPhoto = files.passportPhoto?.[0];
+      if (passportPhoto && passportFrame) {
+        formData.append("passportPhoto", await framePassportPhotoFile(passportPhoto, passportFrame));
+      }
       return submitPublicAtsApplication(formData);
     },
     onSuccess: (data) => {
@@ -2489,6 +2506,7 @@ const PublicMaidApplicationPage = () => {
                     <div>
                       <p className="text-sm font-bold text-slate-900">Required applicant photos</p>
                       <p className="mt-0.5 text-xs text-slate-500">Both clear photos are required to submit your application.</p>
+                      <p className="mt-0.5 text-xs text-slate-500">The 2×2 photo frame is selected automatically from your placement type and profile details.</p>
                     </div>
                     {photoUploadConfig.map((photo) => (
                       <PhotoUploadCard
