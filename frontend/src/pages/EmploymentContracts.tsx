@@ -26,7 +26,6 @@ import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
 import { adminPath } from "@/lib/routes";
 import { readSafeJson } from "@/lib/safeJson";
 import {
-  MAX_CONTRACT_PDF_IMPORTS,
   validateContractPdfSelection,
 } from "@/lib/contractPdfImport";
 import { extractLabeledContractPdf, extractLabeledContractText, type LocalContractDraft } from "@/pages/PdfAutofill";
@@ -45,7 +44,7 @@ type EmployerRow = {
 };
 
 const PAGE_SIZE = 20;
-const CONTRACT_IMPORT_BATCH_SIZE = MAX_CONTRACT_PDF_IMPORTS;
+const CONTRACT_IMPORT_BATCH_SIZE = 25;
 
 type EmployerCounts = { total: number; employers: number | null; spouses: number | null; maids: number | null };
 
@@ -171,8 +170,6 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
   const [isSaving, setIsSaving] = useState(false);
   const [saveProgress, setSaveProgress] = useState<{ current: number; total: number } | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
-  const pdfImportCount = items.filter((item) => item.source === "pdf").length;
-  const remainingPdfImports = Math.max(0, MAX_CONTRACT_PDF_IMPORTS - pdfImportCount);
 
   useEffect(() => {
     if (!open) {
@@ -187,7 +184,7 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
   const addFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
     if (inputRef.current) inputRef.current.value = "";
-    const validationError = validateContractPdfSelection(files, remainingPdfImports);
+    const validationError = validateContractPdfSelection(files);
     if (validationError) {
       toast.error(validationError);
       return;
@@ -394,25 +391,21 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
         <div className="flex items-start justify-between gap-4 border-b border-sky-100 bg-sky-50 px-5 py-4">
           <div>
             <h2 className="text-lg font-bold text-gray-900">Bulk Import Contract PDFs</h2>
-            <p className="mt-1 text-sm text-gray-600">Choose up to 25 contract PDFs, review the details, and add them to your Employment Contracts list.</p>
+            <p className="mt-1 text-sm text-gray-600">Choose contract PDFs, review the details, and add them to your Employment Contracts list.</p>
           </div>
           <button type="button" disabled={isReading || isSaving} onClick={onClose} className="rounded-lg p-1 text-gray-500 hover:bg-white disabled:opacity-40" aria-label="Close bulk import"><X className="h-5 w-5" /></button>
         </div>
         <div className="space-y-3 overflow-y-auto p-4">
-          <button type="button" disabled={isReading || isSaving || remainingPdfImports === 0} onClick={() => inputRef.current?.click()}
+          <button type="button" disabled={isReading || isSaving} onClick={() => inputRef.current?.click()}
             onDragOver={(event) => { event.preventDefault(); if (!isReading && !isSaving) setIsDragOver(true); }}
             onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setIsDragOver(false); }}
             onDrop={(event) => { event.preventDefault(); setIsDragOver(false); if (!isReading && !isSaving) void addFiles(event.dataTransfer.files); }}
             className={`flex w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-7 text-center disabled:opacity-50 ${isDragOver ? "border-sky-500 bg-sky-100" : "border-sky-200 bg-sky-50/60 hover:border-sky-400 hover:bg-sky-50"}`}>
             <FileUp className="h-7 w-7 text-sky-600" />
             <span className="font-semibold text-gray-800">{isDragOver ? "Drop contract PDFs here" : "Choose contract PDFs or drag them here"}</span>
-            <span className="text-xs text-gray-500">
-              {remainingPdfImports > 0
-                ? `Up to 25 PDFs per import · ${remainingPdfImports} remaining`
-                : "You've reached the 10-PDF limit. Remove a file to add another, or start a new import."}
-            </span>
+            <span className="text-xs text-gray-500">No file count limit. Select as many contract PDFs as you need.</span>
           </button>
-          <input ref={inputRef} type="file" accept="application/pdf,.pdf" multiple className="hidden" disabled={isReading || isSaving || remainingPdfImports === 0} onChange={(event) => void addFiles(event.currentTarget.files ?? [])} />
+          <input ref={inputRef} type="file" accept="application/pdf,.pdf" multiple className="hidden" disabled={isReading || isSaving} onChange={(event) => void addFiles(event.currentTarget.files ?? [])} />
           <div className="rounded-xl border border-gray-200 p-3">
             <label htmlFor="contract-details-paste" className="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-800"><ClipboardPaste className="h-4 w-4 text-sky-600" /> Or paste contract details</label>
             <textarea id="contract-details-paste" value={pastedDetails} onChange={(event) => setPastedDetails(event.target.value)} disabled={isReading || isSaving} rows={5} placeholder={'Paste labeled fields, for example:\nREF. NO: 06676\nEmployer Name: Jane Doe\nMaid Name: Mary Smith'} className="w-full resize-y rounded-lg border border-gray-200 p-3 text-sm text-gray-800 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100 disabled:bg-gray-50" />

@@ -27760,6 +27760,78 @@ const sendApplicantTrackingLink = async (
   if (!result.ok) console.warn("Applicant tracking-link email was not sent", { applicationId: application.id, reason: result.error });
 };
 
+const sendIncomingApplicantStaffNotification = async (
+  env: Bindings,
+  requestUrl: string,
+  application: AtsApplicationRecord,
+  profile: AtsApplicationProfileRecord,
+  applicantDocuments: AtsDocumentRecord[],
+) => {
+  const applicantUrl = new URL(`/agencyadmin/recruitment/applicant/${encodeURIComponent(application.id)}`, requestUrl);
+  const documents = await loadApplicantEmailAttachments(env, application.id, applicantDocuments);
+  const maxAttachmentBytesPerEmail = 18 * 1024 * 1024;
+  const batches: ResendEmailAttachment[][] = [];
+  let batch: ResendEmailAttachment[] = [];
+  let batchBytes = 0;
+  for (const item of documents) {
+    const bytes = Math.ceil(item.content.length * 3 / 4);
+    if (batch.length && batchBytes + bytes > maxAttachmentBytesPerEmail) {
+      batches.push(batch);
+      batch = [];
+      batchBytes = 0;
+    }
+    batch.push(item);
+    batchBytes += bytes;
+  }
+  if (batch.length || !batches.length) batches.push(batch);
+
+  for (let index = 0; index < batches.length; index += 1) {
+    const suffix = batches.length > 1 ? ` (documents ${index + 1}/${batches.length})` : "";
+    const result = await sendEmailViaResend(
+      env,
+      "j1.doc54@gmail.com",
+      `New applicant: ${profile.fullName} (${application.applicationCode})${suffix}`,
+      `A new maid applicant has been received.\n\nName: ${profile.fullName}\nApplication reference: ${application.applicationCode}\nSubmitted: ${application.appliedAt}\nAttached documents: ${batches[index].length}\n\nReview the application in the signed-in agency dashboard:\n${applicantUrl.toString()}\n\nThe attached documents contain private applicant information. Handle and store them securely.\n\nAt The Agency`,
+      `ats-staff-new-applicant:${application.id}:${index + 1}`,
+      undefined,
+      batches[index],
+    );
+    if (!result.ok) {
+      console.warn("Incoming applicant staff notification was not sent", { applicationId: application.id, batch: index + 1, reason: result.error });
+      return;
+    }
+  }
+};
+
+const loadApplicantEmailAttachments = async (env: Bindings, applicationId: string, documents: AtsDocumentRecord[]): Promise<ResendEmailAttachment[]> => {
+  const storage = getSupabaseStorageConfig(env);
+  const attachments: ResendEmailAttachment[] = [];
+  for (const document of documents) {
+    if (document.status !== "submitted") continue;
+    let bytes: Uint8Array;
+    let contentType = document.fileType || "application/octet-stream";
+    if (document.storagePath) {
+      if (!document.storagePath.startsWith(`public-ats/${applicationId}/`) || document.storagePath.split("/").some((segment) => segment === "..")) {
+        throw new Error(`Applicant document path failed validation (${document.id})`);
+      }
+      if (!storage) throw new Error("Applicant document storage is not configured for email attachments");
+      const objectUrl = `${storage.baseUrl}/storage/v1/object/${encodeURIComponent(storage.bucket)}/${document.storagePath.split("/").map(encodeURIComponent).join("/")}`;
+      const response = await fetch(objectUrl, { headers: supabaseStorageHeaders(storage), signal: AbortSignal.timeout(20_000) });
+      if (!response.ok) throw new Error(`Could not retrieve applicant document (${document.id}, ${response.status})`);
+      contentType = response.headers.get("content-type")?.split(";")[0] || contentType;
+      bytes = new Uint8Array(await response.arrayBuffer());
+    } else {
+      const match = document.url.match(/^data:([^;,]+)?;base64,([\s\S]+)$/);
+      if (!match) throw new Error(`Applicant document content is unavailable (${document.id})`);
+      contentType = match[1] || contentType;
+      const binary = atob(match[2]);
+      bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    }
+    attachments.push({ filename: sanitizeStoragePathSegment(document.name, `${document.type}-${document.id}`), content: encodeBase64(bytes), content_type: contentType });
+  }
+  return attachments;
+};
+
 // Fired when a public maid referral is submitted.
 const dispatchFdwReferralCreated = async (
   env: Bindings,
@@ -27921,6 +27993,7 @@ app.post(
       runChatBackgroundTask(c, prepareApplicantMaidDraftAndReview(c.env, parsed.application, parsed.profile, parsed.documents));
       runChatBackgroundTask(c, dispatchFdwApplicationCompleted(c.env, parsed.application, parsed.profile));
       runChatBackgroundTask(c, sendApplicantTrackingLink(c.env, c.req.url, parsed.application, parsed.profile));
+      runChatBackgroundTask(c, sendIncomingApplicantStaffNotification(c.env, c.req.url, parsed.application, parsed.profile, parsed.documents));
       return c.json(
         {
           applicationId: parsed.application.id,
@@ -27947,6 +28020,7 @@ app.post(
     runChatBackgroundTask(c, prepareApplicantMaidDraftAndReview(c.env, parsed.application, parsed.profile, parsed.documents));
     runChatBackgroundTask(c, dispatchFdwApplicationCompleted(c.env, parsed.application, parsed.profile));
     runChatBackgroundTask(c, sendApplicantTrackingLink(c.env, c.req.url, parsed.application, parsed.profile));
+    runChatBackgroundTask(c, sendIncomingApplicantStaffNotification(c.env, c.req.url, parsed.application, parsed.profile, parsed.documents));
 
     return c.json(
       {

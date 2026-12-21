@@ -26,6 +26,7 @@ interface CompanyProfileApi {
   license_no?: string;
   contact_person?: string;
   contact_phone?: string;
+  social_whatsapp_number?: string;
   contact_email?: string;
   contact_website?: string;
   office_hours_regular?: string;
@@ -659,6 +660,9 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
   const [maidEnquiryMessage, setMaidEnquiryMessage] = useState("");
   const [isSubmittingMaidEnquiry, setIsSubmittingMaidEnquiry] = useState(false);
   const [maidEnquirySubmitted, setMaidEnquirySubmitted] = useState(false);
+  const [isWhatsAppInterviewOpen, setIsWhatsAppInterviewOpen] = useState(false);
+  const [whatsAppInterviewDate, setWhatsAppInterviewDate] = useState("");
+  const [whatsAppInterviewTime, setWhatsAppInterviewTime] = useState("Any time");
   const [authenticatedPhotoUrls, setAuthenticatedPhotoUrls] = useState<string[]>([]);
   const [authenticatedPhotosLoading, setAuthenticatedPhotosLoading] = useState(false);
   const [isDownloadingBioData, setIsDownloadingBioData] = useState(false);
@@ -1176,6 +1180,15 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
 
   const agencyName          = company?.company_name || company?.short_name || String(agencyContact?.companyName || "Agency");
   const agencyPhone         = company?.contact_phone || String(agencyContact?.phone || "");
+  const agencyWhatsApp      = "6580730757";
+  const openWhatsAppInterview = () => {
+    const interviewPreference = whatsAppInterviewDate
+      ? `Preferred interview: ${whatsAppInterviewDate}${whatsAppInterviewTime !== "Any time" ? ` at ${whatsAppInterviewTime}` : " (any time)"}.`
+      : "Preferred interview: flexible (date not selected).";
+    const message = `Hi, I'm interested in ${maid.fullName} (ref ${maid.referenceCode}). I would like to know more. ${interviewPreference}`;
+    window.open(`https://wa.me/${agencyWhatsApp}?text=${encodeURIComponent(message)}`, "_blank", "noopener,noreferrer");
+    setIsWhatsAppInterviewOpen(false);
+  };
   const agencyContactPerson = company?.contact_person || String(agencyContact?.contactPerson || "");
   const publicIntro         = getPublicIntro(maid);
   const maidAge             = getMaidAge(maid);
@@ -1405,7 +1418,27 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
                 {!isLoggedIn && <p className="text-sm text-black">Please sign in as an employer to send this enquiry.</p>}
                 {maidEnquirySubmitted && <p role="status" className="text-sm font-semibold text-emerald-700">Enquiry sent. The agency will see it in the Enquiries inbox.</p>}
                 <Button type="submit" disabled={isSubmittingMaidEnquiry || maidEnquirySubmitted} className="h-12 w-full rounded-full bg-orange-500 font-semibold text-white shadow-md shadow-orange-100 hover:bg-orange-600 disabled:opacity-60">{isSubmittingMaidEnquiry ? "Sending…" : maidEnquirySubmitted ? "Enquiry sent" : "Send enquiry"}</Button>
+                {agencyWhatsApp && <Button type="button" onClick={() => setIsWhatsAppInterviewOpen(true)} className="h-12 w-full rounded-full bg-emerald-600 font-semibold text-white shadow-md shadow-emerald-100 hover:bg-emerald-700"><svg aria-hidden="true" className="mr-2 h-5 w-5" viewBox="0 0 24 24" fill="currentColor"><path d="M20.52 3.48A11.82 11.82 0 0 0 12.06 0C5.5 0 .16 5.34.16 11.9c0 2.1.55 4.15 1.6 5.95L.06 24l6.3-1.65a11.9 11.9 0 0 0 5.69 1.45h.01c6.55 0 11.89-5.34 11.89-11.9a11.82 11.82 0 0 0-3.43-8.42ZM12.06 21.8h-.01a9.9 9.9 0 0 1-5.04-1.38l-.36-.21-3.74.98 1-3.65-.24-.37a9.88 9.88 0 0 1-1.51-5.27c0-5.46 4.44-9.9 9.9-9.9a9.83 9.83 0 0 1 7 2.9 9.84 9.84 0 0 1 2.89 7c0 5.46-4.44 9.9-9.89 9.9Zm5.43-7.42c-.3-.15-1.76-.87-2.03-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.17-.17.2-.35.22-.64.07-.3-.15-1.26-.46-2.4-1.48-.88-.79-1.48-1.76-1.65-2.06-.17-.3-.02-.46.13-.61.13-.13.3-.35.45-.52.15-.18.2-.3.3-.5.1-.2.05-.37-.03-.52-.07-.15-.67-1.62-.91-2.21-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.79.37-.27.3-1.04 1.02-1.04 2.48s1.06 2.88 1.21 3.08c.15.2 2.1 3.2 5.08 4.49.71.31 1.26.49 1.7.63.71.23 1.36.19 1.87.12.57-.09 1.76-.72 2.01-1.42.25-.69.25-1.29.17-1.41-.07-.13-.27-.2-.57-.35Z" /></svg>WhatsApp the agency</Button>}
               </form>
+              <Dialog open={isWhatsAppInterviewOpen} onOpenChange={setIsWhatsAppInterviewOpen}>
+                <DialogContent className="max-w-md rounded-xl">
+                  <DialogHeader>
+                    <DialogTitle>WhatsApp interview request</DialogTitle>
+                    <DialogDescription>Choose an optional preferred interview date and time. WhatsApp will open with your request ready to send.</DialogDescription>
+                  </DialogHeader>
+                  <div className="grid grid-cols-[1fr_1fr] gap-3 py-2">
+                    <label className="text-sm font-medium text-slate-700">Preferred interview date (optional)
+                      <input type="date" value={whatsAppInterviewDate} onChange={(event) => setWhatsAppInterviewDate(event.target.value)} className="mt-1 h-10 w-full rounded-md border border-slate-300 px-2 text-sm" />
+                    </label>
+                    <label className="text-sm font-medium text-slate-700">Time
+                      <select value={whatsAppInterviewTime} onChange={(event) => setWhatsAppInterviewTime(event.target.value)} className="mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-2 text-sm">
+                        <option>Any time</option><option>Morning</option><option>Afternoon</option><option>Evening</option>
+                      </select>
+                    </label>
+                  </div>
+                  <Button type="button" onClick={openWhatsAppInterview} className="h-11 w-full rounded-lg bg-emerald-600 font-semibold text-white hover:bg-emerald-700"><MessageCircle className="mr-2 h-4 w-4" />Continue to WhatsApp</Button>
+                </DialogContent>
+              </Dialog>
               {hasVideoIntroduction && <div className="relative mt-5 aspect-video overflow-hidden rounded-xl bg-slate-100">{youtubeEmbedUrl ? <iframe className="absolute inset-0 h-full w-full" src={youtubeEmbedUrl} title="Maid video introduction" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen /> : maid.videoDataUrl ? <video controls className="absolute inset-0 h-full w-full object-cover" src={maid.videoDataUrl} /> : null}</div>}
             </aside>
           </div>
