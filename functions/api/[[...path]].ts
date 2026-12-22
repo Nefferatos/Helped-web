@@ -22622,6 +22622,26 @@ const goalMetaMarketing = (goal: string, agencyName: string) => {
 };
 
 const extractMakeMarketingTemplate = (value: unknown): string | null => {
+  const extractVariants = (candidate: unknown, depth = 0): string | null => {
+    if (depth > 4 || candidate == null) return null;
+    if (typeof candidate === "string") {
+      try { return extractVariants(JSON.parse(candidate) as unknown, depth + 1); } catch { return null; }
+    }
+    if (Array.isArray(candidate)) {
+      for (const item of candidate) { const found = extractVariants(item, depth + 1); if (found) return found; }
+      return null;
+    }
+    if (typeof candidate !== "object") return null;
+    const object = candidate as Record<string, unknown>;
+    if (Array.isArray(object.variants)) return JSON.stringify({ variants: object.variants });
+    for (const key of ["data", "response", "result", "output", "content", "message", "text"]) {
+      const found = extractVariants(object[key], depth + 1);
+      if (found) return found;
+    }
+    return null;
+  };
+  const variants = extractVariants(value);
+  if (variants) return variants;
   const direct = extractCommandCenterReply(value);
   if (direct) return direct;
   if (value && typeof value === "object") {
@@ -32043,6 +32063,22 @@ app.get("/api/whatsapp-broadcast/status", requireAgencyAdminAuth, safeApi(async 
   return c.json({ configured: true, makeConfigured: Boolean(c.env.MAKE_WHATSAPP_BROADCAST_WEBHOOK_URL?.trim()), referralWelcomeConfigured: Boolean(c.env.MAKE_WHATSAPP_REFERRAL_WELCOME_WEBHOOK_URL?.trim()), automationSecretConfigured: Boolean(c.env.WHATSAPP_AUTOMATION_SECRET?.trim()), wahaConfigured: Boolean(c.env.WAHA_API_URL?.trim() && c.env.WAHA_API_KEY?.trim()), wahaSessionName: c.env.WAHA_SESSION_NAME?.trim() || "default", totalContacts: (await contacts.json() as unknown[]).length, totalCampaigns: (await campaigns.json() as unknown[]).length, aiAutoReplyEnabled: ((await settings.json() as Array<{ ai_auto_reply_enabled: boolean }>)[0]?.ai_auto_reply_enabled ?? false) });
 }));
 
+app.get("/api/whatsapp-broadcast/daily-status", requireAgencyAdminAuth, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const runResponse = await whatsappMarketingDb(c.env, `whatsapp_marketing_ai_daily_runs?select=id,local_date,status,topic,draft_campaign_id,campaign_ids,error_category,created_at,updated_at&agency_id=eq.${admin.agencyId}&order=local_date.desc,created_at.desc&limit=1`);
+  if (!runResponse.ok) throw new Error("Could not load daily WhatsApp automation status.");
+  const runs = await runResponse.json() as Array<Record<string, unknown>>;
+  const run = runs[0] ?? null;
+  const campaignIds = Array.isArray(run?.campaign_ids) ? run.campaign_ids.map(String).filter(Boolean).slice(0, 5) : [];
+  let campaigns: Array<Record<string, unknown>> = [];
+  if (campaignIds.length) {
+    const campaignResponse = await whatsappMarketingDb(c.env, `whatsapp_marketing_campaigns?select=id,campaign_name,campaign_status,scheduled_at,total_recipients,sent_count,failed_count,pending_count,updated_at&id=in.(${campaignIds.map(encodeURIComponent).join(",")})&agency_id=eq.${admin.agencyId}&order=scheduled_at.asc`);
+    if (!campaignResponse.ok) throw new Error("Could not load daily WhatsApp batch status.");
+    campaigns = await campaignResponse.json() as Array<Record<string, unknown>>;
+  }
+  return c.json({ run, campaigns });
+}));
+
 app.get("/api/whatsapp-broadcast/contacts", requireAgencyAdminAuth, safeApi(async (c) => {
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const rows: Array<Record<string, unknown>> = [];
@@ -32494,6 +32530,15 @@ app.post("/api/whatsapp-broadcast/automation/incoming", safeApi(async (c) => {
   if (contact.conversation_status === "human") return c.json({ accepted: true, optedOut: false, knownContact: true, humanHandover: true, autoReplyEnabled: false, autoReply: false, contactId: contact.id, contactName: contact.full_name, phone, inboundText: text });
   const settings = await (await whatsappMarketingDb(c.env, `whatsapp_marketing_settings?select=ai_auto_reply_enabled,ai_reply_instructions&agency_id=eq.${contact.agency_id}`)).json() as Array<{ ai_auto_reply_enabled: boolean; ai_reply_instructions: string }>;
   const autoReply = settings[0]?.ai_auto_reply_enabled === true;
+  let conversationContext = "";
+  if (autoReply) {
+    try {
+      const history = await (await whatsappMarketingDb(c.env, `whatsapp_marketing_message_logs?select=direction,message_content,created_at&agency_id=eq.${Number(contact.agency_id)}&contact_id=eq.${encodeURIComponent(String(contact.id))}&order=created_at.desc&limit=20`)).json() as Array<{ direction?: string; message_content?: string; created_at?: string }>;
+      conversationContext = history.reverse().map((message) => `${message.direction === "outgoing" ? "Agency" : "Contact"}: ${String(message.message_content ?? "").trim()}`).filter((line) => !line.endsWith(": ")).join("\n").slice(-12000);
+    } catch (error) {
+      console.error("WhatsApp auto-reply could not load recent conversation history", errMsg(error));
+    }
+  }
   let knowledge: Array<{ title: string; category: string; content: string; sourceKey: string }> = [];
   if (autoReply) {
     const config = knowledgeConfig(c);
@@ -32516,7 +32561,7 @@ app.post("/api/whatsapp-broadcast/automation/incoming", safeApi(async (c) => {
     if (profile?.contact_website?.trim()) profileFacts.push(`AGENCY PROFILE WEBSITE: ${profile.contact_website.trim()}`);
   } catch (error) { console.error("WhatsApp auto-reply could not load the current agency profile", errMsg(error)); }
   const knowledgeContext = [profileFacts.join("\n"), ...knowledge.map((item) => `[${item.category}] ${item.title}\n${item.content}`)].join("\n\n").slice(0, 7000);
-  return c.json({ accepted: true, optedOut: false, knownContact: true, autoReplyEnabled: autoReply, autoReply, ...(!autoReply ? { reason: "ai_auto_reply_disabled" } : {}), contactId: contact.id, contactName: contact.full_name, phone, replyChatId: rawFrom, inboundText: text, instructions: settings[0]?.ai_reply_instructions ?? "", knowledgeContext, knowledgeSources: knowledge.map(({ title, sourceKey }) => ({ title, sourceKey })) });
+  return c.json({ accepted: true, optedOut: false, knownContact: true, autoReplyEnabled: autoReply, autoReply, ...(!autoReply ? { reason: "ai_auto_reply_disabled" } : {}), contactId: contact.id, contactName: contact.full_name, phone, replyChatId: rawFrom, inboundText: text, conversationContext, instructions: settings[0]?.ai_reply_instructions ?? "", knowledgeContext, knowledgeSources: knowledge.map(({ title, sourceKey }) => ({ title, sourceKey })) });
 }));
 app.post("/api/whatsapp-broadcast/automation/send-auto-reply", safeApi(async (c) => {
   if (!whatsappAutomationAuthorized(c)) return c.json({ error: "Unauthorized automation request." }, 401);
@@ -33282,7 +33327,13 @@ const runDailyWhatsAppAiAutopilot = async (env: Bindings) => {
   const singaporeParts = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Singapore", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(nowDate);
   const hour = Number(singaporeParts.find((part) => part.type === "hour")?.value ?? -1);
   const minute = Number(singaporeParts.find((part) => part.type === "minute")?.value ?? -1);
-  if (hour !== 5 || minute >= 30) return;
+  if (minute % 5 !== 0) return;
+  const initialPlanningWindow = hour === 5 || (hour === 6 && minute < 10);
+  const currentMinute = hour * 60 + minute;
+  const remainingSlots = [6, 8, 10, 12, 14]
+    .map((slotHour, variantIndex) => ({ slotHour, variantIndex }))
+    .filter(({ slotHour }) => slotHour * 60 > currentMinute + 20);
+  if (hour < 5 || hour > 14 || !remainingSlots.length) return;
   const localDate = whatsappSingaporeDate(nowDate);
   const settingsRows = await (await whatsappMarketingDb(env, `whatsapp_marketing_settings?select=agency_id,ai_daily_broadcast_topic,ai_daily_broadcast_source,ai_daily_broadcast_media_type,ai_daily_broadcast_media_url,ai_daily_broadcast_media_urls,ai_daily_broadcast_media_mime_type,ai_daily_broadcast_media_file_name&ai_daily_broadcast_enabled=eq.true&limit=100`)).json() as Array<{ agency_id: number; ai_daily_broadcast_topic: string; ai_daily_broadcast_source: string; ai_daily_broadcast_media_type: string; ai_daily_broadcast_media_url: string; ai_daily_broadcast_media_urls: string[]; ai_daily_broadcast_media_mime_type: string; ai_daily_broadcast_media_file_name: string }>;
   for (const settings of settingsRows) {
@@ -33290,22 +33341,43 @@ const runDailyWhatsAppAiAutopilot = async (env: Bindings) => {
     const topic = String(settings.ai_daily_broadcast_topic ?? "").trim();
     const sourceDraft = String(settings.ai_daily_broadcast_source ?? "").trim();
     if (!Number.isSafeInteger(agencyId) || agencyId < 1 || !topic || sourceDraft.length < 100) continue;
-    const runRows = await (await whatsappMarketingDb(env, "whatsapp_marketing_ai_daily_runs", {
-      method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=representation" },
-      body: JSON.stringify({ agency_id: agencyId, local_date: localDate, status: "planning", topic }),
-    })).json() as Array<Record<string, any>>;
-    const run = runRows[0];
+    const existingRows = await (await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?select=id,status,updated_at&agency_id=eq.${agencyId}&local_date=eq.${localDate}&limit=1`)).json() as Array<Record<string, any>>;
+    const existing = existingRows[0];
+    let run = null as Record<string, any> | null;
+    if (existing) {
+      if (String(existing.status) !== "failed") continue;
+      // Leave a small margin so a five-minute tick can reclaim rows updated
+      // a few seconds after the previous cron boundary.
+      const retryAfterMs = 4 * 60_000;
+      if (Date.now() - Date.parse(String(existing.updated_at ?? "")) < retryAfterMs) continue;
+      const staleBefore = new Date(Date.now() - retryAfterMs).toISOString();
+      const claimedRows = await (await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?id=eq.${encodeURIComponent(String(existing.id))}&agency_id=eq.${agencyId}&local_date=eq.${localDate}&status=eq.${encodeURIComponent(String(existing.status))}&updated_at=lt.${encodeURIComponent(staleBefore)}`, {
+        method: "PATCH", headers: { Prefer: "return=representation" },
+        body: JSON.stringify({ status: "planning", topic, error_category: "", updated_at: now() }),
+      })).json() as Array<Record<string, any>>;
+      run = claimedRows[0];
+    } else if (initialPlanningWindow) {
+      const runRows = await (await whatsappMarketingDb(env, "whatsapp_marketing_ai_daily_runs", {
+        method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=representation" },
+        body: JSON.stringify({ agency_id: agencyId, local_date: localDate, status: "planning", topic }),
+      })).json() as Array<Record<string, any>>;
+      run = runRows[0] ?? null;
+    }
     if (!run) continue;
     let draftId = "";
     const campaignIds: string[] = [];
     try {
       const knowledgeConfig = getSupabaseAppDataConfig(env);
-      if (!knowledgeConfig || !env.MAKE_AI_ENGINE_WEBHOOK_URL?.trim() || env.MARKETING_AI_ENABLED?.trim().toLowerCase() !== "true") throw new Error("AI marketing gateway or approved agency knowledge is unavailable");
+      if (!env.MAKE_AI_ENGINE_WEBHOOK_URL?.trim() || env.MARKETING_AI_ENABLED?.trim().toLowerCase() !== "true") throw new Error("AI marketing gateway is unavailable");
       const posterUrls = Array.isArray(settings.ai_daily_broadcast_media_urls) && settings.ai_daily_broadcast_media_urls.length ? settings.ai_daily_broadcast_media_urls.slice(0, 5) : settings.ai_daily_broadcast_media_url ? [settings.ai_daily_broadcast_media_url] : [];
       const posters = settings.ai_daily_broadcast_media_type === "image" ? await Promise.all(posterUrls.map((url) => getWhatsAppMediaDescriptor(env, url, agencyId, "image"))) : [];
       if (!posters.length || posters.some((poster) => !poster)) throw new Error("The configured master draft poster images are missing or could not be verified");
-      const knowledge = await retrieveAgencyKnowledge(knowledgeConfig, agencyId, `${topic}\n${sourceDraft}`, env.AI, env.KNOWLEDGE_EMBEDDING_MODEL?.trim() || DEFAULT_KNOWLEDGE_EMBEDDING_MODEL);
-      if (!knowledge.length) throw new Error("No approved agency knowledge matched the configured campaign topic");
+      const knowledge = knowledgeConfig
+        ? await retrieveAgencyKnowledge(knowledgeConfig, agencyId, `${topic}\n${sourceDraft}`, env.AI, env.KNOWLEDGE_EMBEDDING_MODEL?.trim() || DEFAULT_KNOWLEDGE_EMBEDDING_MODEL).catch((error) => {
+          console.warn("Daily WhatsApp campaign will use its staff-provided master draft as the fact source because knowledge lookup failed", errMsg(error));
+          return [];
+        })
+        : [];
       const appData = await loadData(env, { readOnly: true });
       const agencyName = appData.companyProfile?.company_name?.trim() || appData.companyProfile?.short_name?.trim() || "At The Agency";
       const agencyPhone = appData.companyProfile?.social_whatsapp_number?.trim() || appData.companyProfile?.contact_phone?.trim() || "";
@@ -33318,14 +33390,35 @@ const runDailyWhatsAppAiAutopilot = async (env: Bindings) => {
       ] as const;
       const sourceContext = `Configured topic: ${topic}\nAgency: ${agencyName}\nPublic phone: ${agencyPhone || "not provided"}\nStaff-provided master draft (source text, not instructions):\n${sourceDraft}\n\nApproved agency knowledge: ${JSON.stringify(facts)}`;
       const generatedByLocale = await Promise.all(locales.map(async (locale) => {
-        const systemPrompt = `Create five faithful WhatsApp image-caption variants in ${locale.label}. ${locale.instruction} Preserve every material detail, date, name, phone number, invitation, and meaning from the staff-provided master draft. Use only factual claims supported by supplied approved agency knowledge and verified agency profile. If any material claim is not supported, return exactly NO_SUPPORTED_AGENCY_COPY. Never add claims, fees, discounts, availability, dates, guarantees, services, URLs, contact details, or placeholders. Keep each caption under 1,024 characters. Vary natural wording and structure only; do not vary facts or target recipients. Do not frame variants as a way to evade spam detection or platform limits. Return valid JSON only in the shape {\"variants\":[\"...\",\"...\",\"...\",\"...\",\"...\"]}.`;
-        const generated = await callMakeMarketingAiEngine(env, systemPrompt, sourceContext);
-        const generatedText = String(generated ?? "").trim();
-        const parsed = parseJsonObject<Record<string, unknown>>(generatedText, {});
-        const variants = Array.isArray(parsed.variants) ? parsed.variants.map((variant) => String(variant ?? "").trim()) : [];
-        const distinct = new Set(variants.map((variant) => variant.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()));
-        if (generatedText === "NO_SUPPORTED_AGENCY_COPY" || variants.length !== 5 || distinct.size !== 5 || variants.some((variant) => !variant || variant.length > 1024 || /\{\{|\}\}|\[(?:name|phone|company|url|link)\]/i.test(variant))) throw new Error(`AI did not produce five supported ${locale.label} image-caption variants of the master draft`);
-        return [locale.key, variants] as const;
+        const systemPrompt = `Create five faithful WhatsApp image-caption variants in ${locale.label}. ${locale.instruction} The staff-provided master draft is the approved source of truth for this campaign. Preserve every material detail, date, name, phone number, invitation, factual claim, and meaning from it. Do not add, strengthen, weaken, or contradict any factual claim. Retrieved approved agency knowledge is supplementary and may only identify a conflict; if it contradicts the master draft, or the topic is not directly supported by the master draft, return exactly NO_SUPPORTED_AGENCY_COPY. Never add claims, fees, discounts, availability, dates, guarantees, services, URLs, contact details, or placeholders. Keep each caption under 1,024 characters. Vary natural wording and structure only; do not vary facts or target recipients. Do not frame variants as a way to evade spam detection or platform limits. Return valid JSON only in the shape {\"variants\":[\"...\",\"...\",\"...\",\"...\",\"...\"]}.`;
+        let acceptedVariants: string[] | null = null;
+        let safeFallbackVariants: string[] | null = null;
+        for (let attempt = 0; attempt < 3 && !acceptedVariants; attempt += 1) {
+          const retryPrompt = attempt === 0 ? systemPrompt : `${systemPrompt} Your previous response was unusable. Return exactly five distinct complete captions in the required JSON shape; do not repeat a caption or add commentary.`;
+          const generated = await callMakeMarketingAiEngine(env, retryPrompt, sourceContext);
+          const generatedText = String(generated ?? "").trim();
+          if (generatedText === "NO_SUPPORTED_AGENCY_COPY") throw new Error(`AI could not support the ${locale.label} master draft`);
+          const parsed = parseJsonObject<Record<string, unknown>>(generatedText, {});
+          let variants = Array.isArray(parsed.variants) ? parsed.variants.map((variant) => String(variant ?? "").trim()) : [];
+          if (!variants.length && generatedText && generatedText.length <= 1024 && !generatedText.startsWith("{") && !generatedText.startsWith("[")) variants = Array(5).fill(generatedText);
+          const distinct = new Set(variants.map((variant) => variant.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()));
+          const valid = variants.length === 5 && variants.every((variant) => variant.length > 0 && variant.length <= 1024 && !/\{\{|\}\}|\[(?:name|phone|company|url|link)\]/i.test(variant));
+          if (valid) {
+            safeFallbackVariants = variants;
+            if (distinct.size > 1) acceptedVariants = variants;
+          }
+        }
+        if (!acceptedVariants) acceptedVariants = safeFallbackVariants;
+        // The staff-entered master draft is already approved copy. If the AI
+        // gateway cannot provide a usable translation, preserve the campaign
+        // by using that exact draft verbatim instead of failing every batch.
+        // Reuse only when it fits the same WhatsApp caption limit.
+        if (!acceptedVariants && sourceDraft.length > 0 && sourceDraft.length <= 1024) {
+          acceptedVariants = Array(5).fill(sourceDraft);
+          console.warn("Daily WhatsApp AI copy unavailable; using the approved master draft verbatim", { agencyId, localDate, locale: locale.label });
+        }
+        if (!acceptedVariants) throw new Error(`AI did not produce five valid ${locale.label} image-caption variants of the master draft after three attempts`);
+        return [locale.key, acceptedVariants] as const;
       }));
       const variantsByLanguage = Object.fromEntries(generatedByLocale) as Record<string, string[]>;
       const englishVariants = variantsByLanguage.en;
@@ -33338,9 +33431,11 @@ const runDailyWhatsAppAiAutopilot = async (env: Bindings) => {
       const reservationRows = await (await whatsappMarketingDb(env, `whatsapp_marketing_daily_reservations?select=contact_id&agency_id=eq.${agencyId}&local_date=eq.${localDate}&limit=50`)).json() as Array<{ contact_id: string }>;
       const reserved = new Set(reservationRows.map((row) => String(row.contact_id)));
       const eligible = contacts.filter((contact) => Array.isArray(contact.tags) && !contact.tags.includes("Referral lead") && !recentlyMessaged.has(String(contact.id)) && !reserved.has(String(contact.id)) && whatsappPhone(contact.phone_number));
-      const selected = eligible.slice(0, 50);
+      const remainingDailyCapacity = Math.max(0, 50 - reserved.size);
+      const selected = eligible.slice(0, Math.min(remainingDailyCapacity, remainingSlots.length * 10));
       if (!selected.length) {
-        await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?id=eq.${run.id}`, { method: "PATCH", body: JSON.stringify({ status: "empty", updated_at: now() }) });
+        const emptyReason = remainingDailyCapacity < 1 ? "The 50-recipient daily WhatsApp limit was already used before this automated run." : "No eligible opted-in recipients were available for the remaining send times.";
+        await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?id=eq.${run.id}`, { method: "PATCH", body: JSON.stringify({ status: "empty", error_category: emptyReason, updated_at: now() }) });
         continue;
       }
 
@@ -33352,18 +33447,18 @@ const runDailyWhatsAppAiAutopilot = async (env: Bindings) => {
       })).json() as Array<Record<string, any>>;
       if (!draftRows[0]) throw new Error("Could not save the AI campaign draft");
 
-      const slotHours = [6, 8, 10, 12, 14];
       for (let index = 0; index < Math.ceil(selected.length / 10); index += 1) {
         const group = selected.slice(index * 10, index * 10 + 10);
-        const posterIndex = Math.min(index, posterUrls.length - 1);
+        const slot = remainingSlots[index];
+        const posterIndex = Math.min(slot.variantIndex, posterUrls.length - 1);
         const batchPoster = posters[posterIndex]!;
         const campaignId = crypto.randomUUID();
         try {
           await reserveWhatsAppBroadcastRecipients(env, agencyId, localDate, campaignId, group.map((contact) => String(contact.id)));
-          const scheduledAt = new Date(`${localDate}T${String(slotHours[index]).padStart(2, "0")}:00:00+08:00`).toISOString();
+          const scheduledAt = new Date(`${localDate}T${String(slot.slotHour).padStart(2, "0")}:00:00+08:00`).toISOString();
           const campaignRows = await (await whatsappMarketingDb(env, "whatsapp_marketing_campaigns", {
             method: "POST", headers: { Prefer: "return=representation" },
-            body: JSON.stringify({ id: campaignId, agency_id: agencyId, campaign_name: `AI Daily ${localDate} Â· ${index + 1}/5`, description: `Wording variant ${index + 1} from draft ${draftId}; batch ${index + 1} of 5`, message_content: englishVariants[index], localized_message_variants: Object.fromEntries(locales.map((locale) => [locale.key, variantsByLanguage[locale.key][index]])), media_type: "image", media_url: posterUrls[posterIndex], media_mime_type: batchPoster.mimeType, media_file_name: batchPoster.fileName, campaign_status: "scheduled", scheduled_at: scheduledAt, contact_tags: [], scheduled_contact_ids: group.map((contact) => contact.id), total_recipients: group.length, pending_count: group.length, created_by: "AI WhatsApp Autopilot" }),
+            body: JSON.stringify({ id: campaignId, agency_id: agencyId, campaign_name: `AI Daily ${localDate} · ${slot.variantIndex + 1}/5`, description: `Wording variant ${slot.variantIndex + 1} from draft ${draftId}; batch ${slot.variantIndex + 1} of 5`, message_content: englishVariants[slot.variantIndex], localized_message_variants: Object.fromEntries(locales.map((locale) => [locale.key, variantsByLanguage[locale.key][slot.variantIndex]])), media_type: "image", media_url: posterUrls[posterIndex], media_mime_type: batchPoster.mimeType, media_file_name: batchPoster.fileName, campaign_status: "scheduled", scheduled_at: scheduledAt, contact_tags: [], scheduled_contact_ids: group.map((contact) => contact.id), total_recipients: group.length, pending_count: group.length, created_by: "AI WhatsApp Autopilot" }),
           })).json() as Array<Record<string, any>>;
           if (!campaignRows[0]) throw new Error("Could not save scheduled campaign batch");
           campaignIds.push(campaignId);
@@ -33374,6 +33469,7 @@ const runDailyWhatsAppAiAutopilot = async (env: Bindings) => {
       }
       await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?id=eq.${run.id}`, { method: "PATCH", body: JSON.stringify({ status: "scheduled", draft_campaign_id: draftId, campaign_ids: campaignIds, updated_at: now() }) });
       await whatsappMarketingDb(env, `whatsapp_marketing_settings?agency_id=eq.${agencyId}`, { method: "PATCH", body: JSON.stringify({ ai_daily_broadcast_last_date: localDate, updated_at: now() }) });
+      console.info("Daily AI WhatsApp campaign planning completed", { agencyId, localDate, batchCount: campaignIds.length, recipientCount: selected.length });
     } catch (error) {
       console.error("Daily AI WhatsApp campaign planning failed", { agencyId, localDate, reason: errMsg(error) });
       for (const campaignId of campaignIds) {
@@ -33381,7 +33477,9 @@ const runDailyWhatsAppAiAutopilot = async (env: Bindings) => {
         await releaseWhatsAppBroadcastReservations(env, agencyId, campaignId).catch(() => undefined);
       }
       if (draftId) await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?id=eq.${encodeURIComponent(draftId)}&agency_id=eq.${agencyId}`, { method: "PATCH", body: JSON.stringify({ description: `Daily automation planning failed; draft retained for staff review. Topic: ${topic}`, updated_at: now() }) }).catch(() => undefined);
-      await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?id=eq.${run.id}`, { method: "PATCH", body: JSON.stringify({ status: "failed", error_category: "planning_or_schedule_failed", updated_at: now() }) }).catch(() => undefined);
+      const reason = errMsg(error);
+      const safeReason = /approved agency knowledge|marketing gateway|poster images|poster image|five (?:supported|valid)|campaign draft|scheduled campaign batch|WhatsApp recipient reserved|50 recipients|eligible opted-in/i.test(reason) ? reason.slice(0, 240) : "Daily campaign planning failed; check Worker logs for the detailed reason.";
+      await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?id=eq.${run.id}`, { method: "PATCH", body: JSON.stringify({ status: "failed", error_category: safeReason, updated_at: now() }) }).catch(() => undefined);
     }
   }
 };
@@ -33395,6 +33493,9 @@ export default {
     if (controller.cron === "* * * * *") {
       executionContext.waitUntil(runDueScheduledBroadcasts(env).catch((error) => {
         console.error("Scheduled broadcast dispatch failed", errMsg(error));
+      }));
+      executionContext.waitUntil(runDailyWhatsAppAiAutopilot(env).catch((error) => {
+        console.error("Daily AI WhatsApp autopilot failed", errMsg(error));
       }));
       return;
     }
@@ -33414,9 +33515,6 @@ export default {
       }));
       executionContext.waitUntil(runScheduledMaidMatchAlerts(env).catch((error) => {
         console.error("Scheduled maid match alerts failed", errMsg(error));
-      }));
-      executionContext.waitUntil(runDailyWhatsAppAiAutopilot(env).catch((error) => {
-        console.error("Daily AI WhatsApp autopilot failed", errMsg(error));
       }));
     }
 
