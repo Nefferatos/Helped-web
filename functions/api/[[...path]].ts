@@ -2,6 +2,22 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import type { ExecutionContext, KVNamespace } from "@cloudflare/workers-types";
 import JSZip from "jszip";
+import { createSignedPdf } from "./esignature-pdf";
+import {
+  ESIGN_CONSENT_TEXT,
+  ESIGN_CONSENT_VERSION,
+  getSigningTokenState,
+  isValidSha256,
+  isSigningGrantValid,
+  isSignatureSubmissionDuplicate,
+  isValidSignerRole,
+  isValidSigningMode,
+  isValidSigningToken,
+  validateSignatureSubmissionPayload,
+  type SigningMode,
+  type SigningRole,
+  type SignatureSubmissionPayload,
+} from "../../shared/esignature";
 import { classifyFallback } from "./fallbackClassifier";
 import { runAiAutopilot } from "./services/ai/autopilot";
 import { buildCommandAgentRoutingPrompt, commandAgentDefinitions, getCommandAgent, listCommandAgents, type CommandAgentId } from "./services/ai/commandAgents";
@@ -91,7 +107,6 @@ interface MaidRecord {
   sortOrder?: number;
   sourceAtsApplicationId?: string;
 }
-
 interface CompanyProfileRecord {
   id: number;
   company_name: string;
@@ -651,6 +666,7 @@ type Bindings = {
   MARKETING_AI_ENABLED?: string;
   RESEND_API_KEY?: string;
   RESEND_FROM?: string;
+  ESIGN_LEGAL_REVIEW_APPROVED?: string;
   DEV_EXPOSE_CONFIRMATION_CODE?: string;
   MAKE_WEBHOOK_URL?: string;
   MAKE_WEBHOOK_URL_INQUIRY_PIPELINE?: string;
@@ -3381,7 +3397,12 @@ const parseEmployerContractStorageReference = (reference: string) => {
     return null;
   }
   const agencyMatch = segments[1].match(/^agency-(\d+)$/);
-  if (segments[0] !== "contracts" || !agencyMatch) return null;
+  if (
+    (segments[0] !== "contracts" && segments[0] !== "signing") ||
+    !agencyMatch
+  ) {
+    return null;
+  }
   return { objectPath, agencyId: Number(agencyMatch[1]) };
 };
 
@@ -12874,6 +12895,1025 @@ type EmployerDocumentEmailAccess = {
   ownerApprovedAt: number;
 };
 
+type SigningRequestRow = {
+  id: string;
+  agency_id: number;
+  employer_ref_code: string;
+  contract_ref_code: string;
+  signing_mode: SigningMode;
+  status: string;
+  legal_review_status: "PENDING" | "APPROVED";
+  expires_at: string;
+  created_by: string;
+  revoked_by: string | null;
+  revoked_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+type SigningRequestDocumentRow = {
+  id: string;
+  agency_id: number;
+  request_id: string;
+  source_storage_ref: string;
+  source_name: string;
+  source_mime_type: string;
+  source_size_bytes: number;
+  source_sha256: string;
+  source_version: number;
+  signing_mode: SigningMode;
+  status: string;
+  final_storage_ref: string | null;
+  final_sha256: string | null;
+  final_size_bytes: number | null;
+  signed_at: string | null;
+  completed_at: string | null;
+};
+
+type SigningRequestSignerRow = {
+  id: string;
+  agency_id: number;
+  request_id: string;
+  document_id: string;
+  signer_role: SigningRole;
+  signer_name: string;
+  signer_email: string;
+  auth_method:
+    | "EMAIL_OTP"
+    | "PORTAL_PLUS_EMAIL_OTP"
+    | "AGENCY_AUTH_PLUS_EMAIL_OTP";
+  identity_provider: string | null;
+  portal_identity_subject: string | null;
+  signing_order: number;
+  required: boolean;
+  status: string;
+  token_hash: string;
+  token_expires_at: string;
+  token_revoked_at: string | null;
+  otp_hash: string | null;
+  otp_expires_at: string | null;
+  otp_attempts: number;
+  code_sent_at: string | null;
+  grant_hash: string | null;
+  grant_expires_at: string | null;
+  viewed_at: string | null;
+  signed_at: string | null;
+  revoked_at: string | null;
+};
+
+type SignatureSubmissionRow = {
+  id: string;
+  agency_id: number;
+  request_id: string;
+  document_id: string;
+  signer_id: string;
+  signature_method: "DRAWN" | "TYPED";
+  typed_signature: string | null;
+  signature_image_storage_ref: string | null;
+  signature_image_sha256: string | null;
+  consent_version: string;
+  consent_text_hash: string;
+  consented_at: string;
+  document_sha256: string;
+  identity_provider: string;
+  identity_subject: string;
+  identity_email_hash: string;
+  auth_method: string;
+  auth_verified_at: string;
+  user_agent_hash: string | null;
+  submitted_ip_hash: string | null;
+  submission_nonce: string;
+  submitted_at: string;
+};
+
+type SigningAuditEventRow = {
+  id: string;
+  agency_id: number;
+  request_id: string;
+  document_id: string | null;
+  signer_id: string | null;
+  event_type: string;
+  actor_type: string;
+  actor_id: string;
+  payload: Record<string, unknown>;
+  previous_event_hash: string | null;
+  event_hash: string;
+  created_at: string;
+};
+
+type ResolvedSigningToken = {
+  signer: SigningRequestSignerRow;
+  request: SigningRequestRow;
+  document: SigningRequestDocumentRow;
+  tokenHash: string;
+};
+
+const sha256Bytes = async (bytes: Uint8Array<ArrayBuffer>) => {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+};
+
+const decodePngDataUrl = (dataUrl: string) => {
+  const match = /^data:image\/png;base64,(.+)$/s.exec(dataUrl);
+  if (!match) throw new Error("A valid PNG signature is required");
+  const binary = atob(match[1].replace(/\s+/g, ""));
+  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  const pngHeader = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (
+    bytes.length < pngHeader.length ||
+    bytes.length > 200 * 1024 ||
+    pngHeader.some((value, index) => bytes[index] !== value)
+  ) {
+    throw new Error("The drawn signature must be a valid PNG under 200 KB");
+  }
+  return bytes;
+};
+
+const maskEmail = (email: string) =>
+  email.replace(/^(.).+(@.*)$/, "$1••••$2");
+
+const fetchSigningRequestState = async (
+  config: SupabaseAppDataConfig,
+  agencyId: number,
+  requestId: string,
+) => {
+  const [request] = await fetchSupabaseTableRows<SigningRequestRow>(
+    config,
+    "signing_requests",
+    {
+      filters: { id: requestId, agency_id: agencyId },
+      limit: 1,
+    },
+  );
+  if (!request) return null;
+  const [documents, signers, auditEvents] = await Promise.all([
+    fetchSupabaseTableRows<SigningRequestDocumentRow>(
+      config,
+      "signing_request_documents",
+      {
+        filters: { request_id: requestId, agency_id: agencyId },
+        orderBy: "created_at.asc",
+      },
+    ),
+    fetchSupabaseTableRows<SigningRequestSignerRow>(
+      config,
+      "signing_request_signers",
+      {
+        filters: { request_id: requestId, agency_id: agencyId },
+        orderBy: "document_id.asc,signing_order.asc",
+      },
+    ),
+    fetchSupabaseTableRows<SigningAuditEventRow>(
+      config,
+      "signing_audit_events",
+      {
+        filters: { request_id: requestId, agency_id: agencyId },
+        orderBy: "created_at.asc,id.asc",
+      },
+    ),
+  ]);
+  return { request, documents, signers, auditEvents };
+};
+
+const fetchSigningSignerById = async (
+  config: SupabaseAppDataConfig,
+  agencyId: number,
+  signerId: string,
+) => {
+  const [signer] = await fetchSupabaseTableRows<SigningRequestSignerRow>(
+    config,
+    "signing_request_signers",
+    {
+      filters: { id: signerId, agency_id: agencyId },
+      limit: 1,
+    },
+  );
+  return signer ?? null;
+};
+
+const resolveSigningToken = async (
+  config: SupabaseAppDataConfig,
+  token: string,
+): Promise<ResolvedSigningToken | null> => {
+  if (!isValidSigningToken(token)) return null;
+  const tokenHash = await sha256Hex(token);
+  const [signer] = await fetchSupabaseTableRows<SigningRequestSignerRow>(
+    config,
+    "signing_request_signers",
+    {
+      filters: { token_hash: tokenHash },
+      limit: 1,
+    },
+  );
+  if (!signer) return null;
+  if (signer.signer_role === "HELPER") return null;
+  const [request, document] = await Promise.all([
+    fetchSupabaseTableRows<SigningRequestRow>(
+      config,
+      "signing_requests",
+      {
+        filters: { id: signer.request_id, agency_id: signer.agency_id },
+        limit: 1,
+      },
+    ),
+    fetchSupabaseTableRows<SigningRequestDocumentRow>(
+      config,
+      "signing_request_documents",
+      {
+        filters: { id: signer.document_id, agency_id: signer.agency_id },
+        limit: 1,
+      },
+    ),
+  ]);
+  if (!request[0] || !document[0]) return null;
+  if (
+    signer.token_revoked_at ||
+    Date.parse(signer.token_expires_at) <= Date.now()
+  ) {
+    return null;
+  }
+  return {
+    signer,
+    request: request[0],
+    document: document[0],
+    tokenHash,
+  };
+};
+
+const fetchPrivateEmployerContractObject = async (
+  config: SupabaseStorageConfig,
+  storageRef: string,
+  agencyId: number,
+): Promise<Uint8Array<ArrayBuffer> | null> => {
+  const parsed = parseEmployerContractStorageReference(storageRef);
+  if (!parsed || parsed.agencyId !== agencyId) return null;
+  const encodedPath = parsed.objectPath
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+  const response = await fetch(
+    `${config.baseUrl}/storage/v1/object/${encodeURIComponent(EMPLOYER_CONTRACT_BUCKET)}/${encodedPath}`,
+    {
+      headers: supabaseStorageHeaders(config),
+      signal: AbortSignal.timeout(15_000),
+    },
+  );
+  if (!response.ok) return null;
+  return new Uint8Array(await response.arrayBuffer());
+};
+
+const uploadPrivateEmployerContractObject = async (
+  config: SupabaseStorageConfig,
+  objectPath: string,
+  bytes: Uint8Array<ArrayBuffer>,
+  contentType: string,
+) => {
+  await ensurePrivateEmployerContractBucket(config);
+  const encodedPath = objectPath
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+  const response = await fetch(
+    `${config.baseUrl}/storage/v1/object/${encodeURIComponent(EMPLOYER_CONTRACT_BUCKET)}/${encodedPath}`,
+    {
+      method: "POST",
+      headers: supabaseStorageHeaders(config, {
+        "content-type": contentType,
+        "x-upsert": "false",
+      }),
+      body: bytes,
+    },
+  );
+  if (!response.ok) {
+    throw new Error(
+      `Private signing object upload failed (${response.status}): ${await readSupabaseError(response)}`,
+    );
+  }
+  return `storage://${EMPLOYER_CONTRACT_BUCKET}/${objectPath}`;
+};
+
+const deletePrivateEmployerContractObject = async (
+  config: SupabaseStorageConfig,
+  storageRef: string,
+) => {
+  const parsed = parseEmployerContractStorageReference(storageRef);
+  if (!parsed) return;
+  const encodedPath = parsed.objectPath
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+  await fetch(
+    `${config.baseUrl}/storage/v1/object/${encodeURIComponent(EMPLOYER_CONTRACT_BUCKET)}/${encodedPath}`,
+    {
+      method: "DELETE",
+      headers: supabaseStorageHeaders(config),
+    },
+  ).catch(() => undefined);
+};
+
+const uploadSigningSignatureImage = async (
+  config: SupabaseStorageConfig,
+  agencyId: number,
+  requestId: string,
+  signerId: string,
+  bytes: Uint8Array<ArrayBuffer>,
+) => {
+  const objectPath =
+    `signing/agency-${agencyId}/requests/${requestId}/signatures/${signerId}-${crypto.randomUUID()}.png`;
+  return await uploadPrivateEmployerContractObject(
+    config,
+    objectPath,
+    bytes,
+    "image/png",
+  );
+};
+
+const uploadSignedPdf = async (
+  config: SupabaseStorageConfig,
+  agencyId: number,
+  requestId: string,
+  documentId: string,
+  bytes: Uint8Array<ArrayBuffer>,
+) => {
+  const objectPath =
+    `signing/agency-${agencyId}/requests/${requestId}/documents/${documentId}/signed-${crypto.randomUUID()}.pdf`;
+  return await uploadPrivateEmployerContractObject(
+    config,
+    objectPath,
+    bytes,
+    "application/pdf",
+  );
+};
+
+const sendSigningLinkEmail = async (
+  env: Bindings,
+  signer: {
+    signer_name: string;
+    signer_email: string;
+    signer_role: SigningRole;
+  },
+  rawToken: string,
+  requestId: string,
+  documentName: string,
+) => {
+  const linkBase = (env.APP_PUBLIC_URL || "https://rinzinagency.com").replace(/\/$/, "");
+  const signingUrl = `${linkBase}/esign/${rawToken}`;
+  const roleLabel =
+    signer.signer_role === "HELPER"
+      ? "helper"
+      : signer.signer_role === "EMPLOYER"
+        ? "employer"
+        : "agency representative";
+  const escapeHtml = (value: string) =>
+    value.replace(/[&<>\"]/g, (character) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" })[character] || character,
+    );
+  return await sendEmailViaResend(
+    env,
+    signer.signer_email,
+    `Electronic signature requested for ${documentName}`,
+    `Dear ${signer.signer_name},\n\nYou have been requested to electronically sign ${documentName} as the ${roleLabel}. Open the secure signing link below:\n${signingUrl}\n\nThe link expires after the request expiry date. Do not share this link.\n\nAt The Agency`,
+    `esign-request:${requestId}:${signer.signer_role}:${signer.signer_email}`,
+    `<p>Dear ${escapeHtml(signer.signer_name)},</p><p>You have been requested to electronically sign <strong>${escapeHtml(documentName)}</strong> as the ${escapeHtml(roleLabel)}.</p><p><a href="${escapeHtml(signingUrl)}" style="background:#047857;color:#fff;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:700">Open secure signing page</a></p><p>The link expires after the request expiry date. Do not share this link.</p><p>At The Agency</p>`,
+  );
+};
+
+const sendSigningOtpEmail = async (
+  env: Bindings,
+  signer: {
+    signer_name: string;
+    signer_email: string;
+  },
+  code: string,
+  requestId: string,
+  signerId: string,
+) =>
+  await sendEmailViaResend(
+    env,
+    signer.signer_email,
+    "Your electronic signature one-time password",
+    `Your one-time password is ${code}. It expires in 10 minutes. If you did not request this code, ignore this email.`,
+    `esign-otp:${requestId}:${signerId}:${Date.now()}`,
+    `<p>Your one-time password is:</p><p style="font-size:28px;font-weight:bold;letter-spacing:6px">${code}</p><p>It expires in 10 minutes. If you did not request this code, ignore this email.</p>`,
+  );
+
+const getSigningLinkStatus = (resolved: ResolvedSigningToken) => ({
+  requestId: resolved.request.id,
+  documentId: resolved.document.id,
+  signerId: resolved.signer.id,
+  signerRole: resolved.signer.signer_role,
+  signerName: resolved.signer.signer_name,
+  emailHint: maskEmail(resolved.signer.signer_email),
+  documentName: resolved.document.source_name,
+  signingMode: resolved.document.signing_mode,
+  signingOrder: resolved.signer.signing_order,
+  required: resolved.signer.required,
+  authMethod: resolved.signer.auth_method,
+  requestStatus: resolved.request.status,
+  signerStatus: resolved.signer.status,
+  legalReviewStatus: resolved.request.legal_review_status,
+  expiresAt: resolved.signer.token_expires_at,
+});
+
+const validateSigningIdentity = async (
+  resolved: ResolvedSigningToken,
+  client?: ClientRecord,
+  admin?: AgencyAdminRecord,
+) => {
+  if (resolved.signer.signer_role === "HELPER") {
+    return {
+      identityProvider: "EMAIL_OTP",
+      identitySubject: await sha256Hex(normalizeEmail(resolved.signer.signer_email)),
+      authMethod: "EMAIL_OTP" as const,
+    };
+  }
+  if (resolved.signer.signer_role === "EMPLOYER") {
+    if (!client || normalizeEmail(client.email) !== normalizeEmail(resolved.signer.signer_email)) {
+      throw new Error("EMPLOYER_PORTAL_IDENTITY_MISMATCH");
+    }
+    return {
+      identityProvider: "HELPED_PORTAL",
+      identitySubject: client.supabaseUserId || String(client.id),
+      authMethod: "PORTAL_PLUS_EMAIL_OTP" as const,
+    };
+  }
+  if (
+    !admin ||
+    admin.agencyId !== resolved.signer.agency_id ||
+    normalizeEmail(admin.email ?? "") !== normalizeEmail(resolved.signer.signer_email)
+  ) {
+    throw new Error("AGENCY_IDENTITY_MISMATCH");
+  }
+  return {
+    identityProvider: "AGENCY_ADMIN",
+    identitySubject: String(admin.id),
+    authMethod: "AGENCY_AUTH_PLUS_EMAIL_OTP" as const,
+  };
+};
+
+const validateSigningGrant = (
+  resolved: ResolvedSigningToken,
+  grantHash: string,
+) =>
+  isSigningGrantValid({
+    storedHash: resolved.signer.grant_hash,
+    submittedHash: grantHash,
+    expiresAt: resolved.signer.grant_expires_at,
+  });
+
+type CreateEmployerSigningRequestBody = {
+  contractRefCode?: string;
+  signingMode?: SigningMode;
+  expiresAt?: string;
+  documents?: Array<{
+    fileUrl?: string;
+    signingMode?: SigningMode;
+    signers?: Array<{
+      role?: SigningRole;
+      required?: boolean;
+      signingOrder?: number;
+      email?: string;
+      name?: string;
+    }>;
+  }>;
+};
+
+type CreateSigningRequestRpcResult = {
+  requestId: string;
+  status: string;
+  documents: Array<{
+    id: string;
+    sourceName: string;
+    signers: Array<{ id: string; role: SigningRole; signingOrder: number }>;
+  }>;
+};
+
+const createEmployerSigningRequest = async (
+  env: Bindings,
+  admin: AgencyAdminRecord,
+  body: CreateEmployerSigningRequestBody,
+  data: AppData,
+  config: SupabaseAppDataConfig,
+  storageConfig: SupabaseStorageConfig,
+) => {
+  const contractRefCode = toTrimmedString(body.contractRefCode);
+  if (!contractRefCode) throw new Error("A contract reference is required");
+  if (!isValidSigningMode(body.signingMode)) throw new Error("Choose a valid signing mode");
+  if (!Array.isArray(body.documents) || body.documents.length < 1) {
+    throw new Error("Select at least one document to e-sign");
+  }
+
+  const expiresAt = body.expiresAt
+    ? new Date(body.expiresAt)
+    : new Date(Date.now() + 7 * 24 * 60 * 60_000);
+  if (
+    !Number.isFinite(expiresAt.getTime()) ||
+    expiresAt.getTime() <= Date.now() ||
+    expiresAt.getTime() > Date.now() + 30 * 24 * 60 * 60_000
+  ) {
+    throw new Error("The signing request expiry must be within 30 days");
+  }
+
+  const contract = data.employers.find(
+    (record) =>
+      record.refCode === contractRefCode &&
+      (record.agencyId ?? 1) === admin.agencyId,
+  );
+  if (!contract) throw new Error("Employer contract not found");
+
+  const employerName = toTrimmedString(contract.employer?.name) || "Employer";
+  const employerEmail = normalizeEmail(toTrimmedString(contract.employer?.email));
+  const agencyName =
+    toTrimmedString(admin.agencyName) ||
+    toTrimmedString(admin.username) ||
+    "Agency representative";
+  const agencyEmail = normalizeEmail(toTrimmedString(admin.email));
+
+  if (!isEmailLike(employerEmail)) {
+    throw new Error("Add a valid employer email before sending for e-signature");
+  }
+  if (!isEmailLike(agencyEmail)) {
+    throw new Error("Add a valid agency representative email before sending for e-signature");
+  }
+
+  const pDocuments: Array<Record<string, unknown>> = [];
+  const notificationSigners: Array<{
+    signer_name: string;
+    signer_email: string;
+    signer_role: SigningRole;
+    rawToken: string;
+    documentName: string;
+  }> = [];
+
+  for (const documentInput of body.documents) {
+    const fileUrl = toTrimmedString(documentInput.fileUrl);
+    const contractDocument = contract.documents.find(
+      (document) => document.fileUrl === fileUrl,
+    );
+    if (!contractDocument || !fileUrl) {
+      throw new Error("One or more selected documents do not belong to this contract");
+    }
+    if (!isValidSigningMode(documentInput.signingMode)) {
+      throw new Error("Choose a valid signing mode for every selected document");
+    }
+    if (!Array.isArray(documentInput.signers) || documentInput.signers.length < 1) {
+      throw new Error("Select at least one required signer for every document");
+    }
+
+    const sourceBytes = await fetchPrivateEmployerContractObject(
+      storageConfig,
+      fileUrl,
+      admin.agencyId,
+    );
+    if (!sourceBytes) {
+      throw new Error("The selected contract document could not be read");
+    }
+    const sourceSha256 = await sha256Bytes(sourceBytes);
+    const seenRoles = new Set<SigningRole>();
+    const signers: Array<Record<string, unknown>> = [];
+
+    for (const signerInput of documentInput.signers) {
+      if (!isValidSignerRole(signerInput.role)) {
+        throw new Error("Choose a valid signer role");
+      }
+      if (signerInput.role === "HELPER") {
+        throw new Error("HELPER_SIGNING_DISABLED");
+      }
+      if (seenRoles.has(signerInput.role)) {
+        throw new Error(`Signer role ${signerInput.role} was selected more than once`);
+      }
+      seenRoles.add(signerInput.role);
+      if (
+        typeof signerInput.required !== "boolean" ||
+        !Number.isInteger(signerInput.signingOrder) ||
+        Number(signerInput.signingOrder) < 1
+      ) {
+        throw new Error("Every signer needs a valid order and required setting");
+      }
+
+      let signerName = "";
+      let signerEmail = "";
+      let authMethod:
+        | "EMAIL_OTP"
+        | "PORTAL_PLUS_EMAIL_OTP"
+        | "AGENCY_AUTH_PLUS_EMAIL_OTP";
+      let identityProvider = "";
+
+      if (signerInput.role === "EMPLOYER") {
+        signerName = employerName;
+        signerEmail = employerEmail;
+        authMethod = "PORTAL_PLUS_EMAIL_OTP";
+        identityProvider = "HELPED_PORTAL";
+      } else {
+        signerName =
+          toTrimmedString(signerInput.name) || agencyName;
+        signerEmail = agencyEmail;
+        authMethod = "AGENCY_AUTH_PLUS_EMAIL_OTP";
+        identityProvider = "AGENCY_ADMIN";
+      }
+
+      if (!isEmailLike(signerEmail)) {
+        throw new Error(`Add a valid email for the ${signerInput.role.toLowerCase()} signer`);
+      }
+
+      const rawToken = randomBase64UrlToken();
+      const tokenHash = await sha256Hex(rawToken);
+      signers.push({
+        signerRole: signerInput.role,
+        signerName,
+        signerEmail,
+        authMethod,
+        identityProvider,
+        signingOrder: signerInput.signingOrder,
+        required: signerInput.required,
+        tokenHash,
+      });
+      notificationSigners.push({
+        signer_name: signerName,
+        signer_email: signerEmail,
+        signer_role: signerInput.role,
+        rawToken,
+        documentName: contractDocument.fileName,
+      });
+    }
+
+    pDocuments.push({
+      sourceStorageRef: fileUrl,
+      sourceName: contractDocument.fileName,
+      sourceMimeType: "application/pdf",
+      sourceSizeBytes: sourceBytes.byteLength,
+      sourceSha256,
+      sourceVersion: 1,
+      signingMode: documentInput.signingMode,
+      signers,
+    });
+  }
+
+  const rpcResult = await callSupabaseRpc<CreateSigningRequestRpcResult>(
+    config,
+    "create_employer_signing_request",
+    {
+      p_agency_id: admin.agencyId,
+      p_employer_ref_code: contract.refCode,
+      p_contract_ref_code: contractRefCode,
+      p_created_by:
+        toTrimmedString(admin.username) ||
+        toTrimmedString(admin.email) ||
+        `admin:${admin.id}`,
+      p_signing_mode: body.signingMode,
+      p_expires_at: expiresAt.toISOString(),
+      p_legal_review_status: "APPROVED",
+      p_documents: pDocuments,
+    },
+  );
+
+  let failedNotificationCount = 0;
+  for (const signer of notificationSigners) {
+    const sent = await sendSigningLinkEmail(
+      env,
+      signer,
+      signer.rawToken,
+      rpcResult.requestId,
+      signer.documentName,
+    );
+    if (!sent.ok) failedNotificationCount += 1;
+  }
+
+  return {
+    requestId: rpcResult.requestId,
+    status: rpcResult.status,
+    sentCount: notificationSigners.length - failedNotificationCount,
+    failedNotificationCount,
+  };
+};
+
+const sendSigningOtp = async (
+  env: Bindings,
+  config: SupabaseAppDataConfig,
+  resolved: ResolvedSigningToken,
+) => {
+  if (resolved.signer.signer_role === "HELPER") {
+    throw new Error("HELPER_SIGNING_DISABLED");
+  }
+  if (
+    resolved.request.status !== "SENT" &&
+    resolved.request.status !== "PARTIAL"
+  ) {
+    throw new Error("SIGNING_REQUEST_NOT_ACTIVE");
+  }
+  if (
+    isSignatureSubmissionDuplicate(
+      resolved.signer.status as
+        | "PENDING"
+        | "SENT"
+        | "VIEWED"
+        | "SIGNED"
+        | "REVOKED"
+        | "EXPIRED",
+    ) ||
+    resolved.signer.status === "REVOKED" ||
+    resolved.signer.status === "EXPIRED"
+  ) {
+    throw new Error("SIGNING_LINK_NOT_ACTIVE");
+  }
+
+  const code = generateSixDigitCode();
+  const otpHash = await sha256Hex(`${resolved.tokenHash}:${code}`);
+  const sentAt = new Date();
+  const result = await callSupabaseRpc<string>(
+    config,
+    "set_employer_signing_otp",
+    {
+      p_agency_id: resolved.signer.agency_id,
+      p_signer_id: resolved.signer.id,
+      p_otp_hash: otpHash,
+      p_otp_expires_at: new Date(sentAt.getTime() + 10 * 60_000).toISOString(),
+      p_code_sent_at: sentAt.toISOString(),
+    },
+  );
+  if (result === "throttled") return "throttled" as const;
+  if (result !== "sent") throw new Error("OTP_COULD_NOT_BE_SET");
+
+  const sent = await sendSigningOtpEmail(
+    env,
+    resolved.signer,
+    code,
+    resolved.request.id,
+    resolved.signer.id,
+  );
+  if (!sent.ok) throw new Error("OTP_EMAIL_FAILED");
+  return "sent" as const;
+};
+
+const verifySigningOtp = async (
+  config: SupabaseAppDataConfig,
+  resolved: ResolvedSigningToken,
+  code: string,
+) => {
+  if (!/^\d{6}$/.test(code)) throw new Error("INVALID_OTP_FORMAT");
+  const otpHash = await sha256Hex(`${resolved.tokenHash}:${code}`);
+  const grant = randomBase64UrlToken();
+  const grantHash = await sha256Hex(`${resolved.tokenHash}:${grant}`);
+  const result = await callSupabaseRpc<string>(
+    config,
+    "verify_employer_signing_otp",
+    {
+      p_agency_id: resolved.signer.agency_id,
+      p_signer_id: resolved.signer.id,
+      p_otp_hash: otpHash,
+      p_grant_hash: grantHash,
+      p_grant_expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
+    },
+  );
+  if (result !== "verified") return result;
+  return { result, grant } as const;
+};
+
+const finalizeSigningRequest = async (
+  config: SupabaseAppDataConfig,
+  storageConfig: SupabaseStorageConfig,
+  agencyId: number,
+  requestId: string,
+) => {
+  let state = await fetchSigningRequestState(config, agencyId, requestId);
+  if (!state) throw new Error("SIGNING_REQUEST_NOT_FOUND");
+
+  if (state.request.status === "AWAITING_FINALIZATION") {
+    await callSupabaseRpc(
+      config,
+      "claim_employer_signing_request_finalization",
+      {
+        p_agency_id: agencyId,
+        p_request_id: requestId,
+      },
+    );
+    state = await fetchSigningRequestState(config, agencyId, requestId);
+  }
+  if (!state) throw new Error("SIGNING_REQUEST_NOT_FOUND");
+  if (state.request.status === "COMPLETED") return state;
+  if (state.request.status !== "FINALIZING") {
+    throw new Error("SIGNING_REQUEST_NOT_READY_FOR_FINALIZATION");
+  }
+
+  const finalizedDocuments: Array<Record<string, unknown>> = [];
+  for (const document of state.documents) {
+    const sourceBytes = await fetchPrivateEmployerContractObject(
+      storageConfig,
+      document.source_storage_ref,
+      agencyId,
+    );
+    if (!sourceBytes) throw new Error("SOURCE_DOCUMENT_NOT_AVAILABLE");
+    const sourceHash = await sha256Bytes(sourceBytes);
+    if (sourceHash !== document.source_sha256) {
+      throw new Error("SOURCE_DOCUMENT_INTEGRITY_FAILED");
+    }
+
+    const signers = state.signers.filter(
+      (signer) => signer.document_id === document.id && signer.required,
+    );
+    const signedPdfSigners: Array<{
+      role: SigningRole;
+      name: string;
+      method: "DRAWN" | "TYPED";
+      typedSignature?: string;
+      signatureImageBytes?: Uint8Array;
+      signedAt: string;
+      consentVersion: string;
+      identityProvider: string;
+    }> = [];
+
+    for (const signer of signers) {
+      if (signer.status !== "SIGNED" || !signer.signed_at) {
+        throw new Error("REQUIRED_SIGNER_HAS_NOT_SIGNED");
+      }
+      const [submission] = await fetchSupabaseTableRows<SignatureSubmissionRow>(
+        config,
+        "signature_submissions",
+        {
+          filters: { signer_id: signer.id, agency_id: agencyId },
+          limit: 1,
+        },
+      );
+      if (!submission) throw new Error("SIGNATURE_SUBMISSION_NOT_FOUND");
+
+      let signatureImageBytes: Uint8Array<ArrayBuffer> | undefined;
+      if (submission.signature_method === "DRAWN") {
+        if (!submission.signature_image_storage_ref) {
+          throw new Error("DRAWN_SIGNATURE_IMAGE_NOT_FOUND");
+        }
+        signatureImageBytes =
+          (await fetchPrivateEmployerContractObject(
+            storageConfig,
+            submission.signature_image_storage_ref,
+            agencyId,
+          )) ?? undefined;
+        if (!signatureImageBytes) throw new Error("DRAWN_SIGNATURE_IMAGE_NOT_AVAILABLE");
+        if (
+          (await sha256Bytes(signatureImageBytes)) !==
+          submission.signature_image_sha256
+        ) {
+          throw new Error("DRAWN_SIGNATURE_INTEGRITY_FAILED");
+        }
+      }
+
+      signedPdfSigners.push({
+        role: signer.signer_role,
+        name: signer.signer_name,
+        method: submission.signature_method,
+        typedSignature: submission.typed_signature ?? undefined,
+        signatureImageBytes,
+        signedAt: signer.signed_at,
+        consentVersion: submission.consent_version,
+        identityProvider: submission.identity_provider,
+      });
+    }
+
+    const finalBytes = await createSignedPdf(
+      sourceBytes,
+      document.source_sha256,
+      document.source_name,
+      signedPdfSigners,
+    );
+    const finalSha256 = await sha256Bytes(finalBytes);
+    const finalStorageRef = await uploadSignedPdf(
+      storageConfig,
+      agencyId,
+      requestId,
+      document.id,
+      finalBytes,
+    );
+    finalizedDocuments.push({
+      documentId: document.id,
+      finalStorageRef,
+      finalSha256,
+      finalSizeBytes: finalBytes.byteLength,
+    });
+  }
+
+  await callSupabaseRpc(
+    config,
+    "complete_employer_signing_request",
+    {
+      p_agency_id: agencyId,
+      p_request_id: requestId,
+      p_documents: finalizedDocuments,
+    },
+  );
+  return await fetchSigningRequestState(config, agencyId, requestId);
+};
+
+const submitSigningSignature = async (
+  config: SupabaseAppDataConfig,
+  storageConfig: SupabaseStorageConfig,
+  resolved: ResolvedSigningToken,
+  payload: SignatureSubmissionPayload,
+  client?: ClientRecord,
+  admin?: AgencyAdminRecord,
+  userAgent?: string,
+  ip?: string,
+) => {
+  if (resolved.signer.signer_role === "HELPER") {
+    throw new Error("HELPER_SIGNING_DISABLED");
+  }
+  const validationError = validateSignatureSubmissionPayload(payload);
+  if (validationError) throw new Error(validationError);
+  if (
+    resolved.request.status !== "SENT" &&
+    resolved.request.status !== "PARTIAL"
+  ) {
+    throw new Error("SIGNING_REQUEST_NOT_ACTIVE");
+  }
+  if (
+    resolved.signer.status === "SIGNED" ||
+    resolved.signer.status === "REVOKED" ||
+    resolved.signer.status === "EXPIRED"
+  ) {
+    throw new Error("SIGNING_LINK_NOT_ACTIVE");
+  }
+
+  const grantHash = await sha256Hex(`${resolved.tokenHash}:${payload.grant}`);
+  if (!validateSigningGrant(resolved, grantHash)) {
+    throw new Error("SIGNING_GRANT_INVALID");
+  }
+  const identity = await validateSigningIdentity(resolved, client, admin);
+  const identityEmailHash = await sha256Hex(
+    normalizeEmail(resolved.signer.signer_email),
+  );
+  const consentTextHash = await sha256Hex(ESIGN_CONSENT_TEXT);
+  const userAgentHash = userAgent ? await sha256Hex(userAgent) : null;
+  const ipHash = ip ? await sha256Hex(ip) : null;
+
+  let signatureImageStorageRef: string | null = null;
+  let signatureImageSha256: string | null = null;
+  if (payload.signatureMethod === "DRAWN") {
+    const signatureBytes = decodePngDataUrl(payload.signatureImageDataUrl!);
+    signatureImageSha256 = await sha256Bytes(signatureBytes);
+    signatureImageStorageRef = await uploadSigningSignatureImage(
+      storageConfig,
+      resolved.signer.agency_id,
+      resolved.request.id,
+      resolved.signer.id,
+      signatureBytes,
+    );
+  }
+
+  try {
+    const result = await callSupabaseRpc<{
+      requestId: string;
+      documentId: string;
+      requestStatus: string;
+      documentStatus: string;
+    }>(
+      config,
+      "submit_employer_signature",
+      {
+        p_agency_id: resolved.signer.agency_id,
+        p_signer_id: resolved.signer.id,
+        p_grant_hash: grantHash,
+        p_submission_nonce: payload.submissionNonce,
+        p_signature_method: payload.signatureMethod,
+        p_typed_signature:
+          payload.signatureMethod === "TYPED"
+            ? payload.typedSignature?.trim()
+            : null,
+        p_signature_image_storage_ref: signatureImageStorageRef,
+        p_signature_image_sha256: signatureImageSha256,
+        p_consent_version: ESIGN_CONSENT_VERSION,
+        p_consent_text_hash: consentTextHash,
+        p_document_sha256: resolved.document.source_sha256,
+        p_identity_provider: identity.identityProvider,
+        p_identity_subject: identity.identitySubject,
+        p_identity_email_hash: identityEmailHash,
+        p_auth_method: identity.authMethod,
+        p_auth_verified_at: new Date().toISOString(),
+        p_user_agent_hash: userAgentHash,
+        p_ip_hash: ipHash,
+      },
+    );
+
+    if (result.requestStatus === "AWAITING_FINALIZATION") {
+      await finalizeSigningRequest(
+        config,
+        storageConfig,
+        resolved.signer.agency_id,
+        resolved.request.id,
+      );
+    }
+    return result;
+  } catch (error) {
+    if (signatureImageStorageRef) {
+      await deletePrivateEmployerContractObject(
+        storageConfig,
+        signatureImageStorageRef,
+      );
+    }
+    throw error;
+  }
+};
+
 const employerDocumentAccessKey = (tokenHash: string) => `employer-document-access:${tokenHash}`;
 const employerDocumentOwnerApprovalKey = (approvalTokenHash: string) => `employer-document-owner-approval:${approvalTokenHash}`;
 const randomBase64UrlToken = (size = 32) => {
@@ -13015,6 +14055,636 @@ app.post(
     }
     return c.json({ message: `Secure OTP access link sent to ${toEmail}.` });
   }),
+);
+
+app.post(
+  "/api/employer-signing-requests",
+  requireAgencyAdminAuth,
+  canManageAgencyRecords,
+  safeApi(async (c) => {
+    if (c.env.ESIGN_LEGAL_REVIEW_APPROVED?.trim().toLowerCase() !== "true") {
+      return c.json({ error: "E-signature legal review is pending." }, 503);
+    }
+    const admin = c.get("agencyAdmin") as AgencyAdminRecord | undefined;
+    if (!admin) return c.json({ error: "Unauthorized" }, 401);
+    const body = await parseBody<CreateEmployerSigningRequestBody>(c.req.raw);
+    if (!body) return c.json({ error: "A signing request payload is required." }, 400);
+    if (
+      body.documents?.some((document) =>
+        document.signers?.some((signer) => signer.role === "HELPER"),
+      )
+    ) {
+      return c.json(
+        {
+          error:
+            "Helper electronic signing is disabled. Use a paper-signed upload.",
+        },
+        400,
+      );
+    }
+    const config = getSupabaseAppDataConfig(c.env);
+    const storageConfig = getSupabaseStorageConfig(c.env);
+    if (!config || !storageConfig) {
+      return c.json({ error: "Signing storage is not configured." }, 503);
+    }
+    try {
+      const data = await loadData(c.env, { readOnly: true });
+      const result = await createEmployerSigningRequest(
+        c.env,
+        admin,
+        body,
+        data,
+        config,
+        storageConfig,
+      );
+      if (result.failedNotificationCount > 0) {
+        return c.json(
+          {
+            error: "The signing request was created, but one or more notifications failed.",
+            requestId: result.requestId,
+            sentCount: result.sentCount,
+            failedNotificationCount: result.failedNotificationCount,
+          },
+          502,
+        );
+      }
+      return c.json(result, 201);
+    } catch (error) {
+      const message = errMsg(error);
+      if (/contract not found/i.test(message)) {
+        return c.json({ error: "Employer contract not found." }, 404);
+      }
+      if (/valid email|signer|signing mode|document|expiry|reference/i.test(message)) {
+        return c.json({ error: message }, 400);
+      }
+      if (/could not be read|storage|notification|email/i.test(message)) {
+        return c.json({ error: message }, 502);
+      }
+      throw error;
+    }
+  }),
+);
+
+app.get(
+  "/api/employer-signing-requests",
+  requireAgencyAdminAuth,
+  canReviewAgencyRecords,
+  safeApi(async (c) => {
+    const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+    const config = getSupabaseAppDataConfig(c.env);
+    if (!config) return c.json({ error: "Signing storage is not configured." }, 503);
+    const contractRefCode = toTrimmedString(c.req.query("contractRefCode"));
+    const requests = await fetchSupabaseTableRows<SigningRequestRow>(
+      config,
+      "signing_requests",
+      {
+        filters: {
+          agency_id: admin.agencyId,
+          ...(contractRefCode ? { contract_ref_code: contractRefCode } : {}),
+        },
+        orderBy: "created_at.desc",
+        limit: 100,
+      },
+    );
+    return c.json({ requests });
+  }),
+);
+
+app.get(
+  "/api/employer-signing-requests/:requestId",
+  requireAgencyAdminAuth,
+  canReviewAgencyRecords,
+  safeApi(async (c) => {
+    const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+    const config = getSupabaseAppDataConfig(c.env);
+    if (!config) return c.json({ error: "Signing storage is not configured." }, 503);
+    const requestId = toTrimmedString(c.req.param("requestId"));
+    const state = await fetchSigningRequestState(config, admin.agencyId, requestId);
+    if (!state) return c.json({ error: "Signing request not found." }, 404);
+    return c.json({
+      request: state.request,
+      documents: state.documents,
+      signers: state.signers.map((signer) => ({
+        id: signer.id,
+        document_id: signer.document_id,
+        signer_role: signer.signer_role,
+        signer_name: signer.signer_name,
+        signer_email: signer.signer_email,
+        auth_method: signer.auth_method,
+        signing_order: signer.signing_order,
+        required: signer.required,
+        status: signer.status,
+        token_expires_at: signer.token_expires_at,
+        token_revoked_at: signer.token_revoked_at,
+        viewed_at: signer.viewed_at,
+        signed_at: signer.signed_at,
+        revoked_at: signer.revoked_at,
+      })),
+      auditEvents: state.auditEvents,
+    });
+  }),
+);
+
+app.post(
+  "/api/employer-signing-requests/:requestId/revoke",
+  requireAgencyAdminAuth,
+  canManageAgencyRecords,
+  safeApi(async (c) => {
+    const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+    const config = getSupabaseAppDataConfig(c.env);
+    if (!config) return c.json({ error: "Signing storage is not configured." }, 503);
+    const requestId = toTrimmedString(c.req.param("requestId"));
+    try {
+      await callSupabaseRpc(
+        config,
+        "revoke_employer_signing_request",
+        {
+          p_agency_id: admin.agencyId,
+          p_request_id: requestId,
+          p_revoked_by:
+            toTrimmedString(admin.username) ||
+            toTrimmedString(admin.email) ||
+            `admin:${admin.id}`,
+        },
+      );
+      return c.json({ status: "REVOKED" });
+    } catch (error) {
+      const message = errMsg(error);
+      if (/not found/i.test(message)) return c.json({ error: "Signing request not found." }, 404);
+      if (/immutable|completed/i.test(message)) {
+        return c.json({ error: "Completed signing requests cannot be revoked." }, 409);
+      }
+      throw error;
+    }
+  }),
+);
+
+app.post(
+  "/api/employer-signing-requests/:requestId/finalize",
+  requireAgencyAdminAuth,
+  canManageAgencyRecords,
+  safeApi(async (c) => {
+    const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+    const config = getSupabaseAppDataConfig(c.env);
+    const storageConfig = getSupabaseStorageConfig(c.env);
+    if (!config || !storageConfig) {
+      return c.json({ error: "Signing storage is not configured." }, 503);
+    }
+    const requestId = toTrimmedString(c.req.param("requestId"));
+    try {
+      const state = await finalizeSigningRequest(
+        config,
+        storageConfig,
+        admin.agencyId,
+        requestId,
+      );
+      return c.json({ request: state?.request ?? null });
+    } catch (error) {
+      return signingErrorResponse(c, error);
+    }
+  }),
+);
+
+app.get(
+  "/api/employer-signing-requests/:requestId/download/:documentId",
+  requireAgencyAdminAuth,
+  canReviewAgencyRecords,
+  safeApi(async (c) => {
+    const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+    const config = getSupabaseAppDataConfig(c.env);
+    const storageConfig = getSupabaseStorageConfig(c.env);
+    if (!config || !storageConfig) {
+      return c.json({ error: "Signing storage is not configured." }, 503);
+    }
+    const requestId = toTrimmedString(c.req.param("requestId"));
+    const documentId = toTrimmedString(c.req.param("documentId"));
+    const state = await fetchSigningRequestState(config, admin.agencyId, requestId);
+    if (!state) return c.json({ error: "Signing request not found." }, 404);
+    if (state.request.status !== "COMPLETED") {
+      return c.json({ error: "The signed document is not complete." }, 409);
+    }
+    const document = state.documents.find((item) => item.id === documentId);
+    if (!document || !document.final_storage_ref) {
+      return c.json({ error: "Signed document not found." }, 404);
+    }
+    const bytes = await fetchPrivateEmployerContractObject(
+      storageConfig,
+      document.final_storage_ref,
+      admin.agencyId,
+    );
+    if (!bytes) return c.json({ error: "Signed document could not be read." }, 404);
+    const finalHash = await sha256Bytes(bytes);
+    if (document.final_sha256 && finalHash !== document.final_sha256) {
+      return c.json({ error: "Signed document integrity check failed." }, 409);
+    }
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": `attachment; filename="${document.source_name.replace(/[^\w.-]+/g, "_")}"`,
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  }),
+);
+
+const signingErrorResponse = (c: any, error: unknown) => {
+  const message = errMsg(error);
+  if (/INVALID_OTP_FORMAT|invalid signing request payload/i.test(message)) {
+    return c.json({ error: "The signing payload is invalid." }, 400);
+  }
+  if (/SIGNING_REQUEST_NOT_FOUND|signer not found/i.test(message)) {
+    return c.json({ error: "The signing link is invalid or expired." }, 404);
+  }
+  if (/SIGNING_LINK_NOT_ACTIVE|SIGNING_REQUEST_NOT_ACTIVE|SIGNING_GRANT_INVALID|EMPLOYER_PORTAL_IDENTITY_MISMATCH|AGENCY_IDENTITY_MISMATCH|SIGNING_LINK_INVALID/i.test(message)) {
+    return c.json({ error: "The signing link or signer authorization is invalid." }, 403);
+  }
+  if (/HELPER_SIGNING_DISABLED/i.test(message)) {
+    return c.json({ error: "Helper electronic signing is disabled. Use a paper-signed upload." }, 403);
+  }
+  if (/SIGNATURE_ALREADY_SUBMITTED|SIGNING_ORDER_NOT_CURRENT/i.test(message)) {
+    return c.json({ error: "This signature has already been submitted or is not the current signer." }, 409);
+  }
+  if (/DOCUMENT_INTEGRITY_FAILED|SOURCE_DOCUMENT_INTEGRITY_FAILED|DRAWN_SIGNATURE_INTEGRITY_FAILED|SIGNING_REQUEST_NOT_READY_FOR_FINALIZATION/i.test(message)) {
+    return c.json({ error: "A document integrity check failed." }, 409);
+  }
+  if (/OTP_EMAIL_FAILED|RESEND_NOT_CONFIGURED|EMAIL_FAILED/i.test(message)) {
+    return c.json({ error: "The signing notification could not be sent." }, 502);
+  }
+  if (/SIGNING_STORAGE_NOT_CONFIGURED|storage is not configured/i.test(message)) {
+    return c.json({ error: "Signing storage is not configured." }, 503);
+  }
+  return c.json({ error: "The signing request could not be completed." }, 500);
+};
+
+app.get(
+  "/api/public/signing/:token/status",
+  safeApi(async (c) => {
+    const config = getSupabaseAppDataConfig(c.env);
+    if (!config) return c.json({ error: "Signing storage is not configured." }, 503);
+    const resolved = await resolveSigningToken(config, c.req.param("token"));
+    if (!resolved) return c.json({ error: "This signing link is invalid or expired." }, 404);
+    return c.json(getSigningLinkStatus(resolved));
+  }),
+);
+
+app.post(
+  "/api/public/signing/:token/send-code",
+  safeApi(async (c) => {
+    const config = getSupabaseAppDataConfig(c.env);
+    if (!config) return c.json({ error: "Signing storage is not configured." }, 503);
+    try {
+      const resolved = await resolveSigningToken(config, c.req.param("token"));
+      if (!resolved) {
+        return c.json({ error: "This signing link is invalid or expired." }, 404);
+      }
+      if (resolved.signer.signer_role !== "HELPER") {
+        return c.json({ error: "This signer must use the role-specific authentication route." }, 403);
+      }
+      const result = await sendSigningOtp(c.env, config, resolved);
+      if (result === "throttled") {
+        return c.json({ error: "A code was just sent. Please wait before requesting another." }, 429);
+      }
+      return c.json({
+        message: "A one-time password was sent.",
+        emailHint: maskEmail(resolved.signer.signer_email),
+      });
+    } catch (error) {
+      return signingErrorResponse(c, error);
+    }
+  }),
+);
+
+app.post(
+  "/api/public/signing/:token/verify",
+  safeApi(async (c) => {
+    const config = getSupabaseAppDataConfig(c.env);
+    if (!config) return c.json({ error: "Signing storage is not configured." }, 503);
+    try {
+      const resolved = await resolveSigningToken(config, c.req.param("token"));
+      if (!resolved) {
+        return c.json({ error: "This signing link is invalid or expired." }, 404);
+      }
+      if (resolved.signer.signer_role !== "HELPER") {
+        return c.json({ error: "This signer must use the role-specific authentication route." }, 403);
+      }
+      const body = await parseBody<{ code?: unknown }>(c.req.raw);
+      const code = toTrimmedString(body?.code);
+      const result = await verifySigningOtp(config, resolved, code);
+      if (typeof result === "string") {
+        if (result === "locked") return c.json({ error: "Too many incorrect attempts." }, 429);
+        if (result === "code_expired" || result === "expired") {
+          return c.json({ error: "The one-time password expired." }, 410);
+        }
+        return c.json({ error: "The one-time password is incorrect." }, 400);
+      }
+      return c.json({ grant: result.grant });
+    } catch (error) {
+      return signingErrorResponse(c, error);
+    }
+  }),
+);
+
+app.post(
+  "/api/public/signing/:token/employer/send-code",
+  requireClientAuth,
+  safeApi(async (c) => {
+    const config = getSupabaseAppDataConfig(c.env);
+    if (!config) return c.json({ error: "Signing storage is not configured." }, 503);
+    try {
+      const resolved = await resolveSigningToken(config, c.req.param("token"));
+      if (!resolved) {
+        return c.json({ error: "This signing link is invalid or expired." }, 404);
+      }
+      if (resolved.signer.signer_role !== "EMPLOYER") {
+        return c.json({ error: "This signing link is not for an employer." }, 403);
+      }
+      const client = c.get("client") as ClientRecord;
+      await validateSigningIdentity(resolved, client);
+      const result = await sendSigningOtp(c.env, config, resolved);
+      if (result === "throttled") {
+        return c.json({ error: "A code was just sent. Please wait before requesting another." }, 429);
+      }
+      return c.json({
+        message: "A one-time password was sent.",
+        emailHint: maskEmail(resolved.signer.signer_email),
+      });
+    } catch (error) {
+      return signingErrorResponse(c, error);
+    }
+  }),
+);
+
+app.post(
+  "/api/public/signing/:token/employer/verify",
+  requireClientAuth,
+  safeApi(async (c) => {
+    const config = getSupabaseAppDataConfig(c.env);
+    if (!config) return c.json({ error: "Signing storage is not configured." }, 503);
+    try {
+      const resolved = await resolveSigningToken(config, c.req.param("token"));
+      if (!resolved) {
+        return c.json({ error: "This signing link is invalid or expired." }, 404);
+      }
+      if (resolved.signer.signer_role !== "EMPLOYER") {
+        return c.json({ error: "This signing link is not for an employer." }, 403);
+      }
+      const client = c.get("client") as ClientRecord;
+      await validateSigningIdentity(resolved, client);
+      const body = await parseBody<{ code?: unknown }>(c.req.raw);
+      const result = await verifySigningOtp(
+        config,
+        resolved,
+        toTrimmedString(body?.code),
+      );
+      if (typeof result === "string") {
+        if (result === "locked") return c.json({ error: "Too many incorrect attempts." }, 429);
+        if (result === "code_expired" || result === "expired") {
+          return c.json({ error: "The one-time password expired." }, 410);
+        }
+        return c.json({ error: "The one-time password is incorrect." }, 400);
+      }
+      return c.json({ grant: result.grant });
+    } catch (error) {
+      return signingErrorResponse(c, error);
+    }
+  }),
+);
+
+app.post(
+  "/api/public/signing/:token/agency/send-code",
+  requireAgencyAdminAuth,
+  safeApi(async (c) => {
+    const config = getSupabaseAppDataConfig(c.env);
+    if (!config) return c.json({ error: "Signing storage is not configured." }, 503);
+    try {
+      const resolved = await resolveSigningToken(config, c.req.param("token"));
+      if (!resolved) {
+        return c.json({ error: "This signing link is invalid or expired." }, 404);
+      }
+      if (resolved.signer.signer_role !== "AGENCY") {
+        return c.json({ error: "This signing link is not for an agency representative." }, 403);
+      }
+      const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+      await validateSigningIdentity(resolved, undefined, admin);
+      const result = await sendSigningOtp(c.env, config, resolved);
+      if (result === "throttled") {
+        return c.json({ error: "A code was just sent. Please wait before requesting another." }, 429);
+      }
+      return c.json({
+        message: "A one-time password was sent.",
+        emailHint: maskEmail(resolved.signer.signer_email),
+      });
+    } catch (error) {
+      return signingErrorResponse(c, error);
+    }
+  }),
+);
+
+app.post(
+  "/api/public/signing/:token/agency/verify",
+  requireAgencyAdminAuth,
+  safeApi(async (c) => {
+    const config = getSupabaseAppDataConfig(c.env);
+    if (!config) return c.json({ error: "Signing storage is not configured." }, 503);
+    try {
+      const resolved = await resolveSigningToken(config, c.req.param("token"));
+      if (!resolved) {
+        return c.json({ error: "This signing link is invalid or expired." }, 404);
+      }
+      if (resolved.signer.signer_role !== "AGENCY") {
+        return c.json({ error: "This signing link is not for an agency representative." }, 403);
+      }
+      const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+      await validateSigningIdentity(resolved, undefined, admin);
+      const body = await parseBody<{ code?: unknown }>(c.req.raw);
+      const result = await verifySigningOtp(
+        config,
+        resolved,
+        toTrimmedString(body?.code),
+      );
+      if (typeof result === "string") {
+        if (result === "locked") return c.json({ error: "Too many incorrect attempts." }, 429);
+        if (result === "code_expired" || result === "expired") {
+          return c.json({ error: "The one-time password expired." }, 410);
+        }
+        return c.json({ error: "The one-time password is incorrect." }, 400);
+      }
+      return c.json({ grant: result.grant });
+    } catch (error) {
+      return signingErrorResponse(c, error);
+    }
+  }),
+);
+
+const signingPdfResponse = async (
+  c: any,
+  resolved: ResolvedSigningToken,
+  storageConfig: SupabaseStorageConfig,
+  grant: string,
+) => {
+  const grantHash = await sha256Hex(`${resolved.tokenHash}:${grant}`);
+  if (!validateSigningGrant(resolved, grantHash)) {
+    return c.json({ error: "Verify the one-time password before viewing the document." }, 403);
+  }
+  const bytes = await fetchPrivateEmployerContractObject(
+    storageConfig,
+    resolved.document.source_storage_ref,
+    resolved.signer.agency_id,
+  );
+  if (!bytes) return c.json({ error: "The document could not be read." }, 404);
+  if ((await sha256Bytes(bytes)) !== resolved.document.source_sha256) {
+    return c.json({ error: "The document integrity check failed." }, 409);
+  }
+  return new Response(bytes, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Disposition": `inline; filename="${resolved.document.source_name.replace(/[^\w.-]+/g, "_")}"`,
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+};
+
+app.get(
+  "/api/public/signing/:token/pdf",
+  safeApi(async (c) => {
+    const config = getSupabaseAppDataConfig(c.env);
+    const storageConfig = getSupabaseStorageConfig(c.env);
+    if (!config || !storageConfig) {
+      return c.json({ error: "Signing storage is not configured." }, 503);
+    }
+    const resolved = await resolveSigningToken(config, c.req.param("token"));
+    if (!resolved) return c.json({ error: "This signing link is invalid or expired." }, 404);
+    if (resolved.signer.signer_role !== "HELPER") {
+      return c.json({ error: "This signer must use the role-specific document route." }, 403);
+    }
+    return await signingPdfResponse(
+      c,
+      resolved,
+      storageConfig,
+      toTrimmedString(c.req.query("grant")),
+    );
+  }),
+);
+
+app.get(
+  "/api/public/signing/:token/employer/pdf",
+  requireClientAuth,
+  safeApi(async (c) => {
+    const config = getSupabaseAppDataConfig(c.env);
+    const storageConfig = getSupabaseStorageConfig(c.env);
+    if (!config || !storageConfig) {
+      return c.json({ error: "Signing storage is not configured." }, 503);
+    }
+    const resolved = await resolveSigningToken(config, c.req.param("token"));
+    if (!resolved) return c.json({ error: "This signing link is invalid or expired." }, 404);
+    if (resolved.signer.signer_role !== "EMPLOYER") {
+      return c.json({ error: "This signing link is not for an employer." }, 403);
+    }
+    await validateSigningIdentity(resolved, c.get("client") as ClientRecord);
+    return await signingPdfResponse(
+      c,
+      resolved,
+      storageConfig,
+      toTrimmedString(c.req.query("grant")),
+    );
+  }),
+);
+
+app.get(
+  "/api/public/signing/:token/agency/pdf",
+  requireAgencyAdminAuth,
+  safeApi(async (c) => {
+    const config = getSupabaseAppDataConfig(c.env);
+    const storageConfig = getSupabaseStorageConfig(c.env);
+    if (!config || !storageConfig) {
+      return c.json({ error: "Signing storage is not configured." }, 503);
+    }
+    const resolved = await resolveSigningToken(config, c.req.param("token"));
+    if (!resolved) return c.json({ error: "This signing link is invalid or expired." }, 404);
+    if (resolved.signer.signer_role !== "AGENCY") {
+      return c.json({ error: "This signing link is not for an agency representative." }, 403);
+    }
+    await validateSigningIdentity(
+      resolved,
+      undefined,
+      c.get("agencyAdmin") as AgencyAdminRecord,
+    );
+    return await signingPdfResponse(
+      c,
+      resolved,
+      storageConfig,
+      toTrimmedString(c.req.query("grant")),
+    );
+  }),
+);
+
+const submitSigningRoute = async (
+  c: any,
+  role: SigningRole,
+  client?: ClientRecord,
+  admin?: AgencyAdminRecord,
+) => {
+  const config = getSupabaseAppDataConfig(c.env);
+  const storageConfig = getSupabaseStorageConfig(c.env);
+  if (!config || !storageConfig) {
+    return c.json({ error: "Signing storage is not configured." }, 503);
+  }
+  try {
+    const resolved = await resolveSigningToken(config, c.req.param("token"));
+    if (!resolved) {
+      return c.json({ error: "This signing link is invalid or expired." }, 404);
+    }
+    if (resolved.signer.signer_role !== role) {
+      return c.json({ error: "This signing link is not for the selected signer role." }, 403);
+    }
+    const payload = await parseBody<SignatureSubmissionPayload>(c.req.raw);
+    if (!payload) return c.json({ error: "A signature submission is required." }, 400);
+    const result = await submitSigningSignature(
+      config,
+      storageConfig,
+      resolved,
+      payload,
+      client,
+      admin,
+      c.req.raw.headers.get("user-agent") ?? undefined,
+      c.req.raw.headers.get("cf-connecting-ip") ??
+        c.req.raw.headers.get("x-forwarded-for") ??
+        undefined,
+    );
+    return c.json({
+      requestId: result.requestId,
+      documentId: result.documentId,
+      requestStatus: result.requestStatus,
+      documentStatus: result.documentStatus,
+    });
+  } catch (error) {
+    return signingErrorResponse(c, error);
+  }
+};
+
+app.post(
+  "/api/public/signing/:token/submit",
+  safeApi(async (c) => await submitSigningRoute(c, "HELPER")),
+);
+
+app.post(
+  "/api/public/signing/:token/employer/submit",
+  requireClientAuth,
+  safeApi(async (c) =>
+    await submitSigningRoute(c, "EMPLOYER", c.get("client") as ClientRecord),
+  ),
+);
+
+app.post(
+  "/api/public/signing/:token/agency/submit",
+  requireAgencyAdminAuth,
+  safeApi(async (c) =>
+    await submitSigningRoute(c, "AGENCY", undefined, c.get("agencyAdmin") as AgencyAdminRecord),
+  ),
 );
 
 app.post("/api/public/employer-documents/:token/send-code", safeApi(async (c) => {
@@ -13218,7 +14888,13 @@ app.post("/api/public/employer-documents/:token/download", safeApi(async (c) => 
     const safeName = document.name.replace(/[\\/\r\n]+/g, "_").slice(0, 180) || "document";
     zip.file(safeName, bytes);
   }
-  const archive = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE", compressionOptions: { level: 3 } });
+  const archive = new Uint8Array(
+    await zip.generateAsync({
+      type: "uint8array",
+      compression: "DEFLATE",
+      compressionOptions: { level: 3 },
+    }),
+  );
   access.grantHash = "";
   access.grantExpiresAt = 0;
   await saveEmployerDocumentAccess(c.env, tokenHash, access);
