@@ -1,4 +1,5 @@
 import { PDFDocument, rgb, StandardFonts, type PDFPage } from "pdf-lib";
+import type { InPersonFieldMapping } from "../../shared/in-person-esignature";
 
 export type SignedPdfSigner = {
   role: "EMPLOYER" | "HELPER" | "AGENCY";
@@ -9,6 +10,112 @@ export type SignedPdfSigner = {
   signedAt: string;
   consentVersion: string;
   identityProvider: string;
+};
+
+export type InPersonPdfFieldValue = {
+  fieldId: string;
+  value?: string;
+  signatureImageBytes?: Uint8Array;
+};
+
+export const getPdfPageCount = async (sourceBytes: Uint8Array<ArrayBuffer>) =>
+  (await PDFDocument.load(sourceBytes)).getPageCount();
+
+export const getPdfPageRotations = async (sourceBytes: Uint8Array<ArrayBuffer>) =>
+  (await PDFDocument.load(sourceBytes)).getPages().map((page) => page.getRotation().angle % 360);
+
+/**
+ * Applies approved normalized template coordinates to the original PDF and
+ * appends an in-person audit page. Coordinates use the visible page bounds;
+ * rotated pages are rejected so an administrator must normalize the source PDF
+ * before approving a mapping instead of accepting a guessed placement.
+ */
+export const createMappedInPersonSignedPdf = async (input: {
+  sourceBytes: Uint8Array<ArrayBuffer>;
+  sourceSha256: string;
+  documentName: string;
+  contractRefCode: string;
+  agencyName: string;
+  templateVersion: string;
+  sessionId: string;
+  fields: InPersonFieldMapping[];
+  values: InPersonPdfFieldValue[];
+  signers: Array<{
+    role: "EMPLOYER" | "HELPER" | "AGENCY";
+    name: string;
+    method: "DRAWN" | "TYPED";
+    signedAt: string;
+    identityMethod: string;
+    verifyingStaffName: string;
+    identityCheckedAt: string;
+  }>;
+}) => {
+  const pdf = await PDFDocument.load(input.sourceBytes);
+  const pages = pdf.getPages();
+  const valueById = new Map(input.values.map((entry) => [entry.fieldId, entry]));
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  for (const field of input.fields) {
+    const page = pages[field.pageIndex];
+    if (!page) throw new Error("APPROVED_FIELD_PAGE_NOT_FOUND");
+    if (page.getRotation().angle % 360 !== 0) throw new Error("ROTATED_TEMPLATE_PAGE_NOT_SUPPORTED");
+    const value = valueById.get(field.id);
+    if (field.required && !value) throw new Error(`REQUIRED_FIELD_EMPTY:${field.id}`);
+    if (!value) continue;
+    const size = page.getSize();
+    const x = field.x * size.width;
+    const width = field.width * size.width;
+    const height = field.height * size.height;
+    const y = size.height - (field.y + field.height) * size.height;
+    if (field.type === "SIGNATURE") {
+      if (value.signatureImageBytes) {
+        const image = await pdf.embedPng(value.signatureImageBytes);
+        const scale = Math.min(width / image.width, height / image.height);
+        const drawWidth = image.width * scale;
+        const drawHeight = image.height * scale;
+        page.drawImage(image, { x: x + (width - drawWidth) / 2, y: y + (height - drawHeight) / 2, width: drawWidth, height: drawHeight });
+      } else {
+        const text = value.value?.trim();
+        if (!text) throw new Error(`REQUIRED_SIGNATURE_EMPTY:${field.id}`);
+        page.drawText(text, { x: x + 2, y: y + Math.max(2, height * 0.2), size: Math.min(20, height * 0.58), font, color: rgb(0.03, 0.1, 0.25), maxWidth: width - 4 });
+      }
+    } else if (field.type === "CHECKBOX") {
+      if (value.value === "true") {
+        page.drawLine({ start: { x: x + width * 0.15, y: y + height * 0.5 }, end: { x: x + width * 0.4, y: y + height * 0.2 }, thickness: 1.6, color: rgb(0.02, 0.12, 0.08) });
+        page.drawLine({ start: { x: x + width * 0.4, y: y + height * 0.2 }, end: { x: x + width * 0.88, y: y + height * 0.84 }, thickness: 1.6, color: rgb(0.02, 0.12, 0.08) });
+      }
+    } else {
+      page.drawText(value.value?.trim() ?? "", { x: x + 2, y: y + Math.max(2, height * 0.2), size: Math.max(6, Math.min(12, height * 0.58)), font, color: rgb(0.02, 0.08, 0.12), maxWidth: width - 4 });
+    }
+  }
+
+  const audit = pdf.addPage();
+  const { width, height } = audit.getSize();
+  const margin = 42;
+  let y = height - 55;
+  const line = (text: string, size = 9, isBold = false) => {
+    audit.drawText(ascii(text), { x: margin, y, size, font: isBold ? bold : font, color: rgb(0.1, 0.12, 0.12), maxWidth: width - margin * 2 });
+    y -= size + 12;
+  };
+  line("In-Person Electronic Signing Record", 18, true);
+  line(`Signing session: ${input.sessionId}`, 8);
+  line(`Contract reference: ${input.contractRefCode}`);
+  line(`Agency: ${input.agencyName}`);
+  line(`Document: ${input.documentName}`);
+  line(`Template version: ${input.templateVersion}`);
+  line(`Original PDF SHA-256: ${input.sourceSha256}`, 8);
+  line(`Completed at: ${new Date().toISOString()}`);
+  line("Signing method: Supervised in-person electronic signing");
+  y -= 8;
+  for (const signer of input.signers) {
+    line(`${signer.role}: ${signer.name}`, 11, true);
+    line(`Signed at ${signer.signedAt}; method ${signer.method}`);
+    line(`Identity checked in person using ${signer.identityMethod} by ${signer.verifyingStaffName} at ${signer.identityCheckedAt}`);
+    y -= 4;
+  }
+  line("Consent wording version: in-person-esign-consent-v1");
+  line("Identity check records that agency staff checked identification in person. It is not an independent government identity verification.", 8);
+  return new Uint8Array(await pdf.save({ useObjectStreams: true }));
 };
 
 const ascii = (value: string) =>

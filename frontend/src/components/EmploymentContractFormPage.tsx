@@ -17,6 +17,8 @@ import {
 } from "lucide-react";
 import { downloadEmployerDocuments, downloadMergedEmployerPdf, openEmployerDocument, printMergedEmployerPdf } from "@/lib/employerPdf";
 import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
+import { InPersonTemplateEditor } from "@/components/InPersonTemplateEditor";
+import { InPersonSigningPanel } from "@/components/InPersonSigningPanel";
 import { adminPath } from "@/lib/routes";
 import { getExperienceBucket } from "@/lib/maids";
 import { ContractDraftAutofill } from "@/components/ContractDraftAutofill";
@@ -553,7 +555,7 @@ const SigningRequirementsPanel = ({
   if (selectedDocuments.length === 0) return null;
   return (
     <section className="rounded-xl border border-violet-200 bg-violet-50 p-4">
-      <h3 className="text-[15px] font-bold text-violet-950">Tick the forms to be e-signed</h3>
+      <h3 className="text-[15px] font-bold text-violet-950">Remote employer e-signature</h3>
       <p className="mt-1 text-[12px] leading-5 text-violet-900">
         These selections are separate from ordinary download selection.
       </p>
@@ -649,6 +651,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const [selectedDocs, setSelectedDocs] = useState<Set<string>>(new Set());
   const [selectedSigningDocs, setSelectedSigningDocs] = useState<Set<string>>(new Set());
   const [signingRequirements, setSigningRequirements] = useState<Record<string, SigningRequirement>>({});
+  const [inPersonTemplateFile, setInPersonTemplateFile] = useState<UploadedFile | null>(null);
   const [isDownloadingSelected, setIsDownloadingSelected] = useState(false);
   const [isSendingDocuments, setIsSendingDocuments] = useState(false);
   const [isSendingSigning, setIsSendingSigning] = useState(false);
@@ -1730,6 +1733,21 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                     }))
                   }
                 />
+                <div className="mx-4 mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+                  <p className="text-sm font-bold text-emerald-950">In-person template mappings</p>
+                  <p className="mt-1 text-xs text-emerald-900">Place and review each signer field on the uploaded PDF before it can be used for supervised signing.</p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {Object.values(categoryUploads).flat().filter((file) => /\.pdf$/i.test(file.name)).map((file) => (
+                      <button key={`${file.url}-${file.name}`} type="button" onClick={() => setInPersonTemplateFile(file)} className="rounded border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-950">Map {file.name}</button>
+                    ))}
+                  </div>
+                </div>
+                {inPersonTemplateFile && refCode && <InPersonTemplateEditor contractRefCode={refCode} file={inPersonTemplateFile} />}
+                {refCode && <InPersonSigningPanel
+                  contractRefCode={refCode}
+                  documents={selectedSigningDocuments}
+                  signerNames={{ EMPLOYER: employer.name, HELPER: maid.name, AGENCY: agency.agencyWitness || "Agency representative" }}
+                />}
                 {DOCUMENT_SECTIONS.map((section) => (
                   <section key={section.title}>
                     <h4 className="border-y border-blue-200 bg-[#c9def2] px-3 py-2 text-[14px] font-extrabold tracking-wide text-black sm:px-4">

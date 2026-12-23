@@ -2,7 +2,15 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import type { ExecutionContext, KVNamespace } from "@cloudflare/workers-types";
 import JSZip from "jszip";
-import { createSignedPdf } from "./esignature-pdf";
+import { createMappedInPersonSignedPdf, createSignedPdf, getPdfPageCount, getPdfPageRotations } from "./esignature-pdf";
+import {
+  IN_PERSON_CONSENT_TEXT,
+  IN_PERSON_CONSENT_VERSION,
+  validateInPersonFieldMappings,
+  validateInPersonSignature,
+  type InPersonFieldMapping,
+  type InPersonSignerRole,
+} from "../../shared/in-person-esignature";
 import {
   ESIGN_CONSENT_TEXT,
   ESIGN_CONSENT_VERSION,
@@ -14052,6 +14060,411 @@ app.post(
     return c.json({ message: `Secure OTP access link sent to ${toEmail}.` });
   }),
 );
+
+const inPersonTableMutation = async <T>(
+  config: SupabaseAppDataConfig,
+  table: string,
+  method: "POST" | "PATCH",
+  value: Record<string, unknown>,
+  filters?: Record<string, string>,
+) => {
+  const params = new URLSearchParams({ select: "*" });
+  for (const [key, item] of Object.entries(filters ?? {})) params.set(key, `eq.${item}`);
+  const response = await fetch(`${config.baseUrl}/rest/v1/${table}?${params}`, {
+    method,
+    headers: supabaseHeaders(config, {
+      "content-type": "application/json",
+      prefer: method === "POST" ? "return=representation" : "return=representation",
+    }),
+    body: JSON.stringify(value),
+  });
+  if (!response.ok) throw new Error(`IN_PERSON_DATABASE_${response.status}:${await readSupabaseError(response)}`);
+  return await response.json() as T[];
+};
+
+type InPersonTemplateRow = {
+  id: string;
+  agency_id: number;
+  template_key: string;
+  version: number;
+  source_storage_ref: string;
+  source_name: string;
+  source_sha256: string;
+  page_count: number;
+  fields: InPersonFieldMapping[];
+  required_signer_roles: InPersonSignerRole[];
+  require_staff_content_review: boolean;
+  status: string;
+};
+
+type InPersonSessionRow = {
+  id: string;
+  agency_id: number;
+  contract_ref_code: string;
+  template_id: string;
+  source_storage_ref: string;
+  source_sha256: string;
+  source_version: number;
+  status: string;
+  finalization_claimed_at?: string | null;
+  content_review_confirmed: boolean;
+  created_by: string;
+  final_storage_ref: string | null;
+  final_sha256: string | null;
+};
+
+type InPersonSignatureRow = {
+  id: string;
+  agency_id: number;
+  session_id: string;
+  signer_role: InPersonSignerRole;
+  signer_name: string;
+  signature_method: "DRAWN" | "TYPED";
+  typed_signature: string | null;
+  field_values: Record<string, string>;
+  signature_storage_ref: string | null;
+  signature_sha256: string | null;
+  identity_check_method: string;
+  verifying_staff_name: string;
+  identity_checked_at: string;
+  consent_text: string;
+  consent_version: string;
+  source_sha256: string;
+  signed_at: string;
+};
+
+const inPersonFeatureIsEnabled = (env: Bindings) =>
+  env.ESIGN_LEGAL_REVIEW_APPROVED?.trim().toLowerCase() === "true";
+
+app.get("/api/in-person-signing/templates", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Signing storage is not configured." }, 503);
+  const contractRefCode = toTrimmedString(c.req.query("contractRefCode"));
+  const requestedStatus = c.req.query("status");
+  const fileUrl = toTrimmedString(c.req.query("fileUrl"));
+  const status = requestedStatus && ["APPROVED", "PENDING_REVIEW"].includes(requestedStatus) ? requestedStatus : contractRefCode ? "APPROVED" : undefined;
+  const rows = await fetchSupabaseTableRows<InPersonTemplateRow>(config, "in_person_signing_templates", {
+    filters: { agency_id: admin.agencyId, ...(status ? { status } : {}), ...(fileUrl ? { source_storage_ref: fileUrl } : {}) },
+    orderBy: "template_key.asc,version.desc", limit: 200,
+  });
+  return c.json({ templates: rows });
+}));
+
+app.get("/api/in-person-signing/sessions", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Signing storage is not configured." }, 503);
+  const contractRefCode = toTrimmedString(c.req.query("contractRefCode"));
+  const sessions = await fetchSupabaseTableRows<InPersonSessionRow>(config, "in_person_signing_sessions", {
+    filters: { agency_id: admin.agencyId, ...(contractRefCode ? { contract_ref_code: contractRefCode } : {}) },
+    filterExpressions: { status: "in.(IN_PROGRESS,FINALIZING,COMPLETED)" }, orderBy: "created_at.desc", limit: 100,
+  });
+  return c.json({ sessions });
+}));
+
+app.post("/api/in-person-signing/templates", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const config = getSupabaseAppDataConfig(c.env);
+  const storage = getSupabaseStorageConfig(c.env);
+  if (!config || !storage) return c.json({ error: "Signing storage is not configured." }, 503);
+  const body = await parseBody<{ contractRefCode?: string; fileUrl?: string; templateKey?: string; fields?: InPersonFieldMapping[]; requireStaffContentReview?: boolean }>(c.req.raw);
+  const contractRefCode = toTrimmedString(body?.contractRefCode);
+  const fileUrl = toTrimmedString(body?.fileUrl);
+  const templateKey = toTrimmedString(body?.templateKey);
+  if (!contractRefCode || !fileUrl || !templateKey || templateKey.length > 100 || !Array.isArray(body?.fields)) return c.json({ error: "Choose a contract PDF, a template name of 100 characters or fewer, and field mappings." }, 400);
+  const data = await loadData(c.env, { readOnly: true });
+  const contract = data.employers.find((row) => row.refCode === contractRefCode && (row.agencyId ?? 1) === admin.agencyId);
+  const document = contract?.documents.find((row) => row.fileUrl === fileUrl);
+  if (!contract || !document) return c.json({ error: "The selected PDF does not belong to this agency contract." }, 404);
+  const sourceBytes = await fetchPrivateEmployerContractObject(storage, fileUrl, admin.agencyId);
+  if (!sourceBytes) return c.json({ error: "The selected contract PDF could not be read from private storage." }, 502);
+  const pageCount = await getPdfPageCount(sourceBytes);
+  if ((await getPdfPageRotations(sourceBytes)).some((angle) => angle !== 0)) return c.json({ error: "Normalize rotated PDF pages before creating a template mapping. Rotated field coordinates cannot yet be approved safely." }, 400);
+  const mappingError = validateInPersonFieldMappings(body.fields, pageCount);
+  if (mappingError) return c.json({ error: mappingError }, 400);
+  const sourceSha256 = await sha256Bytes(sourceBytes);
+  const existing = await fetchSupabaseTableRows<InPersonTemplateRow>(config, "in_person_signing_templates", {
+    filters: { agency_id: admin.agencyId, template_key: templateKey }, orderBy: "version.desc", limit: 1,
+  });
+  const roles = [...new Set(body.fields.filter((field) => field.type === "SIGNATURE" && field.required).map((field) => field.signerRole).filter((role): role is InPersonSignerRole => Boolean(role)))];
+  const rows = await inPersonTableMutation<InPersonTemplateRow>(config, "in_person_signing_templates", "POST", {
+    agency_id: admin.agencyId, template_key: templateKey, version: (existing[0]?.version ?? 0) + 1,
+    source_storage_ref: fileUrl, source_name: document.fileName, source_sha256: sourceSha256,
+    page_count: pageCount, fields: body.fields, required_signer_roles: roles,
+    require_staff_content_review: body.requireStaffContentReview !== false,
+    status: "PENDING_REVIEW", created_by: String(admin.id),
+  });
+  await inPersonTableMutation(config, "in_person_signing_audit_events", "POST", {
+    agency_id: admin.agencyId, template_id: rows[0].id, event_type: "TEMPLATE_MAPPING_CREATED",
+    actor_id: String(admin.id), payload: { templateId: rows[0].id, sourceSha256 },
+  }).catch(() => undefined);
+  return c.json({ template: rows[0] }, 201);
+}));
+
+app.post("/api/in-person-signing/templates/:templateId/approve", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const config = getSupabaseAppDataConfig(c.env);
+  const storage = getSupabaseStorageConfig(c.env);
+  if (!config || !storage) return c.json({ error: "Signing storage is not configured." }, 503);
+  const [template] = await fetchSupabaseTableRows<InPersonTemplateRow>(config, "in_person_signing_templates", {
+    filters: { id: c.req.param("templateId"), agency_id: admin.agencyId, status: "PENDING_REVIEW" }, limit: 1,
+  });
+  if (!template) return c.json({ error: "Reviewable template not found." }, 404);
+  if (template.created_by === String(admin.id)) return c.json({ error: "A different authorized staff member must review and approve this mapping." }, 403);
+  const sourceBytes = await fetchPrivateEmployerContractObject(storage, template.source_storage_ref, admin.agencyId);
+  if (!sourceBytes || await sha256Bytes(sourceBytes) !== template.source_sha256) return c.json({ error: "The template source PDF changed; create a new template version." }, 409);
+  const mappingError = validateInPersonFieldMappings(template.fields, template.page_count);
+  if (mappingError) return c.json({ error: mappingError }, 400);
+  const rows = await inPersonTableMutation<InPersonTemplateRow>(config, "in_person_signing_templates", "PATCH", {
+    status: "APPROVED", approved_by: String(admin.id), approved_at: new Date().toISOString(),
+  }, { id: template.id, agency_id: String(admin.agencyId), status: "PENDING_REVIEW" });
+  if (!rows.length) return c.json({ error: "Template review was already completed." }, 409);
+  await inPersonTableMutation(config, "in_person_signing_audit_events", "POST", {
+    agency_id: admin.agencyId, template_id: template.id, event_type: "TEMPLATE_MAPPING_APPROVED",
+    actor_id: String(admin.id), payload: { templateId: template.id, sourceSha256: template.source_sha256 },
+  }).catch(() => undefined);
+  return c.json({ template: rows[0] });
+}));
+
+app.post("/api/in-person-signing/sessions", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
+  if (!inPersonFeatureIsEnabled(c.env)) return c.json({ error: "In-person e-signing is unavailable while legal review is pending." }, 503);
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const config = getSupabaseAppDataConfig(c.env);
+  const storage = getSupabaseStorageConfig(c.env);
+  if (!config || !storage) return c.json({ error: "Signing storage is not configured." }, 503);
+  const body = await parseBody<{ contractRefCode?: string; templateId?: string; idempotencyKey?: string; contentReviewConfirmed?: boolean }>(c.req.raw);
+  const contractRefCode = toTrimmedString(body?.contractRefCode);
+  const templateId = toTrimmedString(body?.templateId);
+  const idempotencyKey = toTrimmedString(body?.idempotencyKey);
+  if (!contractRefCode || !templateId || !/^[A-Za-z0-9_-]{16,100}$/.test(idempotencyKey)) return c.json({ error: "A contract, approved template, and valid idempotency key are required." }, 400);
+  const [template] = await fetchSupabaseTableRows<InPersonTemplateRow>(config, "in_person_signing_templates", {
+    filters: { id: templateId, agency_id: admin.agencyId, status: "APPROVED" }, limit: 1,
+  });
+  if (!template) return c.json({ error: "This document has no approved in-person template mapping." }, 409);
+  if (template.require_staff_content_review && body.contentReviewConfirmed !== true) return c.json({ error: "Staff must confirm the contract content was reviewed and completed." }, 400);
+  const data = await loadData(c.env, { readOnly: true });
+  const contract = data.employers.find((row) => row.refCode === contractRefCode && (row.agencyId ?? 1) === admin.agencyId);
+  const document = contract?.documents.find((row) => row.fileUrl === template.source_storage_ref);
+  if (!contract || !document) return c.json({ error: "The approved template PDF is not attached to this agency contract." }, 404);
+  const sourceBytes = await fetchPrivateEmployerContractObject(storage, template.source_storage_ref, admin.agencyId);
+  if (!sourceBytes || await sha256Bytes(sourceBytes) !== template.source_sha256) return c.json({ error: "The uploaded PDF changed after template approval." }, 409);
+  const existing = await fetchSupabaseTableRows<InPersonSessionRow>(config, "in_person_signing_sessions", {
+    filters: { agency_id: admin.agencyId, idempotency_key: idempotencyKey }, limit: 1,
+  });
+  if (existing[0]) return c.json({ session: existing[0], idempotentReplay: true });
+  const rows = await inPersonTableMutation<InPersonSessionRow>(config, "in_person_signing_sessions", "POST", {
+    agency_id: admin.agencyId, contract_ref_code: contractRefCode, template_id: template.id,
+    source_storage_ref: template.source_storage_ref, source_sha256: template.source_sha256,
+    source_version: template.version, status: "IN_PROGRESS",
+    content_review_confirmed: body.contentReviewConfirmed === true,
+    created_by: String(admin.id), idempotency_key: idempotencyKey,
+  });
+  await inPersonTableMutation(config, "in_person_signing_audit_events", "POST", {
+    agency_id: admin.agencyId, session_id: rows[0].id, event_type: "SIGNING_SESSION_CREATED",
+    actor_id: String(admin.id), payload: { templateId: template.id, sourceSha256: template.source_sha256, contentReviewConfirmed: body.contentReviewConfirmed === true },
+  }).catch(() => undefined);
+  return c.json({ session: rows[0], requiredSignerRoles: template.required_signer_roles, template }, 201);
+}));
+
+app.get("/api/in-person-signing/sessions/:sessionId", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Signing storage is not configured." }, 503);
+  const [session] = await fetchSupabaseTableRows<InPersonSessionRow>(config, "in_person_signing_sessions", {
+    filters: { id: c.req.param("sessionId"), agency_id: admin.agencyId }, limit: 1,
+  });
+  if (!session) return c.json({ error: "Signing session not found." }, 404);
+  const [template] = await fetchSupabaseTableRows<InPersonTemplateRow>(config, "in_person_signing_templates", {
+    filters: { id: session.template_id, agency_id: admin.agencyId }, limit: 1,
+  });
+  const signatures = await fetchSupabaseTableRows<InPersonSignatureRow>(config, "in_person_signature_records", {
+    filters: { session_id: session.id, agency_id: admin.agencyId }, orderBy: "signed_at.asc",
+  });
+  return c.json({ session, template, signatures: signatures.map(({ signer_role, signer_name, signed_at, signature_method }) => ({ signer_role, signer_name, signed_at, signature_method })) });
+}));
+
+app.post("/api/in-person-signing/sessions/:sessionId/signatures", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
+  if (!inPersonFeatureIsEnabled(c.env)) return c.json({ error: "In-person e-signing is unavailable while legal review is pending." }, 503);
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const config = getSupabaseAppDataConfig(c.env);
+  const storage = getSupabaseStorageConfig(c.env);
+  if (!config || !storage) return c.json({ error: "Signing storage is not configured." }, 503);
+  const [session] = await fetchSupabaseTableRows<InPersonSessionRow>(config, "in_person_signing_sessions", {
+    filters: { id: c.req.param("sessionId"), agency_id: admin.agencyId, status: "IN_PROGRESS" }, limit: 1,
+  });
+  if (!session) return c.json({ error: "Active in-person signing session not found." }, 404);
+  const [template] = await fetchSupabaseTableRows<InPersonTemplateRow>(config, "in_person_signing_templates", {
+    filters: { id: session.template_id, agency_id: admin.agencyId, status: "APPROVED" }, limit: 1,
+  });
+  if (!template) return c.json({ error: "The approved template is no longer available." }, 409);
+  const body = await parseBody<{
+    signerRole?: InPersonSignerRole; identityMethod?: string; identityChecked?: boolean;
+    consentAccepted?: boolean; consentVersion?: string; signatureMethod?: "DRAWN" | "TYPED";
+    typedSignature?: string; signatureImageDataUrl?: string; fieldValues?: Record<string, string>;
+  }>(c.req.raw);
+  if (!body || !template.required_signer_roles.includes(body.signerRole as InPersonSignerRole)) return c.json({ error: "This role is not required by the approved template." }, 400);
+  const signatureError = validateInPersonSignature({
+    consentAccepted: body.consentAccepted === true, consentVersion: body.consentVersion ?? "",
+    identityMethod: body.identityMethod ?? "", identityChecked: body.identityChecked === true,
+    signatureMethod: body.signatureMethod ?? "", typedSignature: body.typedSignature,
+    signatureImageDataUrl: body.signatureImageDataUrl,
+  });
+  if (signatureError) return c.json({ error: signatureError }, 400);
+  const data = await loadData(c.env, { readOnly: true });
+  const contract = data.employers.find((row) => row.refCode === session.contract_ref_code && (row.agencyId ?? 1) === admin.agencyId);
+  if (!contract) return c.json({ error: "The agency contract could not be found." }, 404);
+  const signerName = body.signerRole === "EMPLOYER"
+    ? toTrimmedString(contract.employer?.name)
+    : body.signerRole === "HELPER"
+      ? toTrimmedString(contract.maid?.name)
+      : toTrimmedString(admin.agencyName) || toTrimmedString(admin.username);
+  if (!signerName) return c.json({ error: "The contract is missing the selected signer's name." }, 409);
+  if (body.signatureMethod === "TYPED" && toTrimmedString(body.typedSignature) !== signerName) {
+    return c.json({ error: "A typed signature must match the signer's full name saved on this contract." }, 400);
+  }
+  const sourceBytes = await fetchPrivateEmployerContractObject(storage, session.source_storage_ref, admin.agencyId);
+  if (!sourceBytes || await sha256Bytes(sourceBytes) !== session.source_sha256 || session.source_sha256 !== template.source_sha256) return c.json({ error: "The original PDF integrity check failed." }, 409);
+  const fieldValues = body.fieldValues ?? {};
+  if (!fieldValues || typeof fieldValues !== "object" || Array.isArray(fieldValues)) return c.json({ error: "Template field values are invalid." }, 400);
+  for (const [fieldId, value] of Object.entries(fieldValues)) {
+    const field = template.fields.find((entry) => entry.id === fieldId && entry.signerRole === body.signerRole && ["TEXT", "CHECKBOX"].includes(entry.type));
+    if (!field || typeof value !== "string" || value.length > 500 || (field.type === "CHECKBOX" && value !== "true" && value !== "false")) return c.json({ error: "A submitted field is not allowed by the approved template." }, 400);
+  }
+  for (const field of template.fields.filter((entry) => entry.signerRole === body.signerRole && entry.required && ["TEXT", "CHECKBOX"].includes(entry.type))) {
+    if (typeof fieldValues[field.id] !== "string" || (field.type === "TEXT" && !fieldValues[field.id].trim())) return c.json({ error: `Complete required field: ${field.label}` }, 400);
+  }
+  const signedAt = new Date().toISOString();
+  let signatureStorageRef: string | null = null;
+  let signatureSha256: string | null = null;
+  let signatureRecordInserted = false;
+  if (body.signatureMethod === "DRAWN") {
+    const imageBytes = decodePngDataUrl(body.signatureImageDataUrl!);
+    signatureSha256 = await sha256Bytes(imageBytes);
+    signatureStorageRef = await uploadSigningSignatureImage(storage, admin.agencyId, session.id, body.signerRole, imageBytes);
+  }
+  try {
+    const rows = await inPersonTableMutation<InPersonSignatureRow>(config, "in_person_signature_records", "POST", {
+      agency_id: admin.agencyId, session_id: session.id, signer_role: body.signerRole,
+      signer_name: signerName, signature_method: body.signatureMethod,
+      typed_signature: body.signatureMethod === "TYPED" ? body.typedSignature?.trim() : null,
+      field_values: fieldValues, signature_storage_ref: signatureStorageRef,
+      signature_sha256: signatureSha256, identity_check_method: body.identityMethod,
+      identity_check_result: "CHECKED_IN_PERSON", verifying_staff_id: String(admin.id),
+      verifying_staff_name: toTrimmedString(admin.username) || toTrimmedString(admin.agencyName) || "Agency staff",
+      identity_checked_at: signedAt, consent_text: IN_PERSON_CONSENT_TEXT,
+      consent_version: IN_PERSON_CONSENT_VERSION, consented_at: signedAt,
+      source_sha256: session.source_sha256, signed_at: signedAt,
+    });
+    signatureRecordInserted = true;
+    await inPersonTableMutation(config, "in_person_signing_audit_events", "POST", {
+      agency_id: admin.agencyId, session_id: session.id, event_type: "SIGNER_COMPLETED",
+      actor_id: String(admin.id), payload: { signerRole: body.signerRole, signatureMethod: body.signatureMethod, identityCheckMethod: body.identityMethod, sourceSha256: session.source_sha256 },
+    });
+    return c.json({ signature: rows[0] }, 201);
+  } catch (error) {
+    if (signatureStorageRef && !signatureRecordInserted) await deletePrivateEmployerContractObject(storage, signatureStorageRef).catch(() => undefined);
+    if (/409|23505|duplicate key/i.test(errMsg(error))) return c.json({ error: "This signer has already signed this document." }, 409);
+    throw error;
+  }
+}));
+
+app.post("/api/in-person-signing/sessions/:sessionId/finalize", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
+  if (!inPersonFeatureIsEnabled(c.env)) return c.json({ error: "In-person e-signing is unavailable while legal review is pending." }, 503);
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const config = getSupabaseAppDataConfig(c.env);
+  const storage = getSupabaseStorageConfig(c.env);
+  if (!config || !storage) return c.json({ error: "Signing storage is not configured." }, 503);
+  const [session] = await fetchSupabaseTableRows<InPersonSessionRow>(config, "in_person_signing_sessions", {
+    filters: { id: c.req.param("sessionId"), agency_id: admin.agencyId }, limit: 1,
+  });
+  if (!session || !["IN_PROGRESS", "FINALIZING"].includes(session.status)) return c.json({ error: "Active in-person signing session not found." }, 404);
+  const [template] = await fetchSupabaseTableRows<InPersonTemplateRow>(config, "in_person_signing_templates", {
+    filters: { id: session.template_id, agency_id: admin.agencyId, status: "APPROVED" }, limit: 1,
+  });
+  if (!template) return c.json({ error: "The approved template mapping is unavailable." }, 409);
+  const signatures = await fetchSupabaseTableRows<InPersonSignatureRow>(config, "in_person_signature_records", {
+    filters: { session_id: session.id, agency_id: admin.agencyId }, orderBy: "signed_at.asc",
+  });
+  if (!template.required_signer_roles.every((role) => signatures.some((entry) => entry.signer_role === role))) return c.json({ error: "All required signers must finish before finalization." }, 409);
+  if (session.status === "FINALIZING" && (!session.finalization_claimed_at || Date.parse(session.finalization_claimed_at) > Date.now() - 5 * 60_000)) {
+    return c.json({ error: "Another finalization is active. Retry after five minutes if its worker stopped." }, 409);
+  }
+  const claimFilters = session.status === "IN_PROGRESS"
+    ? { id: session.id, agency_id: String(admin.agencyId), status: "IN_PROGRESS" }
+    : { id: session.id, agency_id: String(admin.agencyId), status: "FINALIZING", finalization_claimed_at: session.finalization_claimed_at! };
+  const claim = await inPersonTableMutation<InPersonSessionRow>(config, "in_person_signing_sessions", "PATCH", {
+    status: "FINALIZING", finalization_claimed_at: new Date().toISOString(),
+  }, claimFilters);
+  if (!claim.length) return c.json({ error: "Another staff member is already finalizing this session." }, 409);
+  let finalStorageRef: string | null = null;
+  try {
+    const sourceBytes = await fetchPrivateEmployerContractObject(storage, session.source_storage_ref, admin.agencyId);
+    if (!sourceBytes || await sha256Bytes(sourceBytes) !== session.source_sha256 || session.source_sha256 !== template.source_sha256) throw new Error("SOURCE_DOCUMENT_INTEGRITY_FAILED");
+    const values: Array<{ fieldId: string; value?: string; signatureImageBytes?: Uint8Array<ArrayBuffer> }> = [];
+    for (const field of template.fields) {
+      const signer = field.signerRole ? signatures.find((entry) => entry.signer_role === field.signerRole) : undefined;
+      const value = signer?.field_values?.[field.id];
+      if (!signer) {
+        if (field.required) throw new Error(`REQUIRED_SIGNER_MISSING:${field.id}`);
+        continue;
+      }
+      if (field.type === "SIGNATURE") {
+        if (signer.signature_method === "DRAWN") {
+          if (!signer.signature_storage_ref || !signer.signature_sha256) throw new Error("DRAWN_SIGNATURE_NOT_FOUND");
+          const bytes = await fetchPrivateEmployerContractObject(storage, signer.signature_storage_ref, admin.agencyId);
+          if (!bytes || await sha256Bytes(bytes) !== signer.signature_sha256) throw new Error("DRAWN_SIGNATURE_INTEGRITY_FAILED");
+          values.push({ fieldId: field.id, signatureImageBytes: bytes });
+        } else values.push({ fieldId: field.id, value: signer.typed_signature ?? signer.signer_name });
+      } else if (field.type === "PRINTED_NAME") values.push({ fieldId: field.id, value: signer.signer_name });
+      else if (field.type === "SIGNING_DATE") values.push({ fieldId: field.id, value: new Date(signer.signed_at).toLocaleDateString("en-SG", { timeZone: "Asia/Singapore" }) });
+      else values.push({ fieldId: field.id, value });
+    }
+    const signedBytes = await createMappedInPersonSignedPdf({
+      sourceBytes, sourceSha256: session.source_sha256, documentName: template.source_name,
+      contractRefCode: session.contract_ref_code, templateVersion: `${template.template_key} v${template.version}`,
+      agencyName: toTrimmedString(admin.agencyName) || "Agency",
+      sessionId: session.id, fields: template.fields, values,
+      signers: signatures.map((entry) => ({ role: entry.signer_role, name: entry.signer_name,
+        method: entry.signature_method, signedAt: entry.signed_at,
+        identityMethod: entry.identity_check_method, verifyingStaffName: entry.verifying_staff_name,
+        identityCheckedAt: entry.identity_checked_at })),
+    });
+    const finalSha256 = await sha256Bytes(signedBytes);
+    finalStorageRef = await uploadSignedPdf(storage, admin.agencyId, session.id, session.id, signedBytes);
+    const completed = await inPersonTableMutation<InPersonSessionRow>(config, "in_person_signing_sessions", "PATCH", {
+      status: "COMPLETED", final_storage_ref: finalStorageRef, final_sha256: finalSha256,
+      completed_at: new Date().toISOString(),
+    }, { id: session.id, agency_id: String(admin.agencyId), status: "FINALIZING" });
+    if (!completed.length) throw new Error("SIGNING_FINALIZATION_STATE_CHANGED");
+    await inPersonTableMutation(config, "in_person_signing_audit_events", "POST", {
+      agency_id: admin.agencyId, session_id: session.id, event_type: "SESSION_COMPLETED",
+      actor_id: String(admin.id), payload: { sourceSha256: session.source_sha256, finalSha256 },
+    });
+    return c.json({ session: completed[0], finalSha256 });
+  } catch (error) {
+    if (finalStorageRef) await deletePrivateEmployerContractObject(storage, finalStorageRef).catch(() => undefined);
+    await inPersonTableMutation(config, "in_person_signing_sessions", "PATCH", { status: "IN_PROGRESS", finalization_claimed_at: null }, {
+      id: session.id, agency_id: String(admin.agencyId), status: "FINALIZING",
+    }).catch(() => undefined);
+    throw error;
+  }
+}));
+
+app.get("/api/in-person-signing/sessions/:sessionId/download", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const config = getSupabaseAppDataConfig(c.env);
+  const storage = getSupabaseStorageConfig(c.env);
+  if (!config || !storage) return c.json({ error: "Signing storage is not configured." }, 503);
+  const [session] = await fetchSupabaseTableRows<InPersonSessionRow>(config, "in_person_signing_sessions", {
+    filters: { id: c.req.param("sessionId"), agency_id: admin.agencyId, status: "COMPLETED" }, limit: 1,
+  });
+  if (!session?.final_storage_ref || !session.final_sha256) return c.json({ error: "Completed signed PDF not found." }, 404);
+  const bytes = await fetchPrivateEmployerContractObject(storage, session.final_storage_ref, admin.agencyId);
+  if (!bytes || await sha256Bytes(bytes) !== session.final_sha256) return c.json({ error: "Signed PDF integrity check failed." }, 409);
+  const safeReference = session.contract_ref_code.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
+  return new Response(bytes, { headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="in-person-signed-${safeReference}.pdf"`, "Cache-Control": "private, no-store" } });
+}));
 
 app.post(
   "/api/employer-signing-requests",

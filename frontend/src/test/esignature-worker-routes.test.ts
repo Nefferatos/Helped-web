@@ -231,6 +231,20 @@ describe("Worker e-signature routes", () => {
     });
   });
 
+  it("keeps every in-person signing transition server-gated when legal review is off", async () => {
+    vi.stubGlobal("fetch", authMockFetch);
+    const blocked = [
+      ["/api/in-person-signing/sessions", "POST"],
+      ["/api/in-person-signing/sessions/test-session/signatures", "POST"],
+      ["/api/in-person-signing/sessions/test-session/finalize", "POST"],
+    ] as const;
+    for (const [path, method] of blocked) {
+      const response = await fetchWorker(path, { method, headers: authHeaders, body: JSON.stringify({}) }, createEnv(false));
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: "In-person e-signing is unavailable while legal review is pending." });
+    }
+  });
+
   it("rejects helper signers at request creation", async () => {
       vi.stubGlobal("fetch", authMockFetch);
       const response = await fetchWorker(

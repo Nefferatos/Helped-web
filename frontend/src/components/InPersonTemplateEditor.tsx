@@ -1,0 +1,197 @@
+import { useEffect, useRef, useState } from "react";
+import * as pdfjsLib from "pdfjs-dist";
+import PdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?worker";
+import { toast } from "sonner";
+import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
+import type { InPersonFieldMapping, InPersonFieldType, InPersonSignerRole } from "../../../shared/in-person-esignature";
+
+const createPdfWorker = () => new pdfjsLib.PDFWorker({
+  port: new PdfWorker(),
+} as unknown as ConstructorParameters<typeof pdfjsLib.PDFWorker>[0]);
+
+type ContractFile = { name: string; url: string; category: string };
+type Props = { contractRefCode: string; file: ContractFile };
+
+/** Staff-authenticated editor: coordinates are stored as normalized page fractions. */
+export const InPersonTemplateEditor = ({ contractRefCode, file }: Props) => {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [pageCount, setPageCount] = useState(0);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [zoom, setZoom] = useState(1);
+  const [fields, setFields] = useState<InPersonFieldMapping[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [templateKey, setTemplateKey] = useState(file.name.replace(/\.pdf$/i, "").slice(0, 100));
+  const [templateId, setTemplateId] = useState("");
+  const [pendingTemplates, setPendingTemplates] = useState<Array<{ id: string; template_key: string; version: number; fields: InPersonFieldMapping[] }>>([]);
+  const [requireContentReview, setRequireContentReview] = useState(true);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [fieldType, setFieldType] = useState<InPersonFieldType>("SIGNATURE");
+  const [fieldRole, setFieldRole] = useState<InPersonSignerRole>("EMPLOYER");
+
+  useEffect(() => {
+    let live = true;
+    let pdf: pdfjsLib.PDFDocumentProxy | undefined;
+    const load = async () => {
+      setLoading(true);
+      try {
+        const response = await fetch(`/api/employer-files/view?ref=${encodeURIComponent(file.url)}`, { headers: getAgencyAdminAuthHeaders() });
+        if (!response.ok) throw new Error("Could not load this private contract PDF.");
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        pdf = await pdfjsLib.getDocument({ data: bytes, worker: createPdfWorker() }).promise;
+        if (!live) return;
+        setPageCount(pdf.numPages);
+        const page = await pdf.getPage(1);
+        const viewport = page.getViewport({ scale: zoom });
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        await page.render({ canvas, canvasContext: canvas.getContext("2d")!, viewport }).promise;
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Could not preview this PDF.");
+      } finally { if (live) setLoading(false); }
+    };
+    void load();
+    return () => { live = false; void pdf?.destroy(); };
+  }, [file.url]);
+
+  useEffect(() => {
+    let live = true;
+    void fetch(`/api/in-person-signing/templates?status=PENDING_REVIEW&fileUrl=${encodeURIComponent(file.url)}`, { headers: getAgencyAdminAuthHeaders() })
+      .then(async (response) => {
+        const body = await response.json().catch(() => ({})) as { templates?: typeof pendingTemplates };
+        if (live && response.ok) setPendingTemplates(body.templates ?? []);
+      }).catch(() => undefined);
+    return () => { live = false; };
+  }, [file.url]);
+
+  useEffect(() => {
+    let live = true;
+    const draw = async () => {
+      if (!pageCount) return;
+      try {
+        const response = await fetch(`/api/employer-files/view?ref=${encodeURIComponent(file.url)}`, { headers: getAgencyAdminAuthHeaders() });
+        if (!response.ok) throw new Error("PDF preview request failed.");
+        const data = new Uint8Array(await response.arrayBuffer());
+        const pdf = await pdfjsLib.getDocument({ data, worker: createPdfWorker() }).promise;
+        const page = await pdf.getPage(pageIndex + 1);
+        const viewport = page.getViewport({ scale: zoom });
+        const canvas = canvasRef.current;
+        if (live && canvas) {
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          await page.render({ canvas, canvasContext: canvas.getContext("2d")!, viewport }).promise;
+        }
+        await pdf.destroy();
+      } catch (error) { if (live) toast.error(error instanceof Error ? error.message : "Could not render the PDF page."); }
+    };
+    void draw();
+    return () => { live = false; };
+  }, [file.url, pageCount, pageIndex, zoom]);
+
+  const addField = () => {
+    const id = crypto.randomUUID();
+    const field: InPersonFieldMapping = {
+      id, pageIndex, x: 0.08, y: 0.08, width: fieldType === "SIGNATURE" ? 0.28 : 0.22,
+      height: fieldType === "SIGNATURE" ? 0.075 : 0.04, type: fieldType, signerRole: fieldRole,
+      label: `${fieldRole} ${fieldType.toLowerCase().replaceAll("_", " ")}`, required: true,
+    };
+    setFields((current) => [...current, field]);
+    setSelected(id);
+  };
+
+  const startPointer = (event: React.PointerEvent<HTMLDivElement>, field: InPersonFieldMapping, resize: boolean) => {
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const rect = stageRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const initial = { ...field };
+    const move = (moveEvent: PointerEvent) => {
+      const dx = (moveEvent.clientX - startX) / rect.width;
+      const dy = (moveEvent.clientY - startY) / rect.height;
+      setFields((current) => current.map((entry) => entry.id !== field.id ? entry : resize
+        ? { ...entry, width: Math.max(0.04, Math.min(1 - initial.x, initial.width + dx)), height: Math.max(0.025, Math.min(1 - initial.y, initial.height + dy)) }
+        : { ...entry, x: Math.max(0, Math.min(1 - initial.width, initial.x + dx)), y: Math.max(0, Math.min(1 - initial.height, initial.y + dy)) }));
+    };
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up, { once: true });
+  };
+
+  const saveTemplate = async () => {
+    if (!templateKey.trim() || fields.length === 0) { toast.error("Name the template and add its fields first."); return; }
+    setBusy(true);
+    try {
+      const response = await fetch("/api/in-person-signing/templates", {
+        method: "POST", headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+        body: JSON.stringify({ contractRefCode, fileUrl: file.url, templateKey: templateKey.trim(), fields, requireStaffContentReview: requireContentReview }),
+      });
+      const body = await response.json().catch(() => ({})) as { error?: string; template?: { id: string } };
+      if (!response.ok || !body.template?.id) throw new Error(body.error || "Could not save the mapping.");
+      setTemplateId(body.template.id);
+      toast.success("Mapping saved for review. It cannot be used to sign until approved.");
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Could not save the mapping."); }
+    finally { setBusy(false); }
+  };
+
+  const approveTemplate = async () => {
+    setBusy(true);
+    try {
+      const response = await fetch(`/api/in-person-signing/templates/${encodeURIComponent(templateId)}/approve`, { method: "POST", headers: getAgencyAdminAuthHeaders() });
+      const body = await response.json().catch(() => ({})) as { error?: string };
+      if (!response.ok) throw new Error(body.error || "Could not approve the mapping.");
+      toast.success("Template mapping approved and locked as an immutable version.");
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Could not approve the mapping."); }
+    finally { setBusy(false); }
+  };
+
+  return <section className="mt-4 rounded-xl border border-slate-300 bg-white p-4" aria-label="PDF signature field placement editor">
+    <h3 className="font-bold text-slate-950">In-person signing template editor</h3>
+    <p className="mt-1 text-sm text-slate-700">Place fields on the original PDF. Coordinates are saved relative to each page, so zoom and screen size do not change placement.</p>
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      <input aria-label="Template name" value={templateKey} onChange={(event) => setTemplateKey(event.target.value)} className="min-w-48 rounded border px-2 py-1.5 text-sm" />
+      <select aria-label="Field type" value={fieldType} onChange={(event) => setFieldType(event.target.value as InPersonFieldType)} className="rounded border px-2 py-1.5 text-sm">
+        {["SIGNATURE", "PRINTED_NAME", "SIGNING_DATE", "TEXT", "CHECKBOX"].map((type) => <option key={type}>{type}</option>)}
+      </select>
+      <select aria-label="Field signer" value={fieldRole} onChange={(event) => setFieldRole(event.target.value as InPersonSignerRole)} className="rounded border px-2 py-1.5 text-sm">
+        {["EMPLOYER", "HELPER", "AGENCY"].map((role) => <option key={role}>{role}</option>)}
+      </select>
+      <button type="button" onClick={addField} className="rounded bg-emerald-700 px-3 py-1.5 text-sm font-semibold text-white">Add field</button>
+      <button type="button" onClick={() => setZoom((value) => Math.max(0.5, value - 0.2))} className="rounded border px-2 py-1">−</button>
+      <span className="text-sm">{Math.round(zoom * 100)}%</span>
+      <button type="button" onClick={() => setZoom((value) => Math.min(2, value + 0.2))} className="rounded border px-2 py-1">+</button>
+      <button type="button" disabled={busy || !pageCount} onClick={() => setPageIndex((page) => Math.max(0, page - 1))} className="rounded border px-2 py-1 disabled:opacity-40">Previous page</button>
+      <span className="text-sm">Page {pageCount ? pageIndex + 1 : 0} / {pageCount}</span>
+      <button type="button" disabled={busy || pageIndex + 1 >= pageCount} onClick={() => setPageIndex((page) => Math.min(pageCount - 1, page + 1))} className="rounded border px-2 py-1 disabled:opacity-40">Next page</button>
+    </div>
+    <div className="mt-3 flex flex-col gap-4 lg:flex-row">
+      <div className="max-h-[75vh] flex-1 overflow-auto rounded border bg-slate-100 p-3">
+        {loading && <p className="p-4 text-sm">Loading private PDF…</p>}
+        <div ref={stageRef} className="relative mx-auto w-fit max-w-full shadow" style={{ display: loading ? "none" : "block" }}>
+          <canvas ref={canvasRef} className="block max-w-full" />
+          {fields.filter((field) => field.pageIndex === pageIndex).map((field) => <div key={field.id} onClick={() => setSelected(field.id)} onPointerDown={(event) => startPointer(event, field, false)} style={{ left: `${field.x * 100}%`, top: `${field.y * 100}%`, width: `${field.width * 100}%`, height: `${field.height * 100}%` }} className={`absolute touch-none cursor-move border-2 bg-amber-100/65 p-0.5 text-[10px] font-bold text-slate-900 ${selected === field.id ? "border-emerald-700" : "border-violet-600"}`}>
+            {field.label}<span onPointerDown={(event) => { event.stopPropagation(); startPointer(event, field, true); }} className="absolute -bottom-1 -right-1 h-3 w-3 touch-none cursor-se-resize bg-emerald-700" />
+          </div>)}
+        </div>
+      </div>
+      <div className="w-full space-y-2 lg:w-72">
+        {fields.map((field) => <div key={field.id} className={`rounded border p-2 text-xs ${selected === field.id ? "border-emerald-700 bg-emerald-50" : "border-slate-200"}`}>
+          <button type="button" onClick={() => { setSelected(field.id); setPageIndex(field.pageIndex); }} className="font-semibold">{field.label}</button>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <input aria-label={`Field label ${field.id}`} value={field.label} maxLength={120} onChange={(event) => setFields((current) => current.map((row) => row.id === field.id ? { ...row, label: event.target.value } : row))} className="min-w-0 flex-1 rounded border px-1.5 py-1" />
+            <label><input type="checkbox" checked={field.required} onChange={(event) => setFields((current) => current.map((row) => row.id === field.id ? { ...row, required: event.target.checked } : row))} /> Required</label>
+            <button type="button" onClick={() => setFields((current) => current.filter((row) => row.id !== field.id))} className="text-red-700">Remove</button>
+          </div>
+        </div>)}
+        {pendingTemplates.map((template) => <button key={template.id} type="button" onClick={() => { setTemplateId(template.id); setTemplateKey(template.template_key); setFields(template.fields); }} className="w-full rounded border border-amber-400 bg-amber-50 px-2 py-2 text-left text-xs font-semibold">Review pending {template.template_key} v{template.version}</button>)}
+        <label className="block text-xs"><input type="checkbox" checked={requireContentReview} onChange={(event) => setRequireContentReview(event.target.checked)} /> Require staff to confirm content review</label>
+        <button type="button" disabled={busy || fields.length === 0} onClick={() => void saveTemplate()} className="w-full rounded bg-violet-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-40">Save mapping for review</button>
+        {templateId && <button type="button" disabled={busy} onClick={() => void approveTemplate()} className="w-full rounded border border-emerald-700 px-3 py-2 text-sm font-bold text-emerald-900 disabled:opacity-40">Approve template mapping</button>}
+      </div>
+    </div>
+  </section>;
+};

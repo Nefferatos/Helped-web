@@ -13,6 +13,13 @@ import {
   validateSignatureSubmissionPayload,
 } from "../../../shared/esignature";
 import { createSignedPdf } from "../../../functions/api/esignature-pdf";
+import {
+  IN_PERSON_CONSENT_VERSION,
+  validateInPersonFieldMappings,
+  validateInPersonSignature,
+  type InPersonFieldMapping,
+} from "../../../shared/in-person-esignature";
+import { createMappedInPersonSignedPdf } from "../../../functions/api/esignature-pdf";
 
 describe("e-signature payload validation", () => {
   it("accepts a typed signature with explicit consent", () => {
@@ -231,5 +238,62 @@ describe("signed PDF generation", () => {
     expect(isValidSha256(finalHashHex)).toBe(true);
     expect(finalHashHex).toMatch(/^[0-9a-f]{64}$/);
     expect(isSigningRequestComplete(["COMPLETED"])).toBe(true);
+  });
+});
+
+describe("in-person template mapping and signing validation", () => {
+  const fields: InPersonFieldMapping[] = [
+    { id: "employer-sign", pageIndex: 0, x: 0.1, y: 0.8, width: 0.3, height: 0.08, type: "SIGNATURE", signerRole: "EMPLOYER", label: "Employer signature", required: true },
+    { id: "helper-sign", pageIndex: 0, x: 0.6, y: 0.8, width: 0.3, height: 0.08, type: "SIGNATURE", signerRole: "HELPER", label: "Helper signature", required: true },
+  ];
+
+  it("rejects missing, out-of-bounds, and non-signature mappings", () => {
+    expect(validateInPersonFieldMappings([], 1)).toMatch(/at least one/i);
+    expect(validateInPersonFieldMappings([{ ...fields[0], x: 0.9 }], 1)).toMatch(/fit within/i);
+    expect(validateInPersonFieldMappings([{ ...fields[0], pageIndex: 1 }], 1)).toMatch(/page/i);
+    expect(validateInPersonFieldMappings([{ ...fields[0], type: "TEXT", signerRole: undefined }], 1)).toMatch(/signature field/i);
+    expect(validateInPersonFieldMappings(fields, 1)).toBeNull();
+  });
+
+  it("requires staff identity confirmation, consent, and valid signature input", () => {
+    const valid = {
+      consentAccepted: true,
+      consentVersion: IN_PERSON_CONSENT_VERSION,
+      identityMethod: "PASSPORT",
+      identityChecked: true,
+      signatureMethod: "TYPED" as const,
+      typedSignature: "Fictional Signer",
+    };
+    expect(validateInPersonSignature(valid)).toBeNull();
+    expect(validateInPersonSignature({ ...valid, identityChecked: false })).toMatch(/identity/i);
+    expect(validateInPersonSignature({ ...valid, consentAccepted: false })).toMatch(/consent/i);
+    expect(validateInPersonSignature({ ...valid, typedSignature: " " })).toMatch(/typed signature/i);
+  });
+
+  it("places approved fields in the original page and appends an in-person record", async () => {
+    const original = await PDFDocument.create();
+    const originalPage = original.addPage([600, 800]);
+    originalPage.drawText("Fictional employment terms", { x: 30, y: 740 });
+    const sourceBytes = new Uint8Array(await original.save());
+    const finalBytes = await createMappedInPersonSignedPdf({
+      sourceBytes,
+      sourceSha256: "c".repeat(64),
+      documentName: "Sample contract.pdf",
+      contractRefCode: "TEST-001",
+      agencyName: "Fictional Agency",
+      templateVersion: "fictional-v1",
+      sessionId: "sample-session",
+      fields,
+      values: [
+        { fieldId: "employer-sign", value: "Fictional Employer" },
+        { fieldId: "helper-sign", value: "Fictional Helper" },
+      ],
+      signers: [
+        { role: "EMPLOYER", name: "Fictional Employer", method: "TYPED", signedAt: "2026-12-24T00:00:00.000Z", identityMethod: "PASSPORT", verifyingStaffName: "Fictional Staff", identityCheckedAt: "2026-12-24T00:00:00.000Z" },
+        { role: "HELPER", name: "Fictional Helper", method: "TYPED", signedAt: "2026-12-24T00:01:00.000Z", identityMethod: "WORK_PERMIT", verifyingStaffName: "Fictional Staff", identityCheckedAt: "2026-12-24T00:01:00.000Z" },
+      ],
+    });
+    const output = await PDFDocument.load(finalBytes);
+    expect(output.getPageCount()).toBe(2);
   });
 });
