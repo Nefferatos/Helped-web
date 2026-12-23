@@ -28,6 +28,7 @@ import {
   CalendarDays,
   Send,
   MessageCircle,
+  CircleDollarSign,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -168,6 +169,16 @@ const navItems = [
     iconBg: "linear-gradient(145deg, #6EE7F9, #0891B2)",
     iconShadow: "0 4px 0 #0E7490, 0 6px 12px rgba(8,145,178,0.45)",
     iconShadowActive: "0 2px 0 #0E7490, 0 3px 8px rgba(8,145,178,0.4)",
+    iconColor: "#fff",
+    badgeKey: null,
+  },
+  {
+    label: "Quotation & Payments",
+    path: adminPath("/finance"),
+    icon: CircleDollarSign,
+    iconBg: "linear-gradient(145deg, #7DD3FC, #0284C7)",
+    iconShadow: "0 4px 0 #0369A1, 0 6px 12px rgba(2,132,199,0.35)",
+    iconShadowActive: "0 2px 0 #0369A1, 0 3px 8px rgba(2,132,199,0.3)",
     iconColor: "#fff",
     badgeKey: null,
   },

@@ -24,6 +24,7 @@ export const InPersonTemplateEditor = ({ contractRefCode, file }: Props) => {
   const [templateKey, setTemplateKey] = useState(file.name.replace(/\.pdf$/i, "").slice(0, 100));
   const [templateId, setTemplateId] = useState("");
   const [pendingTemplates, setPendingTemplates] = useState<Array<{ id: string; template_key: string; version: number; fields: InPersonFieldMapping[] }>>([]);
+  const [approvedTemplates, setApprovedTemplates] = useState<Array<{ id: string; template_key: string; version: number; fields: InPersonFieldMapping[] }>>([]);
   const [requireContentReview, setRequireContentReview] = useState(true);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -48,7 +49,7 @@ export const InPersonTemplateEditor = ({ contractRefCode, file }: Props) => {
         if (!canvas) return;
         canvas.width = viewport.width;
         canvas.height = viewport.height;
-        await page.render({ canvas, canvasContext: canvas.getContext("2d")!, viewport }).promise;
+        await page.render({ canvasContext: canvas.getContext("2d")!, viewport }).promise;
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "Could not preview this PDF.");
       } finally { if (live) setLoading(false); }
@@ -59,10 +60,14 @@ export const InPersonTemplateEditor = ({ contractRefCode, file }: Props) => {
 
   useEffect(() => {
     let live = true;
-    void fetch(`/api/in-person-signing/templates?status=PENDING_REVIEW&fileUrl=${encodeURIComponent(file.url)}`, { headers: getAgencyAdminAuthHeaders() })
-      .then(async (response) => {
-        const body = await response.json().catch(() => ({})) as { templates?: typeof pendingTemplates };
-        if (live && response.ok) setPendingTemplates(body.templates ?? []);
+    void Promise.all(["PENDING_REVIEW", "APPROVED"].map((status) => fetch(`/api/in-person-signing/templates?status=${status}&fileUrl=${encodeURIComponent(file.url)}`, { headers: getAgencyAdminAuthHeaders() })))
+      .then(async ([pendingResponse, approvedResponse]) => {
+        const [pendingBody, approvedBody] = await Promise.all([
+          pendingResponse.json().catch(() => ({})) as Promise<{ templates?: typeof pendingTemplates }>,
+          approvedResponse.json().catch(() => ({})) as Promise<{ templates?: typeof approvedTemplates }>,
+        ]);
+        if (live && pendingResponse.ok) setPendingTemplates(pendingBody.templates ?? []);
+        if (live && approvedResponse.ok) setApprovedTemplates(approvedBody.templates ?? []);
       }).catch(() => undefined);
     return () => { live = false; };
   }, [file.url]);
@@ -82,7 +87,7 @@ export const InPersonTemplateEditor = ({ contractRefCode, file }: Props) => {
         if (live && canvas) {
           canvas.width = viewport.width;
           canvas.height = viewport.height;
-          await page.render({ canvas, canvasContext: canvas.getContext("2d")!, viewport }).promise;
+          await page.render({ canvasContext: canvas.getContext("2d")!, viewport }).promise;
         }
         await pdf.destroy();
       } catch (error) { if (live) toast.error(error instanceof Error ? error.message : "Could not render the PDF page."); }
@@ -96,13 +101,13 @@ export const InPersonTemplateEditor = ({ contractRefCode, file }: Props) => {
     const field: InPersonFieldMapping = {
       id, pageIndex, x: 0.08, y: 0.08, width: fieldType === "SIGNATURE" ? 0.28 : 0.22,
       height: fieldType === "SIGNATURE" ? 0.075 : 0.04, type: fieldType, signerRole: fieldRole,
-      label: `${fieldRole} ${fieldType.toLowerCase().replaceAll("_", " ")}`, required: true,
+      label: `${fieldRole} ${fieldType.toLowerCase().replace(/_/g, " ")}`, required: true,
     };
     setFields((current) => [...current, field]);
     setSelected(id);
   };
 
-  const startPointer = (event: React.PointerEvent<HTMLDivElement>, field: InPersonFieldMapping, resize: boolean) => {
+  const startPointer = (event: React.PointerEvent<HTMLElement>, field: InPersonFieldMapping, resize: boolean) => {
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     const rect = stageRef.current?.getBoundingClientRect();
@@ -188,6 +193,7 @@ export const InPersonTemplateEditor = ({ contractRefCode, file }: Props) => {
           </div>
         </div>)}
         {pendingTemplates.map((template) => <button key={template.id} type="button" onClick={() => { setTemplateId(template.id); setTemplateKey(template.template_key); setFields(template.fields); }} className="w-full rounded border border-amber-400 bg-amber-50 px-2 py-2 text-left text-xs font-semibold">Review pending {template.template_key} v{template.version}</button>)}
+        {approvedTemplates.map((template) => <button key={template.id} type="button" onClick={() => { setTemplateId(""); setTemplateKey(template.template_key); setFields(template.fields); toast.message(`Copied approved version ${template.version}. Saving creates a new review version.`); }} className="w-full rounded border border-emerald-300 bg-emerald-50 px-2 py-2 text-left text-xs font-semibold">Copy approved {template.template_key} v{template.version} to new version</button>)}
         <label className="block text-xs"><input type="checkbox" checked={requireContentReview} onChange={(event) => setRequireContentReview(event.target.checked)} /> Require staff to confirm content review</label>
         <button type="button" disabled={busy || fields.length === 0} onClick={() => void saveTemplate()} className="w-full rounded bg-violet-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-40">Save mapping for review</button>
         {templateId && <button type="button" disabled={busy} onClick={() => void approveTemplate()} className="w-full rounded border border-emerald-700 px-3 py-2 text-sm font-bold text-emerald-900 disabled:opacity-40">Approve template mapping</button>}

@@ -120,6 +120,22 @@ export const openEmployerDocument = async (
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
 };
 
+export const printEmployerDocument = async (file: EmployerDocumentFile) => {
+  const url = getEmployerDocumentUrl(file.url);
+  const response = await fetch(url, {
+    headers: url.startsWith("/api/") ? { ...getAgencyAdminAuthHeaders() } : undefined,
+  });
+  if (!response.ok) throw new Error(`Failed to load ${file.name}`);
+  const objectUrl = URL.createObjectURL(await response.blob());
+  const preview = window.open(objectUrl, "_blank", "noopener,noreferrer");
+  if (!preview) {
+    URL.revokeObjectURL(objectUrl);
+    throw new Error("Allow pop-ups to print this document");
+  }
+  preview.addEventListener("load", () => preview.print(), { once: true });
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+};
+
 /** Download one selected file, or package multiple authenticated files into one ZIP. */
 export const downloadEmployerDocuments = async (
   files: EmployerDocumentFile[],
@@ -134,6 +150,7 @@ export const downloadEmployerDocuments = async (
   const JSZip = (await import("jszip")).default;
   const zip = new JSZip();
   const usedPaths = new Set<string>();
+  // eslint-disable-next-line no-control-regex -- Strip control bytes from ZIP entry names.
   const safeName = (value: string) => value.replace(/[<>:"/\\|?*\x00-\x1F]/g, "_").trim() || "document";
 
   for (const file of files) {

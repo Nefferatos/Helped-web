@@ -73,6 +73,7 @@ import {
   toPublicMaidProfile,
 } from "./publicMaid";
 import { isMaidReferenceCodeConflict } from "./maidErrors";
+import { calculateFinanceTotals } from "../../shared/agency-finance";
 
 type AssetsBinding = {
   fetch: (request: Request) => Promise<Response>;
@@ -14135,6 +14136,213 @@ type InPersonSignatureRow = {
 
 const inPersonFeatureIsEnabled = (env: Bindings) =>
   env.ESIGN_LEGAL_REVIEW_APPROVED?.trim().toLowerCase() === "true";
+
+type AgencyFinanceQuotationRow = {
+  id: string; agency_id: number; quotation_number: string; employer_ref_code: string;
+  employer_name_snapshot: string; maid_reference_code: string | null; maid_name_snapshot: string | null;
+  contract_ref_code: string | null; currency: string; subtotal_cents: number; discount_cents: number;
+  tax_cents: number; total_cents: number; status: string; valid_until: string | null; notes: string;
+  terms: string; created_by: string; accepted_by: string | null; accepted_at: string | null; created_at: string;
+  updated_at: string; converted_invoice_id: string | null;
+};
+type AgencyFinanceInvoiceRow = {
+  id: string; agency_id: number; invoice_number: string; quotation_id: string | null;
+  employer_ref_code: string; employer_name_snapshot: string; maid_reference_code: string | null;
+  maid_name_snapshot: string | null; contract_ref_code: string | null; currency: string;
+  subtotal_cents: number; discount_cents: number; tax_cents: number; total_cents: number;
+  status: string; issued_at: string | null; due_date: string | null; notes: string; terms: string;
+  created_by: string; created_at: string; updated_at: string;
+  agency_invoice_lines?: Array<{ description: string; quantity: number; unit_price_cents: number; discount_cents: number; tax_rate_bps: number; subtotal_cents: number; tax_cents: number; total_cents: number }>;
+};
+const isAgencyFinanceIsoDate = (value: string | undefined) => Boolean(value && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value);
+
+app.get("/api/agency-finance/quotations", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Financial records require the configured Supabase database." }, 503);
+  const status = toTrimmedString(c.req.query("status"));
+  const rows = await fetchSupabaseTableRows<AgencyFinanceQuotationRow & { agency_quotation_lines?: unknown[] }>(config, "agency_quotations", {
+    select: "*,agency_quotation_lines(*)", filters: { agency_id: admin.agencyId, ...(status ? { status } : {}) },
+    orderBy: "created_at.desc", limit: 200,
+  });
+  return c.json({ quotations: rows });
+}));
+
+app.get("/api/agency-finance/fee-categories", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord; const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Financial records require the configured Supabase database." }, 503);
+  const rows = await fetchSupabaseTableRows<Record<string, unknown>>(config, "agency_fee_categories", { filters: { agency_id: admin.agencyId, active: true }, orderBy: "name.asc", limit: 200 });
+  return c.json({ categories: rows });
+}));
+
+app.get("/api/agency-finance/placements", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const data = await loadData(c.env, { readOnly: true });
+  const placements = data.employers.filter((row) => (row.agencyId ?? 1) === admin.agencyId).map((row) => ({
+    contractRefCode: row.refCode,
+    employerName: toTrimmedString(row.employer.name),
+    employerEmail: toTrimmedString(row.employer.email),
+    employerPhone: toTrimmedString(row.employer.mobileNumber || row.employer.residentialPhone),
+    employerCountry: toTrimmedString(row.employer.nationality),
+    maidName: toTrimmedString(row.maid.name),
+    maidReferenceCode: toTrimmedString(row.maid.referenceCode),
+  })).filter((row) => row.employerName).sort((left, right) => compareReferenceCodes(left.contractRefCode, right.contractRefCode));
+  const agencyProfile = data.companyProfile;
+  return c.json({ placements, agencyProfile: {
+    name: agencyProfile.company_name, licenseNo: agencyProfile.license_no,
+    address: [agencyProfile.address_line1, agencyProfile.address_line2, agencyProfile.postal_code, agencyProfile.country].filter(Boolean).join(", "),
+    phone: agencyProfile.contact_phone, email: agencyProfile.contact_email,
+  } });
+}));
+
+app.post("/api/agency-finance/fee-categories", requireAgencyAdminAuth, canAdministerAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord; const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Financial records require the configured Supabase database." }, 503);
+  const body = await parseBody<{ name?: string; defaultTaxRateBps?: number }>(c.req.raw);
+  const name = toTrimmedString(body?.name); const tax = Number(body?.defaultTaxRateBps ?? 0);
+  if (!name || name.length > 100 || !Number.isInteger(tax) || tax < 0 || tax > 10000) return c.json({ error: "Enter a category name and valid tax rate." }, 400);
+  const response = await fetch(`${config.baseUrl}/rest/v1/agency_fee_categories`, { method: "POST", headers: supabaseHeaders(config, { "content-type": "application/json", prefer: "return=representation" }), body: JSON.stringify({ agency_id: admin.agencyId, name, default_tax_rate_bps: tax, created_by: String(admin.id) }) });
+  if (!response.ok) throw new Error(`Could not save fee category (${response.status}).`);
+  return c.json({ category: (await response.json() as unknown[])[0] }, 201);
+}));
+
+app.post("/api/agency-finance/quotations", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Financial records require the configured Supabase database." }, 503);
+  const body = await parseBody<{ contractRefCode?: string; validUntil?: string; notes?: string; terms?: string; lines?: Array<{ description?: string; quantity?: number; unitPriceCents?: number; discountCents?: number; taxRateBps?: number }> }>(c.req.raw);
+  const contractRefCode = toTrimmedString(body?.contractRefCode);
+  if (!contractRefCode || !Array.isArray(body?.lines) || body.lines.length > 100 || (body.validUntil && !isAgencyFinanceIsoDate(body.validUntil))) return c.json({ error: "Choose an employer contract, add up to 100 quotation lines, and enter a valid validity date." }, 400);
+  let totals;
+  try { totals = calculateFinanceTotals(body.lines.map((line) => ({ description: String(line.description ?? ""), quantity: Number(line.quantity), unitPriceCents: Number(line.unitPriceCents), discountCents: Number(line.discountCents ?? 0), taxRateBps: Number(line.taxRateBps ?? 0) }))); }
+  catch (error) { return c.json({ error: error instanceof Error ? error.message : "Invalid quotation lines." }, 400); }
+  const data = await loadData(c.env, { readOnly: true });
+  const contract = data.employers.find((row) => row.refCode === contractRefCode && (row.agencyId ?? 1) === admin.agencyId);
+  if (!contract) return c.json({ error: "Employer contract not found in this agency." }, 404);
+  const employerName = toTrimmedString(contract.employer.name);
+  const maidName = toTrimmedString(contract.maid.name);
+  if (!employerName) return c.json({ error: "Add an employer name to the contract before creating a quotation." }, 409);
+  const id = await callSupabaseRpc<string>(config, "create_agency_quotation", {
+    p_agency_id: admin.agencyId, p_employer_ref_code: contractRefCode, p_employer_name: employerName,
+    p_maid_reference_code: toTrimmedString(contract.maid.referenceCode), p_maid_name: maidName,
+    p_contract_ref_code: contractRefCode, p_lines: body.lines.map((line) => ({ description: toTrimmedString(line.description), quantity: Number(line.quantity), unitPriceCents: Number(line.unitPriceCents), discountCents: Number(line.discountCents ?? 0), taxRateBps: Number(line.taxRateBps ?? 0) })),
+    p_valid_until: body.validUntil || null, p_notes: toTrimmedString(body.notes), p_terms: toTrimmedString(body.terms), p_created_by: String(admin.id),
+  });
+  const [quotation] = await fetchSupabaseTableRows<AgencyFinanceQuotationRow>(config, "agency_quotations", { filters: { id: String(id), agency_id: admin.agencyId }, limit: 1 });
+  return c.json({ quotation, totals }, 201);
+}));
+
+app.post("/api/agency-finance/quotations/:quotationId/accept", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord; const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Financial records require the configured Supabase database." }, 503);
+  const accepted = await callSupabaseRpc<boolean>(config, "accept_agency_quotation", { p_agency_id: admin.agencyId, p_quotation_id: c.req.param("quotationId"), p_actor_id: String(admin.id) });
+  return accepted ? c.json({ accepted: true }) : c.json({ error: "Quotation is not eligible for acceptance." }, 409);
+}));
+
+app.post("/api/agency-finance/quotations/:quotationId/issue", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord; const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Financial records require the configured Supabase database." }, 503);
+  const issued = await callSupabaseRpc<boolean>(config, "issue_agency_quotation", { p_agency_id: admin.agencyId, p_quotation_id: c.req.param("quotationId"), p_actor_id: String(admin.id) });
+  return issued ? c.json({ issued: true }) : c.json({ error: "Only a draft quotation may be issued." }, 409);
+}));
+
+app.post("/api/agency-finance/quotations/:quotationId/convert", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord; const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Financial records require the configured Supabase database." }, 503);
+  const body = await parseBody<{ dueDate?: string }>(c.req.raw);
+  const id = await callSupabaseRpc<string>(config, "convert_agency_quotation_to_invoice", { p_agency_id: admin.agencyId, p_quotation_id: c.req.param("quotationId"), p_due_date: body?.dueDate || null, p_created_by: String(admin.id) });
+  return c.json({ invoiceId: id }, 201);
+}));
+
+app.post("/api/agency-finance/invoices", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord; const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Financial records require the configured Supabase database." }, 503);
+  const body = await parseBody<{ contractRefCode?: string; dueDate?: string; notes?: string; terms?: string; lines?: Array<{ description?: string; quantity?: number; unitPriceCents?: number; discountCents?: number; taxRateBps?: number }> }>(c.req.raw);
+  const contractRefCode = toTrimmedString(body?.contractRefCode);
+  if (!contractRefCode || !Array.isArray(body?.lines) || body.lines.length > 100 || (body.dueDate && !isAgencyFinanceIsoDate(body.dueDate))) return c.json({ error: "Choose an employer contract, add up to 100 invoice lines, and enter a valid due date." }, 400);
+  let totals;
+  try { totals = calculateFinanceTotals(body.lines.map((line) => ({ description: String(line.description ?? ""), quantity: Number(line.quantity), unitPriceCents: Number(line.unitPriceCents), discountCents: Number(line.discountCents ?? 0), taxRateBps: Number(line.taxRateBps ?? 0) }))); }
+  catch (error) { return c.json({ error: error instanceof Error ? error.message : "Invalid invoice lines." }, 400); }
+  const data = await loadData(c.env, { readOnly: true });
+  const contract = data.employers.find((row) => row.refCode === contractRefCode && (row.agencyId ?? 1) === admin.agencyId);
+  if (!contract) return c.json({ error: "Employer contract not found in this agency." }, 404);
+  const employerName = toTrimmedString(contract.employer.name); const maidName = toTrimmedString(contract.maid.name);
+  if (!employerName) return c.json({ error: "Add an employer name to the contract before invoicing." }, 409);
+  const id = await callSupabaseRpc<string>(config, "create_agency_invoice", {
+    p_agency_id: admin.agencyId, p_employer_ref_code: contractRefCode, p_employer_name: employerName,
+    p_maid_reference_code: toTrimmedString(contract.maid.referenceCode), p_maid_name: maidName,
+    p_contract_ref_code: contractRefCode, p_lines: body.lines.map((line) => ({ description: toTrimmedString(line.description), quantity: Number(line.quantity), unitPriceCents: Number(line.unitPriceCents), discountCents: Number(line.discountCents ?? 0), taxRateBps: Number(line.taxRateBps ?? 0) })),
+    p_due_date: body.dueDate || null, p_notes: toTrimmedString(body.notes), p_terms: toTrimmedString(body.terms), p_created_by: String(admin.id),
+  });
+  return c.json({ invoiceId: id, totals }, 201);
+}));
+
+app.get("/api/agency-finance/invoices", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord; const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Financial records require the configured Supabase database." }, 503);
+  const status = toTrimmedString(c.req.query("status"));
+  const invoices = await fetchSupabaseTableRows<AgencyFinanceInvoiceRow>(config, "agency_invoices", { select: "*,agency_invoice_lines(*)", filters: { agency_id: admin.agencyId, ...(status ? { status } : {}) }, orderBy: "created_at.desc", limit: 200 });
+  const ids = invoices.map((row) => row.id);
+  const payments = ids.length ? await fetchSupabaseTableRows<Record<string, unknown>>(config, "agency_invoice_payments", { filters: { agency_id: admin.agencyId }, filterExpressions: { invoice_id: `in.(${ids.join(",")})` }, orderBy: "payment_date.desc", limit: 1000 }) : [];
+  const paymentIds = payments.map((row) => String(row.id));
+  const [receipts, adjustments] = paymentIds.length ? await Promise.all([
+    fetchSupabaseTableRows<Record<string, unknown>>(config, "agency_official_receipts", { filters: { agency_id: admin.agencyId }, filterExpressions: { payment_id: `in.(${paymentIds.join(",")})` }, limit: 1000 }),
+    fetchSupabaseTableRows<Record<string, unknown>>(config, "agency_payment_adjustments", { filters: { agency_id: admin.agencyId }, filterExpressions: { payment_id: `in.(${paymentIds.join(",")})` }, limit: 1000 }),
+  ]) : [[], []];
+  const invoicesWithPayments = invoices.map((invoice) => {
+    const invoicePayments = payments.filter((payment) => payment.invoice_id === invoice.id);
+    const paymentDetails = invoicePayments.map((payment) => {
+      const paymentAdjustments = adjustments.filter((adjustment) => adjustment.payment_id === payment.id);
+      const netAmountCents = Math.max(0, Number(payment.amount_cents) - paymentAdjustments.reduce((sum, adjustment) => sum + Number(adjustment.amount_cents), 0));
+      return { ...payment, net_amount_cents: netAmountCents, adjustments: paymentAdjustments, receipt: receipts.find((receipt) => receipt.payment_id === payment.id) ?? null };
+    });
+    const paidCents = paymentDetails.reduce((sum, payment) => sum + payment.net_amount_cents, 0);
+    const balance = Number(invoice.total_cents) - paidCents;
+    const today = new Date().toISOString().slice(0, 10);
+    const status = ["DRAFT", "CANCELLED", "VOIDED"].includes(invoice.status) ? invoice.status : balance === 0 ? "PAID" : paidCents > 0 ? "PARTIALLY_PAID" : invoice.due_date && invoice.due_date < today ? "OVERDUE" : "UNPAID";
+    return { ...invoice, status, paid_cents: paidCents, balance_cents: balance, payments: paymentDetails };
+  });
+  return c.json({ invoices: invoicesWithPayments });
+}));
+
+app.post("/api/agency-finance/invoices/:invoiceId/payments", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord; const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Financial records require the configured Supabase database." }, 503);
+  const body = await parseBody<{ amountCents?: number; paymentDate?: string; paymentMethod?: string; transactionReference?: string; notes?: string; idempotencyKey?: string }>(c.req.raw);
+  if (!Number.isSafeInteger(body?.amountCents) || Number(body?.amountCents) <= 0 || !isAgencyFinanceIsoDate(body?.paymentDate) || !["CASH", "PAYNOW", "BANK_TRANSFER", "CHEQUE", "CARD_EXTERNAL", "OTHER"].includes(toTrimmedString(body?.paymentMethod)) || !/^[A-Za-z0-9_-]{16,120}$/.test(toTrimmedString(body?.idempotencyKey))) return c.json({ error: "Enter a valid payment amount, date, method, and submission key." }, 400);
+  const result = await callSupabaseRpc<Record<string, unknown>>(config, "record_agency_invoice_payment", {
+    p_agency_id: admin.agencyId, p_invoice_id: c.req.param("invoiceId"), p_amount_cents: body.amountCents,
+    p_payment_date: body.paymentDate, p_payment_method: body.paymentMethod, p_transaction_reference: toTrimmedString(body.transactionReference),
+    p_notes: toTrimmedString(body.notes), p_idempotency_key: body.idempotencyKey, p_actor_id: String(admin.id),
+  });
+  return c.json(result, 201);
+}));
+
+app.post("/api/agency-finance/payments/:paymentId/adjustments", requireAgencyAdminAuth, canAdministerAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord; const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Financial records require the configured Supabase database." }, 503);
+  const body = await parseBody<{ adjustmentType?: string; amountCents?: number; reason?: string; idempotencyKey?: string }>(c.req.raw);
+  const reason = toTrimmedString(body?.reason);
+  if (!["REVERSAL", "REFUND"].includes(toTrimmedString(body?.adjustmentType)) || !Number.isSafeInteger(body?.amountCents) || Number(body?.amountCents) <= 0 || reason.length < 1 || reason.length > 500 || !/^[A-Za-z0-9_-]{16,120}$/.test(toTrimmedString(body?.idempotencyKey))) return c.json({ error: "Enter an adjustment type, positive amount, reason, and submission key." }, 400);
+  const result = await callSupabaseRpc<Record<string, unknown>>(config, "adjust_agency_invoice_payment", {
+    p_agency_id: admin.agencyId, p_payment_id: c.req.param("paymentId"), p_adjustment_type: body.adjustmentType,
+    p_amount_cents: body.amountCents, p_reason: reason, p_idempotency_key: body.idempotencyKey, p_actor_id: String(admin.id),
+  });
+  return c.json(result, 201);
+}));
+
+app.get("/api/agency-finance/receipts", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord; const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Financial records require the configured Supabase database." }, 503);
+  const receipts = await fetchSupabaseTableRows<Record<string, unknown>>(config, "agency_official_receipts", { filters: { agency_id: admin.agencyId }, orderBy: "issued_at.desc", limit: 200 });
+  const paymentIds = receipts.map((row) => String(row.payment_id));
+  const invoiceIds = receipts.map((row) => String(row.invoice_id));
+  const [payments, invoices] = await Promise.all([
+    paymentIds.length ? fetchSupabaseTableRows<Record<string, unknown>>(config, "agency_invoice_payments", { filters: { agency_id: admin.agencyId }, filterExpressions: { id: `in.(${paymentIds.join(",")})` }, limit: 200 }) : Promise.resolve([]),
+    invoiceIds.length ? fetchSupabaseTableRows<AgencyFinanceInvoiceRow>(config, "agency_invoices", { filters: { agency_id: admin.agencyId }, filterExpressions: { id: `in.(${invoiceIds.join(",")})` }, limit: 200 }) : Promise.resolve([]),
+  ]);
+  return c.json({ receipts: receipts.map((receipt) => ({ ...receipt, payment: payments.find((payment) => payment.id === receipt.payment_id) ?? null, invoice: invoices.find((invoice) => invoice.id === receipt.invoice_id) ?? null })) });
+}));
 
 app.get("/api/in-person-signing/templates", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;

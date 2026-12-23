@@ -23,7 +23,7 @@ preview_id = "595830971f4f4125975ddcdeb627de67"
 SUPABASE_USE_NORMALIZED = "false"
 ROLLING_ARRIVAL_REPORT_AGENCY_ID = "1"
 STORAGE_BACKEND = "supabase"
-APP_PUBLIC_URL = "https://rinzinagency.com"
+APP_PUBLIC_URL = "http://localhost:8080"
 LOCAL_AGENCY_AUTH_URL = "http://127.0.0.1:3001/api/agency-auth/me"
 MAID_PREVIEW_SAFE_MODE = "true"
 ANTHROPIC_MODEL = "claude-haiku-4-5"
@@ -35,6 +35,7 @@ AI_AUTOPILOT_ENABLED = "true"
 KNOWLEDGE_EMBEDDING_MODEL = "@cf/baai/bge-small-en-v1.5"
 RESEND_FROM = "Find Maid <no-reply@rinzinagency.com>"
 DEV_EXPOSE_CONFIRMATION_CODE = "false"
+ESIGN_LEGAL_REVIEW_APPROVED = "true"
 
 [observability.logs]
 enabled = false
