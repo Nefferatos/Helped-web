@@ -281,6 +281,40 @@ const CategoryFileUpload = ({
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [templateChoices, setTemplateChoices] = useState<Array<{ id: string; template_key: string; version: number }>>([]);
+  const [templateChoice, setTemplateChoice] = useState("");
+
+  const findReusableTemplates = async () => {
+    setIsGenerating(true);
+    try {
+      const response = await fetch("/api/in-person-signing/templates?status=APPROVED", { headers: getAgencyAdminAuthHeaders() });
+      const body = await response.json().catch(() => ({})) as { templates?: Array<{ id: string; template_key: string; version: number }>; error?: string };
+      if (!response.ok) throw new Error(body.error || "Could not load approved templates.");
+      const choices = body.templates ?? [];
+      setTemplateChoices(choices);
+      if (choices.length) setTemplateChoice(choices[0].id);
+      else toast.message("No approved contract templates are available yet.");
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Could not load approved templates."); }
+    finally { setIsGenerating(false); }
+  };
+
+  const generateFromTemplate = async () => {
+    if (!templateChoice || !refCode || refCode === "temp") { toast.error("Save this employer contract before generating a PDF."); return; }
+    setIsGenerating(true);
+    try {
+      const response = await fetch(`/api/in-person-signing/templates/${encodeURIComponent(templateChoice)}/generate`, {
+        method: "POST", headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+        body: JSON.stringify({ contractRefCode: refCode }),
+      });
+      const body = await response.json().catch(() => ({})) as { document?: UploadedFile; error?: string };
+      if (!response.ok || !body.document?.url || !body.document.name) throw new Error(body.error || "Could not generate a contract PDF.");
+      onUpload((current) => mergeUploadedFiles(current, [{ ...body.document!, category }]));
+      toast.success("Contract generated from the approved template. Save the contract record to attach it.");
+      setTemplateChoices([]);
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Could not generate a contract PDF."); }
+    finally { setIsGenerating(false); }
+  };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
@@ -356,6 +390,12 @@ const CategoryFileUpload = ({
                 )}
               </div>
             ))}
+          </div>
+        )}
+        {!readOnly && refCode && refCode !== "temp" && (
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            {templateChoices.length > 0 && <select aria-label="Approved contract template" value={templateChoice} onChange={(event) => setTemplateChoice(event.target.value)} className="min-h-9 max-w-48 rounded border border-emerald-200 bg-white px-2 text-[11px]">{templateChoices.map((template) => <option key={template.id} value={template.id}>{template.template_key} v{template.version}</option>)}</select>}
+            <button type="button" onClick={() => templateChoices.length ? void generateFromTemplate() : void findReusableTemplates()} disabled={isGenerating} className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2.5 text-[11px] font-bold text-violet-800 disabled:opacity-50">{isGenerating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileCheck2 className="h-3.5 w-3.5" />}{templateChoices.length ? "Generate contract" : "Use approved template"}</button>
           </div>
         )}
         {!readOnly && (

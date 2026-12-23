@@ -7,7 +7,7 @@ import { adminPath } from "@/lib/routes";
 import { IN_PERSON_CONSENT_TEXT, IN_PERSON_CONSENT_VERSION, type InPersonFieldMapping, type InPersonSignerRole } from "../../../shared/in-person-esignature";
 
 type Doc = { name: string; url: string; category: string };
-type Template = { id: string; source_storage_ref: string; template_key: string; version: number; fields: InPersonFieldMapping[]; required_signer_roles: InPersonSignerRole[]; require_staff_content_review: boolean };
+type Template = { id: string; source_storage_ref: string; template_key: string; version: number; fields: InPersonFieldMapping[]; required_signer_roles: InPersonSignerRole[]; require_staff_content_review: boolean; document_instances?: Array<{ document_storage_ref: string }> };
 type Flow = { id: string; doc: Doc; template: Template; roleIndex: number };
 type Session = { id: string; template_id: string; status: string };
 export type SigningDocumentStatus = { status: "MAPPING_REQUIRED" | "NOT_SIGNED" | "PENDING" | "PARTIALLY_SIGNED" | "SIGNED"; sessionId?: string };
@@ -96,7 +96,7 @@ export const InPersonSigningWorkflow = ({ contractRefCode, documents, selectedDo
   const current = flow[0];
   const currentRole = current?.template.required_signer_roles[current.roleIndex];
   const currentName = currentRole ? signerNames[currentRole] : "";
-  const signerFields = current ? current.template.fields.filter((field) => field.signerRole === currentRole) : [];
+  const signerFields = current ? current.template.fields.filter((field) => field.signerRole === currentRole && !field.dataBinding) : [];
 
   useEffect(() => {
     let live = true;
@@ -118,9 +118,9 @@ export const InPersonSigningWorkflow = ({ contractRefCode, documents, selectedDo
 
         const statuses: Record<string, SigningDocumentStatus> = {};
         for (const doc of documents.filter((item) => /\.pdf$/i.test(item.name))) {
-          const template = loadedTemplates.find((item) => item.source_storage_ref === doc.url);
+          const template = loadedTemplates.find((item) => item.source_storage_ref === doc.url || item.document_instances?.some((instance) => instance.document_storage_ref === doc.url));
           if (!template) { statuses[doc.url] = { status: "MAPPING_REQUIRED" }; continue; }
-          const docSessions = sessions.filter((session) => session.template_id === template.id);
+          const docSessions = sessions.filter((session) => session.template_id === template.id && session.source_storage_ref === doc.url);
           const latest = docSessions[0];
           if (!latest) { statuses[doc.url] = { status: "NOT_SIGNED" }; continue; }
           if (latest.status === "COMPLETED") { statuses[doc.url] = { status: "SIGNED", sessionId: latest.id }; continue; }
@@ -137,7 +137,7 @@ export const InPersonSigningWorkflow = ({ contractRefCode, documents, selectedDo
         const resumed: Flow[] = [];
         for (const session of activeSessions) {
           const template = loadedTemplates.find((item) => item.id === session.template_id);
-          const doc = documents.find((item) => item.url === template?.source_storage_ref);
+          const doc = documents.find((item) => item.url === template?.source_storage_ref || template?.document_instances?.some((instance) => instance.document_storage_ref === item.url));
           if (!template || !doc) continue;
           const details = await fetch(`/api/in-person-signing/sessions/${encodeURIComponent(session.id)}`, { headers: getAgencyAdminAuthHeaders() });
           const detailBody = await details.json().catch(() => ({})) as { signatures?: Array<{ signer_role: InPersonSignerRole }> };
@@ -171,7 +171,7 @@ export const InPersonSigningWorkflow = ({ contractRefCode, documents, selectedDo
     return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [current]);
 
-  const templatesFor = (doc: Doc) => templates.find((template) => template.source_storage_ref === doc.url);
+  const templatesFor = (doc: Doc) => templates.find((template) => template.source_storage_ref === doc.url || template.document_instances?.some((instance) => instance.document_storage_ref === doc.url));
   const eligibleSelected = selectedDocuments.filter((doc) => Boolean(templatesFor(doc)));
   const needsContentReview = eligibleSelected.some((doc) => templatesFor(doc)?.require_staff_content_review);
 
@@ -187,7 +187,7 @@ export const InPersonSigningWorkflow = ({ contractRefCode, documents, selectedDo
         sessionKeysRef.current.set(doc.url, idempotencyKey);
         const response = await fetch("/api/in-person-signing/sessions", {
           method: "POST", headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
-          body: JSON.stringify({ contractRefCode, templateId: template.id, idempotencyKey, contentReviewConfirmed: contentReviewed }),
+          body: JSON.stringify({ contractRefCode, templateId: template.id, documentStorageRef: doc.url, idempotencyKey, contentReviewConfirmed: contentReviewed }),
         });
         const body = await response.json().catch(() => ({})) as { error?: string; idempotentReplay?: boolean; session?: Session };
         if (!response.ok || !body.session?.id) throw new Error(body.error || `Could not start signing for ${doc.name}.`);

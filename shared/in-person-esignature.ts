@@ -13,6 +13,8 @@ export type InPersonFieldMapping = {
   signerRole?: InPersonSignerRole;
   label: string;
   required: boolean;
+  /** Trusted data key populated only when generating a document from this approved template. */
+  dataBinding?: "EMPLOYER_NAME" | "HELPER_NAME" | "CONTRACT_REFERENCE" | "AGENCY_NAME";
 };
 
 export const IN_PERSON_CONSENT_VERSION = "in-person-esign-consent-v1";
@@ -40,6 +42,9 @@ export const validateInPersonFieldMappings = (
       field.x < 0 || field.y < 0 || field.width <= 0 || field.height <= 0 ||
       field.x + field.width > 1 || field.y + field.height > 1) {
       return `Field ${field.label || field.id} must fit within its page.`;
+    }
+    if (field.dataBinding && (field.type !== "TEXT" || !["EMPLOYER_NAME", "HELPER_NAME", "CONTRACT_REFERENCE", "AGENCY_NAME"].includes(field.dataBinding))) {
+      return `Field ${field.label || field.id} has an unsupported contract data binding.`;
     }
     if (!["SIGNATURE", "PRINTED_NAME", "SIGNING_DATE", "TEXT", "CHECKBOX"].includes(field.type)) {
       return `Field ${field.label || field.id} has an unsupported type.`;

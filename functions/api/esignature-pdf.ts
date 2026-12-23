@@ -24,6 +24,40 @@ export const getPdfPageCount = async (sourceBytes: Uint8Array<ArrayBuffer>) =>
 export const getPdfPageRotations = async (sourceBytes: Uint8Array<ArrayBuffer>) =>
   (await PDFDocument.load(sourceBytes)).getPages().map((page) => page.getRotation().angle % 360);
 
+/** Creates one concrete contract instance from a verified approved template. */
+export const createGeneratedInPersonContractPdf = async (input: {
+  sourceBytes: Uint8Array<ArrayBuffer>;
+  templateKey: string;
+  templateVersion: number;
+  contractRefCode: string;
+  bindings: Record<"EMPLOYER_NAME" | "HELPER_NAME" | "CONTRACT_REFERENCE" | "AGENCY_NAME", string>;
+  fields: InPersonFieldMapping[];
+}) => {
+  const pdf = await PDFDocument.load(input.sourceBytes, { updateMetadata: false });
+  if ((await getPdfPageRotations(input.sourceBytes)).some((angle) => angle !== 0)) {
+    throw new Error("Rotate template pages to zero before generating a contract.");
+  }
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  for (const field of input.fields) {
+    if (!field.dataBinding) continue;
+    const page = pdf.getPage(field.pageIndex);
+    const text = input.bindings[field.dataBinding].replace(/[\r\n\t]+/g, " ").slice(0, 160);
+    if (!text) continue;
+    const fontSize = Math.max(7, Math.min(14, page.getHeight() * field.height * 0.65));
+    page.drawText(text, {
+      x: page.getWidth() * field.x,
+      y: page.getHeight() * (1 - field.y - field.height) + 2,
+      size: fontSize,
+      maxWidth: page.getWidth() * field.width,
+      font,
+      lineHeight: fontSize * 1.1,
+    });
+  }
+  pdf.setTitle(`Employment contract ${input.contractRefCode}`);
+  pdf.setSubject(`Generated from approved contract template ${input.templateKey} version ${input.templateVersion}`);
+  return new Uint8Array(await pdf.save({ useObjectStreams: false }));
+};
+
 /**
  * Applies approved normalized template coordinates to the original PDF and
  * appends an in-person audit page. Coordinates use the visible page bounds;
@@ -59,6 +93,8 @@ export const createMappedInPersonSignedPdf = async (input: {
     const page = pages[field.pageIndex];
     if (!page) throw new Error("APPROVED_FIELD_PAGE_NOT_FOUND");
     if (page.getRotation().angle % 360 !== 0) throw new Error("ROTATED_TEMPLATE_PAGE_NOT_SUPPORTED");
+    // Contract data was printed into this generated document before signing.
+    if (field.dataBinding) continue;
     const value = valueById.get(field.id);
     if (field.required && !value) throw new Error(`REQUIRED_FIELD_EMPTY:${field.id}`);
     if (!value) continue;

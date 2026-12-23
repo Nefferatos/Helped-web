@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEq
 import express from "express";
 import { Router, Request, Response, NextFunction } from "express";
 import { Api, TelegramClient } from "teleproto";
-import { CustomFile } from "teleproto/client/uploads";
+import { CustomFile } from "teleproto/client/methods/uploads";
 import { StringSession } from "teleproto/sessions";
 import { query } from "../db";
 import { createRateLimit } from "../middleware/rateLimit";
@@ -273,9 +273,9 @@ const sendDirectBroadcast = async (req: Request, res: Response, media?: DirectMe
     const imported = await client.importContacts(phoneNumbers.map((phone, index) => ({ phone, firstName: `Recipient ${index + 1}`, clientId: index + 1 })));
     const contactUsers = [...(imported.users || []), ...(await client.getContacts())];
     const byId = new Map(contactUsers.map((user) => [String(user.id), user]));
-    const byPhone = new Map(contactUsers.filter((user): user is Api.User => user.className === "User" && Boolean(user.phone)).map((user) => [String(user.phone).replace(/\D/g, ""), user]));
+    const byPhone = new Map(contactUsers.filter((user): user is { className: string; phone: string; id: string | number } => user.className === "User" && Boolean(user.phone)).map((user) => [String(user.phone).replace(/\D/g, ""), user]));
     const recipients = phoneNumbers.map((phone, index) => {
-      const importedContact = (imported.imported || []).find((item) => Number(item.clientId) === index + 1);
+      const importedContact = (imported.imported || []).find((item: { clientId?: number | string }) => Number(item.clientId) === index + 1);
       return (importedContact && byId.get(String(importedContact.userId))) || byPhone.get(phone.replace(/\D/g, "")) || null;
     });
     const matchedCount = recipients.filter(Boolean).length;

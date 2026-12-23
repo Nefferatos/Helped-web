@@ -19,7 +19,8 @@ import {
   validateInPersonSignature,
   type InPersonFieldMapping,
 } from "../../../shared/in-person-esignature";
-import { createMappedInPersonSignedPdf } from "../../../functions/api/esignature-pdf";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { createGeneratedInPersonContractPdf, createMappedInPersonSignedPdf } from "../../../functions/api/esignature-pdf";
 
 describe("e-signature payload validation", () => {
   it("accepts a typed signature with explicit consent", () => {
@@ -243,8 +244,14 @@ describe("signed PDF generation", () => {
 
 describe("in-person template mapping and signing validation", () => {
   const fields: InPersonFieldMapping[] = [
+    { id: "employer-name", pageIndex: 0, x: 0.1, y: 0.2, width: 0.4, height: 0.04, type: "TEXT", label: "Employer name", required: true, dataBinding: "EMPLOYER_NAME" },
+    { id: "helper-name", pageIndex: 0, x: 0.1, y: 0.3, width: 0.4, height: 0.04, type: "TEXT", label: "Helper name", required: true, dataBinding: "HELPER_NAME" },
+    { id: "employer-date", pageIndex: 0, x: 0.1, y: 0.5, width: 0.2, height: 0.04, type: "SIGNING_DATE", signerRole: "EMPLOYER", label: "Employer signing date", required: true },
+    { id: "helper-date", pageIndex: 0, x: 0.4, y: 0.5, width: 0.2, height: 0.04, type: "SIGNING_DATE", signerRole: "HELPER", label: "Helper signing date", required: true },
+    { id: "agency-date", pageIndex: 0, x: 0.7, y: 0.5, width: 0.2, height: 0.04, type: "SIGNING_DATE", signerRole: "AGENCY", label: "Agency signing date", required: true },
     { id: "employer-sign", pageIndex: 0, x: 0.1, y: 0.8, width: 0.3, height: 0.08, type: "SIGNATURE", signerRole: "EMPLOYER", label: "Employer signature", required: true },
     { id: "helper-sign", pageIndex: 0, x: 0.6, y: 0.8, width: 0.3, height: 0.08, type: "SIGNATURE", signerRole: "HELPER", label: "Helper signature", required: true },
+    { id: "agency-sign", pageIndex: 0, x: 0.35, y: 0.9, width: 0.3, height: 0.06, type: "SIGNATURE", signerRole: "AGENCY", label: "Agency representative signature", required: true },
   ];
 
   it("rejects missing, out-of-bounds, and non-signature mappings", () => {
@@ -270,30 +277,49 @@ describe("in-person template mapping and signing validation", () => {
     expect(validateInPersonSignature({ ...valid, typedSignature: " " })).toMatch(/typed signature/i);
   });
 
-  it("places approved fields in the original page and appends an in-person record", async () => {
+  it("generates two contracts with shared template fields, keeps PDF hashes distinct, and writes a signed sample", async () => {
     const original = await PDFDocument.create();
     const originalPage = original.addPage([600, 800]);
     originalPage.drawText("Fictional employment terms", { x: 30, y: 740 });
-    const sourceBytes = new Uint8Array(await original.save());
+    originalPage.drawText("FICTIONAL TEST DOCUMENT - NOT FOR USE", { x: 30, y: 710 });
+    const templateBytes = new Uint8Array(await original.save());
+    const makeContract = (contractRefCode: string, employer: string, helper: string) => createGeneratedInPersonContractPdf({
+      sourceBytes: templateBytes, templateKey: "fictional-helper-employment", templateVersion: 1, contractRefCode,
+      bindings: { EMPLOYER_NAME: employer, HELPER_NAME: helper, CONTRACT_REFERENCE: contractRefCode, AGENCY_NAME: "Fictional Agency" }, fields,
+    });
+    const sourceBytes = await makeContract("TEST-EMP-001", "Ari Tan", "Lina Santos");
+    const secondContractBytes = await makeContract("TEST-EMP-002", "Bea Lim", "Maya Cruz");
+    const hash = async (bytes: Uint8Array<ArrayBuffer>) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes).buffer))).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    const sourceHash = await hash(sourceBytes);
+    expect(await hash(secondContractBytes)).not.toBe(sourceHash);
+    expect(await PDFDocument.load(secondContractBytes).then((pdf) => pdf.getPageCount())).toBe(1);
     const finalBytes = await createMappedInPersonSignedPdf({
       sourceBytes,
-      sourceSha256: "c".repeat(64),
+      sourceSha256: sourceHash,
       documentName: "Sample contract.pdf",
-      contractRefCode: "TEST-001",
+      contractRefCode: "TEST-EMP-001",
       agencyName: "Fictional Agency",
       templateVersion: "fictional-v1",
       sessionId: "sample-session",
       fields,
       values: [
-        { fieldId: "employer-sign", value: "Fictional Employer" },
-        { fieldId: "helper-sign", value: "Fictional Helper" },
+        { fieldId: "employer-sign", value: "Ari Tan" },
+        { fieldId: "helper-sign", value: "Lina Santos" },
+        { fieldId: "agency-sign", value: "Fictional Representative" },
+        { fieldId: "employer-date", value: "24/12/2026" },
+        { fieldId: "helper-date", value: "24/12/2026" },
+        { fieldId: "agency-date", value: "24/12/2026" },
       ],
       signers: [
-        { role: "EMPLOYER", name: "Fictional Employer", method: "TYPED", signedAt: "2026-12-24T00:00:00.000Z", identityMethod: "PASSPORT", verifyingStaffName: "Fictional Staff", identityCheckedAt: "2026-12-24T00:00:00.000Z" },
-        { role: "HELPER", name: "Fictional Helper", method: "TYPED", signedAt: "2026-12-24T00:01:00.000Z", identityMethod: "WORK_PERMIT", verifyingStaffName: "Fictional Staff", identityCheckedAt: "2026-12-24T00:01:00.000Z" },
+        { role: "EMPLOYER", name: "Ari Tan", method: "TYPED", signedAt: "2026-12-24T00:00:00.000Z", identityMethod: "PASSPORT", verifyingStaffName: "Fictional Staff", identityCheckedAt: "2026-12-24T00:00:00.000Z" },
+        { role: "HELPER", name: "Lina Santos", method: "TYPED", signedAt: "2026-12-24T00:01:00.000Z", identityMethod: "WORK_PERMIT", verifyingStaffName: "Fictional Staff", identityCheckedAt: "2026-12-24T00:01:00.000Z" },
+        { role: "AGENCY", name: "Fictional Representative", method: "TYPED", signedAt: "2026-12-24T00:02:00.000Z", identityMethod: "OTHER", verifyingStaffName: "Fictional Staff", identityCheckedAt: "2026-12-24T00:02:00.000Z" },
       ],
     });
     const output = await PDFDocument.load(finalBytes);
     expect(output.getPageCount()).toBe(2);
+    mkdirSync("../artifacts/esign", { recursive: true });
+    writeFileSync("../artifacts/esign/fictional-in-person-unsigned-sample.pdf", sourceBytes);
+    writeFileSync("../artifacts/esign/fictional-in-person-signed-sample.pdf", finalBytes);
   });
 });

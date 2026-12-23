@@ -231,6 +231,21 @@ describe("Worker e-signature routes", () => {
     });
   });
 
+  it("blocks existing public remote signing links while legal review is off", async () => {
+    const blocked = [
+      ["/api/public/signing/test-token/status", "GET"],
+      ["/api/public/signing/test-token/send-code", "POST"],
+      ["/api/public/signing/test-token/verify", "POST"],
+      ["/api/public/signing/test-token/pdf?grant=test", "GET"],
+      ["/api/public/signing/test-token/submit", "POST"],
+    ] as const;
+    for (const [path, method] of blocked) {
+      const response = await fetchWorker(path, { method, body: method === "POST" ? JSON.stringify({}) : undefined }, createEnv(false));
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: "E-signature legal review is pending." });
+    }
+  });
+
   it("keeps every in-person signing transition server-gated when legal review is off", async () => {
     vi.stubGlobal("fetch", authMockFetch);
     const blocked = [
@@ -305,6 +320,7 @@ describe("Worker e-signature routes", () => {
               }
             : {}),
         },
+        createEnv(true),
       );
       expect(response.status).toBe(404);
   });
@@ -316,6 +332,8 @@ describe("Worker e-signature routes", () => {
     vi.stubGlobal("fetch", signingStateFetch(overrides));
     const response = await fetchWorker(
       "/api/public/signing/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123/status",
+      {},
+      createEnv(true),
     );
     expect(response.status).toBe(404);
   });

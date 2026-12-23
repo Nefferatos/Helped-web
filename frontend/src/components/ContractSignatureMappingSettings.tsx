@@ -45,7 +45,7 @@ export const ContractSignatureMappingSettings = ({ initialContractRefCode = "" }
 
   return <section className="dash-automation" id="signature-field-mapping" aria-labelledby="signature-mapping-title">
     <div className="dash-automation-head">
-      <div><p className="dash-kicker"><FileSignature size={14} /> Contract templates</p><h2 id="signature-mapping-title">Signature field mapping</h2><p>Configure signature fields for an exact PDF stored on an agency contract. Mappings never match PDFs by filename alone.</p></div>
+      <div><p className="dash-kicker"><FileSignature size={14} /> Contract templates</p><h2 id="signature-mapping-title">Reusable contract templates</h2><p>Approve signature and contract data fields once for a template version. Staff can generate new contracts from that verified version; arbitrary uploaded PDFs never inherit its mapping.</p></div>
       <FileSignature size={24} aria-hidden="true" />
     </div>
     <form className="mt-4 flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); void loadContractPdfs(contractRefCode); }}>
