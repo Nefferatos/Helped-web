@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS public.in_person_signing_templates (
   approved_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (agency_id, template_key, version),
+  UNIQUE (id, agency_id),
   CHECK ((status = 'APPROVED') = (approved_by IS NOT NULL AND approved_at IS NOT NULL))
 );
 
@@ -25,7 +26,7 @@ CREATE TABLE IF NOT EXISTS public.in_person_signing_sessions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   agency_id INTEGER NOT NULL,
   contract_ref_code TEXT NOT NULL,
-  template_id UUID NOT NULL REFERENCES public.in_person_signing_templates(id) ON DELETE RESTRICT,
+  template_id UUID NOT NULL,
   source_storage_ref TEXT NOT NULL,
   source_sha256 TEXT NOT NULL CHECK (source_sha256 ~ '^[0-9a-f]{64}$'),
   source_version INTEGER NOT NULL CHECK (source_version > 0),
@@ -39,7 +40,9 @@ CREATE TABLE IF NOT EXISTS public.in_person_signing_sessions (
   final_sha256 TEXT CHECK (final_sha256 IS NULL OR final_sha256 ~ '^[0-9a-f]{64}$'),
   idempotency_key TEXT NOT NULL,
   UNIQUE (agency_id, idempotency_key),
-  UNIQUE (id, agency_id)
+  UNIQUE (id, agency_id),
+  CONSTRAINT in_person_session_template_fk FOREIGN KEY (template_id, agency_id)
+    REFERENCES public.in_person_signing_templates(id, agency_id) ON DELETE RESTRICT
 );
 
 CREATE TABLE IF NOT EXISTS public.in_person_signature_records (
@@ -81,8 +84,8 @@ CREATE TABLE IF NOT EXISTS public.in_person_signing_audit_events (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CONSTRAINT in_person_audit_session_fk FOREIGN KEY (session_id, agency_id)
     REFERENCES public.in_person_signing_sessions(id, agency_id) ON DELETE RESTRICT,
-  CONSTRAINT in_person_audit_template_fk FOREIGN KEY (template_id)
-    REFERENCES public.in_person_signing_templates(id) ON DELETE RESTRICT,
+  CONSTRAINT in_person_audit_template_fk FOREIGN KEY (template_id, agency_id)
+    REFERENCES public.in_person_signing_templates(id, agency_id) ON DELETE RESTRICT,
   CHECK (session_id IS NOT NULL OR template_id IS NOT NULL)
 );
 
