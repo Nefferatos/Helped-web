@@ -1460,6 +1460,25 @@ const AddMaid = () => {
     return true;
   }, [buildUniqueReferenceCode, doesReferenceCodeExist, isCreated, navigate]);
 
+  const handlePdfAutoPublish = useCallback(async (filledProfile: MaidProfile) => {
+    const payload: MaidProfile = {
+      ...filledProfile,
+      fullName: String(filledProfile.fullName || "").trim(),
+      referenceCode: String(filledProfile.referenceCode || "").trim(),
+      isPublic: true,
+    };
+    if (!payload.fullName || !payload.referenceCode) {
+      toast.error("The PDF did not provide a maid name and reference code. Complete those fields before publishing.");
+      return;
+    }
+    try {
+      const saved = await saveWithPayload(payload);
+      if (saved) toast.success("AI-filled maid profile uploaded and published");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not publish the AI-filled maid profile");
+    }
+  }, [saveWithPayload]);
+
   const performSave = useCallback(async () => {
     if (isSaving) return;
     const payload = buildPayload();
@@ -1588,7 +1607,7 @@ const AddMaid = () => {
         </div>
 
         {/* PDF Auto-fill Banner */}
-        <PdfAutofillBanner formData={formData} setFormData={setFormData} />
+        <PdfAutofillBanner formData={formData} setFormData={setFormData} onAutoPublish={handlePdfAutoPublish} />
 
         {/* Tab Navigation */}
         <div className="mb-0 flex gap-1 overflow-x-auto rounded-t-2xl border border-b-0 border-slate-200 bg-white p-2 shadow-sm">

@@ -13435,10 +13435,6 @@ const createEmployerSigningRequest = async (
   if (!isEmailLike(employerEmail)) {
     throw new Error("Add a valid employer email before sending for e-signature");
   }
-  if (!isEmailLike(agencyEmail)) {
-    throw new Error("Add a valid agency representative email before sending for e-signature");
-  }
-
   const pDocuments: Array<Record<string, unknown>> = [];
   const notificationSigners: Array<{
     signer_name: string;

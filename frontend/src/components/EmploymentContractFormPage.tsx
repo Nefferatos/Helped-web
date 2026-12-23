@@ -30,7 +30,6 @@ import type {
 type UploadedFile = { name: string; url: string; category: string };
 type SigningRequirement = {
   signingMode: SigningMode;
-  includeAgency: boolean;
 };
 type EmployerContractRecord = {
   maid?: Record<string, unknown>;
@@ -546,12 +545,10 @@ const SigningRequirementsPanel = ({
   selectedDocuments,
   requirements,
   onSigningModeChange,
-  onAgencyToggle,
 }: {
   selectedDocuments: UploadedFile[];
   requirements: Record<string, SigningRequirement>;
   onSigningModeChange: (key: string, mode: SigningMode) => void;
-  onAgencyToggle: (key: string) => void;
 }) => {
   if (selectedDocuments.length === 0) return null;
   return (
@@ -565,7 +562,6 @@ const SigningRequirementsPanel = ({
           const key = `${document.category}||${document.name}`;
           const requirement = requirements[key] ?? {
             signingMode: "PARALLEL" as const,
-            includeAgency: false,
           };
           return (
             <div key={key} className="rounded-lg border border-violet-200 bg-white p-3">
@@ -573,9 +569,7 @@ const SigningRequirementsPanel = ({
                 <div>
                   <p className="text-[13px] font-bold text-slate-950">{document.name}</p>
                   <p className="mt-1 text-[11px] text-slate-600">
-                    E-sign required: Employer
-                    {requirement.includeAgency ? " · Agency representative" : ""}
-                    {" · Helper/maid: paper-signed upload"}
+                    E-sign recipient: Employer only
                   </p>
                 </div>
                 <select
@@ -590,23 +584,12 @@ const SigningRequirementsPanel = ({
                   <option value="SEQUENTIAL">Sequential signing</option>
                 </select>
               </div>
-              <label className="mt-3 flex items-center gap-2 text-[12px] font-semibold text-slate-800">
-                <input
-                  type="checkbox"
-                  checked={requirement.includeAgency}
-                  onChange={() => onAgencyToggle(key)}
-                  className="h-4 w-4 accent-violet-700"
-                />
-                Require agency representative signature
-              </label>
             </div>
           );
         })}
       </div>
       <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-[12px] leading-5 text-amber-950">
-        Helper/maid signatures are not available through remote e-signing.
-        Complete them on paper and upload the returned file as “Signed contract”
-        in Placement Documents.
+        This sends the e-sign request only to the employer email saved on the contract. Do not enter or send it to the helper/maid; collect their signature on paper and upload the returned file as “Signed contract” in Placement Documents.
       </p>
     </section>
   );
@@ -627,6 +610,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [saveValidationError, setSaveValidationError] = useState<"employer-name" | "case-reference" | null>(null);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [maidSearch, setMaidSearch] = useState("");
   const [maidResults, setMaidResults] = useState<MaidSearchResult[]>([]);
@@ -694,20 +678,13 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
           ...current,
           [key]: current[key] ?? {
             signingMode: "PARALLEL",
-            includeAgency: false,
           },
         }));
       }
       return next;
     });
   };
-  const signingRequiredRoles = (file: UploadedFile): SigningRole[] => {
-    const requirement = signingRequirements[docKey(file)];
-    return [
-      "EMPLOYER",
-      ...(requirement?.includeAgency ? ["AGENCY" as const] : []),
-    ];
-  };
+  const signingRequiredRoles = (_file: UploadedFile): SigningRole[] => ["EMPLOYER"];
   const handleSelectAll = () => setSelectedDocs(allSelected ? new Set() : new Set(allDocKeys));
   const handleDownloadSelected = async () => {
     const toDownload = uploadedDocuments.filter((f) => selectedDocs.has(docKey(f)));
@@ -779,15 +756,6 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
             signingOrder: 1,
           },
         ];
-        if (requirement.includeAgency) {
-          signers.push({
-            role: "AGENCY" as const,
-            name: "",
-            email: "",
-            required: true,
-            signingOrder: 3,
-          });
-        }
         return {
           fileUrl: file.url,
           signingMode: requirement.signingMode,
@@ -1082,11 +1050,19 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
 
   const submitContract = async () => {
     if (isSubmitting) return;
-    if (!employer.name.trim()) { toast.error("Employer name is required"); return; }
-    if (!agency.caseReferenceNumber.trim() || /^0+$/.test(agency.caseReferenceNumber.trim())) {
-      toast.error("Enter the real reference printed on the contract. The 00000 template placeholder is not valid.");
+    if (!employer.name.trim()) {
+      setSaveValidationError("employer-name");
+      toast.error("Enter the employer's full legal name in Employer Details.");
+      document.getElementById("contract-employer-name")?.scrollIntoView({ behavior: "smooth", block: "center" });
       return;
     }
+    if (!agency.caseReferenceNumber.trim() || /^0+$/.test(agency.caseReferenceNumber.trim())) {
+      setSaveValidationError("case-reference");
+      toast.error("Enter the real case reference printed on the contract. The 00000 placeholder is not valid.");
+      document.getElementById("contract-case-reference")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    setSaveValidationError(null);
     try {
       setIsSubmitting(true);
 
@@ -1202,7 +1178,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
         .ecp-section { animation: ecpFadeUp 0.22s cubic-bezier(0.16,1,0.3,1) both; }
       `}</style>
 
-      <div className="ecp-root w-full px-4 py-4 space-y-4">
+      <div className="ecp-root w-full px-4 pt-4 pb-28 space-y-4">
 
         {/* Breadcrumb + Header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1429,7 +1405,8 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
             <Panel title="Agency Information" icon={<Building2 className="h-3.5 w-3.5 text-white" />} color="sky">
               <div className="grid grid-cols-2 gap-x-4 gap-y-3">
                 <Field2 label="Case Reference Number">
-                  <input className={inp} value={agency.caseReferenceNumber} onChange={(e) => setAgency({ ...agency, caseReferenceNumber: e.target.value })} placeholder="Enter the reference printed on the contract" />
+                  <input id="contract-case-reference" aria-invalid={saveValidationError === "case-reference"} aria-describedby={saveValidationError === "case-reference" ? "contract-case-reference-error" : undefined} className={`${inp} ${saveValidationError === "case-reference" ? "border-red-500 ring-1 ring-red-300" : ""}`} value={agency.caseReferenceNumber} onChange={(e) => { setAgency({ ...agency, caseReferenceNumber: e.target.value }); if (saveValidationError === "case-reference") setSaveValidationError(null); }} placeholder="Enter the reference printed on the contract" />
+                  {saveValidationError === "case-reference" && <p id="contract-case-reference-error" role="alert" className="mt-1 text-xs font-semibold text-red-700">Enter the reference printed on this contract.</p>}
                 </Field2>
                 <Field2 label="Contract Date">
                   <input className={inp} value={agency.contractDate} onChange={(e) => setAgency({ ...agency, contractDate: e.target.value })} placeholder="YYYY-MM-DD" />
@@ -1502,7 +1479,8 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                 <div className="grid grid-cols-2 gap-x-3 gap-y-2.5">
                   <div className="col-span-2">
                     <Field2 label="Full Name" required>
-                      <input className={inp} value={employer.name} onChange={(e) => setEmployer({ ...employer, name: e.target.value })} placeholder="Employer's full legal name" />
+                      <input id="contract-employer-name" aria-invalid={saveValidationError === "employer-name"} aria-describedby={saveValidationError === "employer-name" ? "contract-employer-name-error" : undefined} className={`${inp} ${saveValidationError === "employer-name" ? "border-red-500 ring-1 ring-red-300" : ""}`} value={employer.name} onChange={(e) => { setEmployer({ ...employer, name: e.target.value }); if (saveValidationError === "employer-name") setSaveValidationError(null); }} placeholder="Employer's full legal name" />
+                      {saveValidationError === "employer-name" && <p id="contract-employer-name-error" role="alert" className="mt-1 text-xs font-semibold text-red-700">Enter the employer's full legal name.</p>}
                     </Field2>
                   </div>
                   <Field2 label="Gender">
@@ -1746,21 +1724,8 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                       [key]: {
                         ...(current[key] ?? {
                           signingMode: "PARALLEL",
-                          includeAgency: false,
                         }),
                         signingMode,
-                      },
-                    }))
-                  }
-                  onAgencyToggle={(key) =>
-                    setSigningRequirements((current) => ({
-                      ...current,
-                      [key]: {
-                        ...(current[key] ?? {
-                          signingMode: "PARALLEL",
-                          includeAgency: false,
-                        }),
-                        includeAgency: !(current[key]?.includeAgency ?? false),
                       },
                     }))
                   }

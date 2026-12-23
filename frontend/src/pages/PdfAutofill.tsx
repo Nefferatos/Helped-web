@@ -2210,9 +2210,11 @@ const UploadPopup = ({ status, fileName, fieldCount, missingFields, errMsg, pct,
 export function PdfAutofillBanner({
   formData,
   setFormData,
+  onAutoPublish,
 }: {
   formData:    MaidProfile;
   setFormData: React.Dispatch<React.SetStateAction<MaidProfile>>;
+  onAutoPublish?: (profile: MaidProfile) => void | Promise<void>;
 }) {
   const [status,       setStatus]       = useState<Status>("idle");
   const [fileName,     setFileName]     = useState<string | null>(null);
@@ -2309,12 +2311,14 @@ export function PdfAutofillBanner({
       const count = countFields(extracted);
       setFieldCount(count);
       setMissingFields(getMissingFields(extracted));
-      setFormData((prev) => applyToProfile(extracted, prev));
+      const filledProfile = applyToProfile(extracted, formData);
+      setFormData(filledProfile);
 
       stopTicker();
       setLiveProgress(100);
       setStatus("done");
       toast.success(`Auto-filled ${count} fields from biodata PDF`);
+      if (onAutoPublish) await onAutoPublish(filledProfile);
     } catch (err) {
       stopTicker();
       const msg = err instanceof Error ? err.message : "Extraction failed";
@@ -2325,7 +2329,7 @@ export function PdfAutofillBanner({
     } finally {
       processingRef.current = false;
     }
-  }, [setFormData, startTicker, stopTicker]);
+  }, [formData, onAutoPublish, setFormData, startTicker, stopTicker]);
 
   const handleFileChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const input = e.currentTarget;
