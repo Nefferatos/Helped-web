@@ -45,7 +45,7 @@ export const ContractSignatureMappingSettings = ({ initialContractRefCode = "" }
 
   return <section className="dash-automation" id="signature-field-mapping" aria-labelledby="signature-mapping-title">
     <div className="dash-automation-head">
-      <div><p className="dash-kicker"><FileSignature size={14} /> Contract templates</p><h2 id="signature-mapping-title">Reusable contract templates</h2><p>Approve signature and contract data fields once for a template version. Staff can generate new contracts from that verified version; arbitrary uploaded PDFs never inherit its mapping.</p></div>
+      <div><p className="dash-kicker"><FileSignature size={14} /> Contract templates</p><h2 id="signature-mapping-title">Reusable contract templates</h2><p>Save signature and contract data fields once for a template version. The mapping is activated immediately and can be reused for contracts generated from that verified version; arbitrary uploaded PDFs never inherit it.</p></div>
       <FileSignature size={24} aria-hidden="true" />
     </div>
     <form className="mt-4 flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); void loadContractPdfs(contractRefCode); }}>
@@ -63,6 +63,6 @@ export const ContractSignatureMappingSettings = ({ initialContractRefCode = "" }
       </label>
       {selectedFile && <InPersonTemplateEditor contractRefCode={loadedRefCode} file={selectedFile} />}
     </div>}
-    <p className="mt-3 text-xs leading-5 text-slate-600">Saving creates a new immutable mapping version for review. A different authorized staff member must approve it before it can be used for signing.</p>
+    <p className="mt-3 text-xs leading-5 text-slate-600">Saving creates a new immutable mapping version that is ready to use. Older mappings still waiting for review can be activated from the editor.</p>
   </section>;
 };

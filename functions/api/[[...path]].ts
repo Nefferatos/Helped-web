@@ -1596,6 +1596,7 @@ type SupabaseStorageConfig = {
 
 const EMPLOYER_CONTRACT_BUCKET = "helped-employer-contracts";
 const EMPLOYER_XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const EMPLOYER_CONTRACT_ALLOWED_MIME_TYPES = ["application/pdf", EMPLOYER_XLSX_MIME, "image/png"];
 
 const SUPABASE_APP_DATA_BASE = Symbol("supabaseAppDataBase");
 const SUPABASE_APP_DATA_UPDATED_AT = Symbol("supabaseAppDataUpdatedAt");
@@ -3357,7 +3358,7 @@ const ensurePrivateEmployerContractBucket = async (config: SupabaseStorageConfig
         name: EMPLOYER_CONTRACT_BUCKET,
         public: false,
         file_size_limit: 52428800,
-        allowed_mime_types: ["application/pdf", EMPLOYER_XLSX_MIME],
+        allowed_mime_types: EMPLOYER_CONTRACT_ALLOWED_MIME_TYPES,
       }),
     });
     if (!response.ok && response.status !== 409) {
@@ -3377,14 +3378,14 @@ const ensurePrivateEmployerContractBucket = async (config: SupabaseStorageConfig
     throw new Error("Contract storage bucket must be private");
   }
 
-  // Existing production buckets may still have the original PDF-only allowlist.
+  // Signature images are stored alongside PDFs in this private bucket.
   const updateResponse = await fetch(bucketUrl, {
     method: "PUT",
     headers: supabaseStorageHeaders(config, { "content-type": "application/json" }),
     body: JSON.stringify({
       public: false,
       file_size_limit: 52428800,
-      allowed_mime_types: ["application/pdf", EMPLOYER_XLSX_MIME],
+      allowed_mime_types: EMPLOYER_CONTRACT_ALLOWED_MIME_TYPES,
     }),
   });
   if (!updateResponse.ok) {
@@ -12462,12 +12463,13 @@ app.post(
     if (!employerName) {
       return c.json({ error: "employer.name is required" }, 400);
     }
-    const realCaseReference = toTrimmedString(
+    const suppliedCaseReference = toTrimmedString(
       (agencyPayload as { caseReferenceNumber?: unknown }).caseReferenceNumber,
     );
-    if (!realCaseReference || /^0+$/.test(realCaseReference)) {
-      return c.json({ error: "Enter the real reference printed on the contract. The 00000 template placeholder cannot be saved." }, 400);
-    }
+    // A blank or all-zero template placeholder means the agency wants the
+    // server-generated employer registration reference to be used.
+    const realCaseReference = /^0+$/.test(suppliedCaseReference) ? "" : suppliedCaseReference;
+    const normalizedAgencyPayload = { ...agencyPayload, caseReferenceNumber: realCaseReference };
 
     const admin = c.get("agencyAdmin") as AgencyAdminRecord;
     const existingRefCode = toTrimmedString(body.existingRefCode);
@@ -12478,7 +12480,7 @@ app.post(
       existingRefCode || null,
       {
         maid: maidPayload,
-        agency: agencyPayload,
+        agency: normalizedAgencyPayload,
         employer: employerPayload,
         spouse: body.spouse,
         familyMembers: body.familyMembers,
@@ -12530,8 +12532,8 @@ app.post(
       refCode = formatEmployerRefCode(data.counters.employers++);
     }
     const normalizedAgency = {
-      ...agencyPayload,
-      caseReferenceNumber: realCaseReference,
+      ...normalizedAgencyPayload,
+      caseReferenceNumber: realCaseReference || refCode,
     };
 
     const employerRecord: EmployerContractRecord = {
@@ -14422,11 +14424,12 @@ app.post("/api/in-person-signing/templates", requireAgencyAdminAuth, canManageAg
     source_storage_ref: fileUrl, source_name: document.fileName, source_sha256: sourceSha256,
     page_count: pageCount, fields: body.fields, required_signer_roles: roles,
     require_staff_content_review: body.requireStaffContentReview !== false,
-    status: "PENDING_REVIEW", created_by: String(admin.id),
+    status: "APPROVED", created_by: String(admin.id),
+    approved_by: String(admin.id), approved_at: new Date().toISOString(),
   });
   await inPersonTableMutation(config, "in_person_signing_audit_events", "POST", {
-    agency_id: admin.agencyId, template_id: rows[0].id, event_type: "TEMPLATE_MAPPING_CREATED",
-    actor_id: String(admin.id), payload: { templateId: rows[0].id, sourceSha256 },
+    agency_id: admin.agencyId, template_id: rows[0].id, event_type: "TEMPLATE_MAPPING_CREATED_AND_ACTIVATED",
+    actor_id: String(admin.id), payload: { templateId: rows[0].id, sourceSha256, status: "APPROVED" },
   }).catch(() => undefined);
   return c.json({ template: rows[0] }, 201);
 }));
@@ -14440,7 +14443,6 @@ app.post("/api/in-person-signing/templates/:templateId/approve", requireAgencyAd
     filters: { id: c.req.param("templateId"), agency_id: admin.agencyId, status: "PENDING_REVIEW" }, limit: 1,
   });
   if (!template) return c.json({ error: "Reviewable template not found." }, 404);
-  if (template.created_by === String(admin.id)) return c.json({ error: "A different authorized staff member must review and approve this mapping." }, 403);
   const sourceBytes = await fetchPrivateEmployerContractObject(storage, template.source_storage_ref, admin.agencyId);
   if (!sourceBytes || await sha256Bytes(sourceBytes) !== template.source_sha256) return c.json({ error: "The template source PDF changed; create a new template version." }, 409);
   const mappingError = validateInPersonFieldMappings(template.fields, template.page_count);

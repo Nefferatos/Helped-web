@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { jsPDF } from "jspdf";
 import { FileDown, FilePlus2, FileUp, Printer, Mail, MessageCircle, Save, Search, Eye, AlertTriangle, X } from "lucide-react";
 import { toast } from "@/components/ui/sonner";
 import { getAgencyAdminAuthHeaders, getStoredAgencyAdmin } from "@/lib/agencyAdminAuth";
 import { adminPath } from "@/lib/routes";
+import { inventoryWorkPermitDraftFields } from "@/lib/workPermitDraftFields";
+import { makeWorkPermitPdf } from "@/lib/workPermitDraftPdf";
+export { makeWorkPermitPdf } from "@/lib/workPermitDraftPdf";
 import { blankWorkPermitApplication, validateWorkPermitApplication, type WorkPermitApplication, type WorkPermitPerson } from "../../../shared/work-permit-application";
 
 type ApiRow = { id: string; agency_id: number; application_reference: string; employer_id: string | null; maid_id: string | null; placement_id: string | null; status: string; version: number; application_data: WorkPermitApplication; created_at: string; updated_at: string };
@@ -23,72 +25,6 @@ const mapPerson = (source: Record<string, unknown> = {}) => ({
   occupation: textValue(source.occupation ?? source.job), company: textValue(source.company), email: textValue(source.email),
 });
 
-export const makeWorkPermitPdf = (application: WorkPermitApplication, agency: { name?: string; licenceNo?: string; representative?: string; eaRegistration?: string } = {}, options: { sample?: boolean } = {}) => {
-  const pdf = new jsPDF({ unit: "mm", format: "a4" });
-  const left = 14, right = 196, width = 182;
-  let y = 14;
-  const line = (label: string, value: string, x = left, w = width) => {
-    pdf.setFont("helvetica", "bold"); pdf.setFontSize(8); pdf.text(label, x, y);
-    pdf.setFont("helvetica", "normal"); pdf.text(value || "—", x + 43, y, { maxWidth: w - 45 });
-  };
-  const section = (title: string) => { y += 5; pdf.setFillColor(213, 228, 245); pdf.rect(left, y - 4, width, 6, "F"); pdf.setFont("helvetica", "bold"); pdf.setFontSize(9); pdf.text(title, left + 2, y); y += 5; };
-  const check = (value: boolean) => value ? "[X]" : "[ ]";
-  const nextPage = () => {
-    pdf.addPage(); y = 14;
-    pdf.setFont("helvetica", "bold"); pdf.setFontSize(10); pdf.text(agencyName, left, y); y += 6;
-    pdf.setFont("helvetica", "normal"); pdf.setFontSize(9); pdf.text("Application for Work Permit (Draft) - continued", left, y); y += 7;
-    if (options.sample) { pdf.setFontSize(7); pdf.text("SAMPLE - NOT FOR OFFICIAL USE", right, 14, { align: "right" }); }
-  };
-  const agencyName = agency.name || "Agency";
-  pdf.setFont("helvetica", "bold"); pdf.setFontSize(12); pdf.text(agencyName, left, y); y += 7;
-  pdf.setFontSize(14); pdf.text("Application for Work Permit (Draft)", left, y); y += 6;
-  if (options.sample) { pdf.setFont("helvetica", "normal"); pdf.setFontSize(8); pdf.text("SAMPLE — NOT FOR OFFICIAL USE", right, 14, { align: "right" }); }
-  if (application.sourcePdfStorageRef) { pdf.setFontSize(7); pdf.text("Imported source reviewed by agency staff; confirm values against the retained source PDF.", left, y); y += 5; }
-  line("Application reference", application.applicationReference); y += 5; line("Date required FDW", application.dateRequired); y += 2;
-  section("Employer particulars");
-  const personColumn = (title: string, person: WorkPermitPerson, x: number) => {
-    const top = y; pdf.setFont("helvetica", "bold"); pdf.setFontSize(9); pdf.text(title, x, top);
-    const items = [["Full name", person.fullName], ["Gender", person.gender], ["NRIC / FIN", person.nricFin], ["Residential status", person.residentialStatus], ["Other pass", person.otherPassType], ["Passport no.", person.passportNumber], ["Passport expiry", person.passportExpiryDate], ["Nationality", person.nationality], ["Address", person.address], ["Date of birth", person.dateOfBirth], ["Home telephone", person.homeTelephone], ["Mobile telephone", person.mobileTelephone], ["Occupation", person.occupation], ["Company", person.company], ["Email", person.email]];
-    let py = top + 5;
-    for (const [label, value] of items) { pdf.setFontSize(7); pdf.setFont("helvetica", "bold"); pdf.text(label, x, py); pdf.setFont("helvetica", "normal"); pdf.text(value || "—", x + 26, py, { maxWidth: 61 }); py += 5; }
-    return py;
-  };
-  const endA = personColumn("Employer", application.employer, left);
-  const endB = personColumn("Spouse", application.spouse, 107); y = Math.max(endA, endB) + 1;
-  section("Income and residence");
-  line("Income evidence", `${check(application.incomeEvidence.noa)} NOA   ${check(application.incomeEvidence.declaration)} Declaration   ${check(application.incomeEvidence.companyLetter)} Company letter   ${check(application.incomeEvidence.others)} Others`); y += 5;
-  line("Employer income / year", `${application.employer.income || "—"} / ${application.employer.incomeYear || "—"}`); y += 5;
-  line("Spouse income / year", `${application.spouse.income || "—"} / ${application.spouse.incomeYear || "—"}`); y += 5;
-  line("Combined monthly income", application.employer.combinedMonthlyIncome); y += 5;
-  line("Residence", `${application.employer.residenceType} ${application.employer.residenceRooms ? `(${application.employer.residenceRooms} rooms)` : ""}`); y += 2;
-  section("Family members");
-  pdf.setFontSize(7); pdf.setFont("helvetica", "bold"); pdf.text("Name", left, y); pdf.text("Relationship", 85, y); pdf.text("BC / IC / FIN", 120, y); pdf.text("Date of birth", 164, y); y += 4;
-  if (application.familyStatement) { pdf.setFont("helvetica", "normal"); pdf.text(application.familyStatement, left, y); y += 5; }
-  for (const row of application.familyMembers) { if (y > 275) nextPage(); pdf.setFont("helvetica", "normal"); pdf.text(row.fullName || "—", left, y, { maxWidth: 66 }); pdf.text(row.relationship || "—", 85, y, { maxWidth: 30 }); pdf.text(row.bcIcFin || "—", 120, y, { maxWidth: 39 }); pdf.text(row.dateOfBirth || "—", 164, y, { maxWidth: 32 }); y += 5; }
-  if (y > 245) nextPage();
-  section("Application type and maid particulars");
-  line("Type", `${check(application.applicationType === "NEW_MAID")} New Maid   ${check(application.applicationType === "ADDITIONAL_MAID")} Additional Maid   ${check(application.applicationType === "REPLACEMENT_MAID")} Replacement Maid`); y += 5;
-  if (application.applicationType !== "NEW_MAID") { line("Existing maid", `${application.existingMaid.name} / ${application.existingMaid.workPermitNumber} / ${application.existingMaid.fin}`); y += 5; }
-  const maidFields = [["Full name", application.maid.fullName], ["Application", `${check(application.maid.transfer)} Transfer   ${check(application.maid.overseas)} Overseas`], ["Work Permit / FIN", `${application.maid.workPermitNumber} / ${application.maid.fin}`], ["Previous employer", application.maid.previousEmployerName], ["Placement fee", application.maid.placementFee], ["Citizenship", application.maid.citizenship], ["Province / state", application.maid.provinceState], ["Passport / expiry", `${application.maid.passportNumber} / ${application.maid.passportExpiryDate}`], ["Marital / visit status", `${application.maid.maritalStatus} / ${application.maid.visitPassStatus}`], ["Religion / education", `${application.maid.religion} / ${application.maid.education}`], ["Date of birth", application.maid.dateOfBirth], ["Salary", application.maid.salary], ["Additional compensation", application.maid.additionalCompensation], ["Off-day arrangements", application.maid.offDayArrangement]];
-  for (const [label, value] of maidFields) { if (y > 275) nextPage(); line(label, value); y += 5; }
-  if (y > 255) nextPage();
-  section("Authorization and declaration");
-  pdf.setFont("helvetica", "normal"); pdf.setFontSize(8); const declarationLines = pdf.splitTextToSize(application.declaration.wording, width); pdf.text(declarationLines, left, y); y += declarationLines.length * 4 + 7;
-  line("Employer", `${application.declaration.employerName}${application.declaration.employerId ? ` (${application.declaration.employerId})` : ""}`); y += 10;
-  pdf.setDrawColor(70); pdf.line(left, y, 76, y); pdf.line(103, y, 164, y); pdf.line(168, y, right, y); y += 4;
-  pdf.setFontSize(7); pdf.text("Employer signature (sign separately)", left, y); pdf.text("Signing date", 103, y); pdf.text("Agency representative / stamp", 168, y);
-  if (application.declaration.signingDate) { pdf.setFont("helvetica", "normal"); pdf.setFontSize(8); pdf.text(application.declaration.signingDate, 103, y - 5); }
-  y += 10;
-  section("Additional questions");
-  pdf.setFont("helvetica", "bold"); pdf.setFontSize(8); pdf.text("Marriage registered in Singapore with ROM / ROMM?", left, y, { maxWidth: 145 });
-  pdf.setFont("helvetica", "normal"); pdf.text(application.additionalQuestions.marriageRegisteredInSingapore, right, y, { align: "right" }); y += 6;
-  pdf.setFont("helvetica", "bold"); pdf.text("Child under 7 in household not vaccinated against measles?", left, y, { maxWidth: 145 });
-  pdf.setFont("helvetica", "normal"); pdf.text(application.additionalQuestions.childUnderSevenNotVaccinatedForMeasles, right, y, { align: "right" }); y += 8;
-  pdf.setFontSize(7); pdf.text(`EA licence ${agency.licenceNo || "—"} | representative ${agency.representative || "—"} | EA registration ${agency.eaRegistration || "—"}`, left, y, { maxWidth: width }); y += 4;
-  pdf.text("Generated as an agency draft; not submitted to MOM. Agency stamp/signature is not generated.", left, y, { maxWidth: width });
-  return pdf;
-};
-
 export default function WorkPermitApplicationsPage() {
   const [rows, setRows] = useState<ApiRow[]>([]);
   const [current, setCurrent] = useState<WorkPermitApplication | null>(null);
@@ -97,6 +33,7 @@ export default function WorkPermitApplicationsPage() {
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState<string[]>([]);
+  const [sourceFieldInventory, setSourceFieldInventory] = useState<ReturnType<typeof inventoryWorkPermitDraftFields>>([]);
   const [sourceFile, setSourceFile] = useState<File | null>(null);
   const [section, setSection] = useState("Application Details");
   const [page, setPage] = useState(1);
@@ -114,7 +51,7 @@ export default function WorkPermitApplicationsPage() {
   useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
   const filtered = useMemo(() => rows.filter(row => (statusFilter === "ALL" || row.status === statusFilter) && `${row.application_reference} ${row.application_data.employer?.fullName || ""} ${row.application_data.maid?.fullName || ""}`.toLowerCase().includes(query.toLowerCase())), [rows, query, statusFilter]);
   const paged = filtered.slice((page - 1) * 12, page * 12);
-  const createNew = () => { const blank = { ...blankWorkPermitApplication(Number(admin.agencyId || 1)), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } as WorkPermitApplication; setCurrent(blank); setRecordId(""); setSourceFile(null); setReview([]); setSection("Application Details"); };
+  const createNew = () => { const blank = { ...blankWorkPermitApplication(Number(admin.agencyId || 1)), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } as WorkPermitApplication; setCurrent(blank); setRecordId(""); setSourceFile(null); setReview([]); setSourceFieldInventory([]); setSection("Application Details"); };
   const update = (path: string, value: unknown) => setCurrent(old => { if (!old) return old; const next = structuredClone(old); const parts = path.split("."); let target = next as unknown as Record<string, unknown>; for (const part of parts.slice(0, -1)) target = target[part] as Record<string, unknown>; target[parts.at(-1)!] = value; return next; });
   const uploadPrivatePdf = async (file: File, kind: "source" | "generated", id = recordId) => {
     if (!id) return;
@@ -166,6 +103,10 @@ export default function WorkPermitApplicationsPage() {
       const pages: Array<{ text: string; y: number; x: number }> = [];
       for (let i = 1; i <= Math.min(doc.numPages, 25); i++) { const pageDoc = await doc.getPage(i); const content = await pageDoc.getTextContent(); for (const item of content.items) if ("str" in item && item.str.trim()) { const tx = item.transform as number[]; pages.push({ text: item.str.trim(), x: tx[4], y: tx[5] }); } }
       const joined = pages.map(p => p.text).join(" ");
+      const inventory = inventoryWorkPermitDraftFields(joined);
+      setSourceFieldInventory(inventory);
+      const detectedCount = inventory.filter(item => item.detected).length;
+      warnings.push(`${detectedCount} of ${inventory.length} draft field labels were detected. Check the full field inventory below and verify every value against the PDF.`);
       const name = pages.find(p => /^name$/i.test(p.text));
       if (!joined.trim()) warnings.push("No selectable text found; this may be scanned. Enter values manually; no paid OCR is used.");
       if (name) warnings.push("Repeated Name label detected; section-position review is required.");
@@ -189,6 +130,7 @@ export default function WorkPermitApplicationsPage() {
   if (current) return <main className="mx-auto max-w-7xl space-y-4 p-4 md:p-6">
     <div className="flex flex-wrap items-start justify-between gap-3"><div><button onClick={() => { setCurrent(null); setReview([]); }} className="mb-2 text-sm text-blue-700">← Work Permit Applications</button><h1 className="text-2xl font-bold text-slate-900">{recordId ? "Edit Work Permit application" : "New Work Permit application"}</h1><p className="text-sm text-slate-500">Review all imported or autofilled information. PDF generation does not submit to MOM.</p></div><div className="flex flex-wrap gap-2"><label className="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm"><FileUp size={16}/>Import PDF<input type="file" accept="application/pdf" hidden onChange={e => { void importPdf(e.target.files?.[0]); e.target.value = ""; }}/></label><button onClick={previewPdf} className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm"><Eye size={16}/>Preview PDF</button><button onClick={() => void downloadPdf()} className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm"><FileDown size={16}/>Generate & Download</button>{recordId && <><button onClick={() => void downloadStoredPdf("source")} className="rounded-md border px-3 py-2 text-sm">Download source PDF</button><button onClick={() => void downloadStoredPdf("generated")} className="rounded-md border px-3 py-2 text-sm">Download saved PDF</button></>}<button onClick={printPdf} className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm"><Printer size={16}/>Print</button><button onClick={shareEmail} className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm"><Mail size={16}/>Email draft</button><button onClick={shareWhatsApp} className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm"><MessageCircle size={16}/>WhatsApp</button><button disabled={busy} onClick={() => void save()} className="inline-flex items-center gap-2 rounded-md bg-emerald-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"><Save size={16}/>{busy ? "Saving…" : "Save Draft"}</button></div></div>
     {!!review.length && <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm"><div className="flex items-center gap-2 font-semibold"><AlertTriangle size={17}/>Import review required</div><ul className="ml-5 list-disc">{review.map((item, i) => <li key={i}>{item}</li>)}</ul>{sourceFile && <p className="mt-1">Source: {sourceFile.name}. Imported signatures are never reused.</p>}</div>}
+    {!!sourceFieldInventory.length && <details open className="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm"><summary className="cursor-pointer font-semibold">Uploaded draft field inventory — {sourceFieldInventory.filter(item => item.detected).length} of {sourceFieldInventory.length} labels detected</summary><p className="mt-2 text-xs text-slate-600">This lists the draft’s base fields and their destinations in the editable form. Detection checks selectable PDF text only; visually confirm fields marked as not detected, especially in scanned PDFs. Values still need review before saving.</p><div className="mt-3 max-h-96 overflow-auto rounded border bg-white"><table className="w-full text-left text-xs"><thead className="sticky top-0 bg-slate-100"><tr><th className="p-2">Draft section</th><th className="p-2">Field on draft</th><th className="p-2">Editable field</th><th className="p-2">Text check</th></tr></thead><tbody>{sourceFieldInventory.map((item, index) => <tr key={`${item.section}-${item.label}-${index}`} className="border-t"><td className="p-2">{item.section}</td><td className="p-2">{item.label}</td><td className="p-2 font-mono">{item.target}</td><td className={`p-2 font-semibold ${item.detected ? "text-emerald-700" : "text-amber-700"}`}>{item.detected ? "Detected" : "Check PDF visually"}</td></tr>)}</tbody></table></div></details>}
     <div className={`grid gap-4 ${previewKind === "source" ? "xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" : "xl:grid-cols-[200px_minmax(0,1fr)]"}`}><nav className={`flex gap-1 overflow-x-auto rounded-lg border bg-white p-2 xl:flex-col ${previewKind === "source" ? "xl:order-2" : ""}`}>{previewKind === "source" && previewUrl && <div className="mb-2 w-full"><div className="mb-2 text-sm font-semibold">Original PDF · review source</div><iframe title="Original imported Work Permit PDF" src={previewUrl} className="h-[62vh] w-full rounded border"/></div>}{sections.map(item => <button key={item} onClick={() => setSection(item)} className={`whitespace-nowrap rounded-md px-3 py-2 text-left text-sm ${section === item ? "bg-blue-100 font-semibold text-blue-900" : "hover:bg-slate-100"}`}>{item}</button>)}</nav><section className="min-w-0 rounded-lg border bg-white p-4 md:p-5">
       {section === "Application Details" && <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3"><label className="grid gap-1 text-sm">Select employer / existing record<select className="h-9 rounded-md border px-2" value={current.employerReference} onChange={e => chooseEmployer(e.target.value)}><option value="">Select record to autofill</option>{employers.map(e => <option value={e.refCode} key={e.refCode}>{e.refCode} · {textValue(e.employer?.name)}</option>)}</select></label>{field("Application reference", "applicationReference")}{field("Employer reference", "employerReference")}{field("Maid reference", "maidReference")}{field("Placement ID (optional)", "placementId")}{field("Date required FDW", "dateRequired", "date")}{select("Application status", "status", [["DRAFT", "Draft"], ["READY_FOR_REVIEW", "Ready for review"], ["READY_FOR_SUBMISSION", "Ready for submission"]])}<p className="col-span-full text-xs text-slate-500">Selecting an existing employer record copies available employer, spouse and linked maid details into this draft only. It does not update master profiles.</p>{current.placementId && <a className="col-span-full text-sm font-medium text-blue-700 underline" href={adminPath(`/operations/placements/${encodeURIComponent(current.placementId)}`)}>Open linked placement and MOM application tracker</a>}</div>}
       {section === "Employer and Spouse Particulars" && <div className="grid gap-6 xl:grid-cols-2"><div><h2 className="mb-3 font-semibold">Employer</h2>{personFields("employer")}</div><div><h2 className="mb-3 font-semibold">Spouse</h2>{personFields("spouse")}</div></div>}

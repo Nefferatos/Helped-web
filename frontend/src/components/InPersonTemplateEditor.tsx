@@ -23,6 +23,7 @@ export const InPersonTemplateEditor = ({ contractRefCode, file }: Props) => {
   const [selected, setSelected] = useState<string | null>(null);
   const [templateKey, setTemplateKey] = useState(file.name.replace(/\.pdf$/i, "").slice(0, 100));
   const [templateId, setTemplateId] = useState("");
+  const [templateStatus, setTemplateStatus] = useState<"NEW" | "PENDING_REVIEW" | "APPROVED">("NEW");
   const [pendingTemplates, setPendingTemplates] = useState<Array<{ id: string; template_key: string; version: number; fields: InPersonFieldMapping[] }>>([]);
   const [approvedTemplates, setApprovedTemplates] = useState<Array<{ id: string; template_key: string; version: number; fields: InPersonFieldMapping[] }>>([]);
   const [requireContentReview, setRequireContentReview] = useState(true);
@@ -138,7 +139,8 @@ export const InPersonTemplateEditor = ({ contractRefCode, file }: Props) => {
       const body = await response.json().catch(() => ({})) as { error?: string; template?: { id: string } };
       if (!response.ok || !body.template?.id) throw new Error(body.error || "Could not save the mapping.");
       setTemplateId(body.template.id);
-      toast.success("Mapping saved for review. It cannot be used to sign until approved.");
+      setTemplateStatus("APPROVED");
+      toast.success("Mapping saved and ready to use.");
     } catch (error) { toast.error(error instanceof Error ? error.message : "Could not save the mapping."); }
     finally { setBusy(false); }
   };
@@ -149,7 +151,9 @@ export const InPersonTemplateEditor = ({ contractRefCode, file }: Props) => {
       const response = await fetch(`/api/in-person-signing/templates/${encodeURIComponent(templateId)}/approve`, { method: "POST", headers: getAgencyAdminAuthHeaders() });
       const body = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) throw new Error(body.error || "Could not approve the mapping.");
-      toast.success("Template mapping approved and locked as an immutable version.");
+      setTemplateStatus("APPROVED");
+      setPendingTemplates((current) => current.filter((template) => template.id !== templateId));
+      toast.success("Saved mapping activated and locked as an immutable version.");
     } catch (error) { toast.error(error instanceof Error ? error.message : "Could not approve the mapping."); }
     finally { setBusy(false); }
   };
@@ -193,11 +197,11 @@ export const InPersonTemplateEditor = ({ contractRefCode, file }: Props) => {
             <button type="button" onClick={() => setFields((current) => current.filter((row) => row.id !== field.id))} className="text-red-700">Remove</button>
           </div>
         </div>)}
-        {pendingTemplates.map((template) => <button key={template.id} type="button" onClick={() => { setTemplateId(template.id); setTemplateKey(template.template_key); setFields(template.fields); }} className="w-full rounded border border-amber-400 bg-amber-50 px-2 py-2 text-left text-xs font-semibold">Review pending {template.template_key} v{template.version}</button>)}
-        {approvedTemplates.map((template) => <button key={template.id} type="button" onClick={() => { setTemplateId(""); setTemplateKey(template.template_key); setFields(template.fields); toast.message(`Copied approved version ${template.version}. Saving creates a new review version.`); }} className="w-full rounded border border-emerald-300 bg-emerald-50 px-2 py-2 text-left text-xs font-semibold">Copy approved {template.template_key} v{template.version} to new version</button>)}
+        {pendingTemplates.map((template) => <button key={template.id} type="button" onClick={() => { setTemplateId(template.id); setTemplateStatus("PENDING_REVIEW"); setTemplateKey(template.template_key); setFields(template.fields); }} className="w-full rounded border border-amber-400 bg-amber-50 px-2 py-2 text-left text-xs font-semibold">Open saved mapping {template.template_key} v{template.version}</button>)}
+        {approvedTemplates.map((template) => <button key={template.id} type="button" onClick={() => { setTemplateId(""); setTemplateStatus("NEW"); setTemplateKey(template.template_key); setFields(template.fields); toast.message(`Copied active version ${template.version}. Saving creates a new active version.`); }} className="w-full rounded border border-emerald-300 bg-emerald-50 px-2 py-2 text-left text-xs font-semibold">Copy active {template.template_key} v{template.version} to new version</button>)}
         <label className="block text-xs"><input type="checkbox" checked={requireContentReview} onChange={(event) => setRequireContentReview(event.target.checked)} /> Require staff to confirm content review</label>
-        <button type="button" disabled={busy || fields.length === 0} onClick={() => void saveTemplate()} className="w-full rounded bg-violet-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-40">Save mapping for review</button>
-        {templateId && <button type="button" disabled={busy} onClick={() => void approveTemplate()} className="w-full rounded border border-emerald-700 px-3 py-2 text-sm font-bold text-emerald-900 disabled:opacity-40">Approve template mapping</button>}
+        <button type="button" disabled={busy || fields.length === 0} onClick={() => void saveTemplate()} className="w-full rounded bg-violet-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-40">Save and activate mapping</button>
+        {templateId && templateStatus === "PENDING_REVIEW" && <button type="button" disabled={busy} onClick={() => void approveTemplate()} className="w-full rounded border border-emerald-700 px-3 py-2 text-sm font-bold text-emerald-900 disabled:opacity-40">Activate saved mapping</button>}
       </div>
     </div>
   </section>;

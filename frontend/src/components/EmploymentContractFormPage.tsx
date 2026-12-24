@@ -635,7 +635,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [saveValidationError, setSaveValidationError] = useState<"employer-name" | "case-reference" | null>(null);
+  const [saveValidationError, setSaveValidationError] = useState<"employer-name" | null>(null);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [maidSearch, setMaidSearch] = useState("");
   const [maidResults, setMaidResults] = useState<MaidSearchResult[]>([]);
@@ -1089,12 +1089,6 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
       document.getElementById("contract-employer-name")?.scrollIntoView({ behavior: "smooth", block: "center" });
       return;
     }
-    if (!agency.caseReferenceNumber.trim() || /^0+$/.test(agency.caseReferenceNumber.trim())) {
-      setSaveValidationError("case-reference");
-      toast.error("Enter the real case reference printed on the contract. The 00000 placeholder is not valid.");
-      document.getElementById("contract-case-reference")?.scrollIntoView({ behavior: "smooth", block: "center" });
-      return;
-    }
     setSaveValidationError(null);
     try {
       setIsSubmitting(true);
@@ -1437,9 +1431,9 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
           <div className="ecp-section space-y-3">
             <Panel title="Agency Information" icon={<Building2 className="h-3.5 w-3.5 text-white" />} color="sky">
               <div className="grid grid-cols-2 gap-x-4 gap-y-3">
-                <Field2 label="Case Reference Number">
-                  <input id="contract-case-reference" aria-invalid={saveValidationError === "case-reference"} aria-describedby={saveValidationError === "case-reference" ? "contract-case-reference-error" : undefined} className={`${inp} ${saveValidationError === "case-reference" ? "border-red-500 ring-1 ring-red-300" : ""}`} value={agency.caseReferenceNumber} onChange={(e) => { setAgency({ ...agency, caseReferenceNumber: e.target.value }); if (saveValidationError === "case-reference") setSaveValidationError(null); }} placeholder="Enter the reference printed on the contract" />
-                  {saveValidationError === "case-reference" && <p id="contract-case-reference-error" role="alert" className="mt-1 text-xs font-semibold text-red-700">Enter the reference printed on this contract.</p>}
+                <Field2 label="Case Reference Number (optional)">
+                  <input id="contract-case-reference" className={inp} value={agency.caseReferenceNumber} onChange={(e) => setAgency({ ...agency, caseReferenceNumber: e.target.value })} placeholder="Leave blank to use the generated registration number" />
+                  <p className="mt-1 text-[11px] text-slate-500">If the uploaded contract has no case reference, saving assigns the employer registration number automatically.</p>
                 </Field2>
                 <Field2 label="Contract Date">
                   <input className={inp} value={agency.contractDate} onChange={(e) => setAgency({ ...agency, contractDate: e.target.value })} placeholder="YYYY-MM-DD" />
