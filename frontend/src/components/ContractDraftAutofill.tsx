@@ -26,7 +26,7 @@ const normalizeContractDraft = (raw: Record<string, unknown>): Record<string, un
     ? wrapped as Record<string, unknown> : raw;
   const result: Record<string, unknown> = { ...source };
   const groupAliases: Record<string, string[]> = {
-    maid: ["maid", "maidDetails", "helper", "worker", "fdw", "maidInformation"],
+    maid: ["maid", "maidDetails", "helper", "worker", "fdw", "maidInformation", "applicant", "applicantDetails", "applicantInformation", "candidate"],
     agency: ["agency", "agencyDetails", "employmentAgency"],
     employer: ["employer", "employerDetails", "employerInformation", "client"],
     spouse: ["spouse", "spouseDetails"],
@@ -42,7 +42,7 @@ const normalizeContractDraft = (raw: Record<string, unknown>): Record<string, un
   const flatAliases: Record<string, Record<string, string[]>> = {
     maid: {
       name: ["maidName", "helperName", "fdwName"],
-      nationality: ["maidNationality", "helperNationality"],
+      nationality: ["maidNationality", "helperNationality", "fdwNationality", "applicantNationality", "candidateNationality", "workerNationality"],
       workPermitNo: ["wpNo", "wpNumber", "workPermitNumber", "transferMaidWpNo"],
       finNo: ["maidFinNo", "maidFin", "finNumber"],
       passportNo: ["maidPassportNo", "maidPassport", "passportNumber"],
@@ -78,6 +78,20 @@ const normalizeContractDraft = (raw: Record<string, unknown>): Record<string, un
       if (match) merged[field] = source[match];
     }
     result[group] = merged;
+  }
+  const maid = result.maid && typeof result.maid === "object" && !Array.isArray(result.maid)
+    ? result.maid as Record<string, unknown>
+    : {};
+  const rawNationality = String(maid.nationality ?? "").trim().toLowerCase().replace(/\s+maid$/, "");
+  const maidNationalityOptions: Record<string, string> = {
+    filipino: "Filipino maid", philippines: "Filipino maid", philippine: "Filipino maid",
+    indian: "Indian maid", india: "Indian maid",
+    indonesian: "Indonesian maid", indonesia: "Indonesian maid",
+    myanmar: "Myanmar maid", burmese: "Myanmar maid",
+    "sri lankan": "Sri Lankan maid", srilankan: "Sri Lankan maid", sri_lankan: "Sri Lankan maid",
+  };
+  if (rawNationality && maidNationalityOptions[rawNationality]) {
+    result.maid = { ...maid, nationality: maidNationalityOptions[rawNationality] };
   }
   return result;
 };

@@ -94,6 +94,12 @@ const getPrimaryPhoto = (maid: Record<string, unknown>) => {
   return arr[0] || toText(maid.photoDataUrl);
 };
 const todayIsoDate = () => new Date().toISOString().slice(0, 10);
+const generateAgencyDraftReference = () => {
+  const date = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const random = globalThis.crypto?.randomUUID?.().replace(/-/g, "").slice(0, 8).toUpperCase()
+    ?? Math.random().toString(36).slice(2, 10).toUpperCase();
+  return `AG-${date}-${random}`;
+};
 const getMaidExperienceLabel = (maid: MaidSearchResult) => getExperienceBucket(maid as unknown as import("@/lib/maids").MaidProfile);
 const getMaidPassportNo = (maid: MaidSearchResult) => toText((maid.agencyContact as Record<string, unknown> | undefined)?.passportNo);
 const parseNotificationOfAssessment = (value: string) => {
@@ -1103,11 +1109,16 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
             : [],
       };
 
+      const caseReferenceNumber = agency.caseReferenceNumber.trim() && !/^0+$/.test(agency.caseReferenceNumber.trim())
+        ? agency.caseReferenceNumber.trim()
+        : generateAgencyDraftReference();
+      const agencyPayload = { ...agency, caseReferenceNumber };
+      setAgency(agencyPayload);
       const body = {
         existingRefCode: refCode || null,
         refCode: refCode || null,
         maid: maidPayload,
-        agency,
+        agency: agencyPayload,
         employer,
         spouse,
         familyMembers,
@@ -1431,9 +1442,9 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
           <div className="ecp-section space-y-3">
             <Panel title="Agency Information" icon={<Building2 className="h-3.5 w-3.5 text-white" />} color="sky">
               <div className="grid grid-cols-2 gap-x-4 gap-y-3">
-                <Field2 label="Case Reference Number (optional)">
-                  <input id="contract-case-reference" className={inp} value={agency.caseReferenceNumber} onChange={(e) => setAgency({ ...agency, caseReferenceNumber: e.target.value })} placeholder="Leave blank to use the generated registration number" />
-                  <p className="mt-1 text-[11px] text-slate-500">If the uploaded contract has no case reference, saving assigns the employer registration number automatically.</p>
+                <Field2 label="Case / Agency Registration Number">
+                  <input id="contract-case-reference" className={inp} value={agency.caseReferenceNumber} onChange={(e) => setAgency({ ...agency, caseReferenceNumber: e.target.value })} placeholder="Generated automatically when saved" />
+                  <p className="mt-1 text-[11px] text-slate-500">Leave blank to generate a unique agency draft reference. Replace it with the official contract case number when available.</p>
                 </Field2>
                 <Field2 label="Contract Date">
                   <input className={inp} value={agency.contractDate} onChange={(e) => setAgency({ ...agency, contractDate: e.target.value })} placeholder="YYYY-MM-DD" />
