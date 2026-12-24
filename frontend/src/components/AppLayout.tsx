@@ -163,7 +163,7 @@ const navItems = [
     badgeKey: null,
   },
   {
-    label: "Contracts",
+    label: "Employers Contract",
     path: adminPath("/employment-contracts"),
     icon: FileText,
     iconBg: "linear-gradient(145deg, #6EE7F9, #0891B2)",

@@ -45,6 +45,105 @@ export const getUserFacingError = (error: unknown): UserFacingErrorMessage => {
   const rawMessage = textFromUnknown(error).trim();
   const normalized = rawMessage.toLowerCase();
 
+  const missingFields = rawMessage.match(/complete these required fields:\s*(.+)/i)?.[1]?.trim();
+  if (missingFields) {
+    return {
+      kind: "validation",
+      title: "Required details missing",
+      description: `Complete: ${missingFields}`,
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  const requiredDocumentField = rawMessage.match(/complete required field:\s*(.+)/i)?.[1]?.trim();
+  if (requiredDocumentField) {
+    return {
+      kind: "validation",
+      title: "Required field missing",
+      description: `Complete “${requiredDocumentField}” before submitting the document.`,
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  if (/contract\s+\d+\s+is missing employer name or case reference number/i.test(rawMessage)) {
+    return {
+      kind: "validation",
+      title: "Contract details missing",
+      description: "Add the employer name and case reference number to the contract row, then import it again.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  if (normalized.includes("maid name and ref code are required")) {
+    return {
+      kind: "validation",
+      title: "Maid details required",
+      description: "Enter both the maid's name and reference code before saving the profile.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  if (normalized.includes("testimonial") && normalized.includes("author") && normalized.includes("message") && /required|missing|enter/.test(normalized)) {
+    return {
+      kind: "validation",
+      title: "Testimonial details required",
+      description: "Enter the author's name and testimonial message before saving.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  if (normalized.includes("personnel") && normalized.includes("registration number") && /required|missing|enter/.test(normalized)) {
+    return {
+      kind: "validation",
+      title: "Personnel details required",
+      description: "Enter the personnel name and registration number before saving.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  if (
+    (normalized.includes("case") && normalized.includes("reference") && /required|missing|enter/.test(normalized)) ||
+    (normalized.includes("case") && normalized.includes("registration number") && /required|missing|enter/.test(normalized))
+  ) {
+    return {
+      kind: "validation",
+      title: "Case or registration number required",
+      description: "Enter the case or agency registration number before saving this employer.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  if (
+    normalized.includes("employer.name is required") ||
+    normalized.includes("employer's full legal name") ||
+    normalized.includes("employer full legal name")
+  ) {
+    return {
+      kind: "validation",
+      title: "Employer name required",
+      description: "Enter the employer's full legal name in Employer Details before saving.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  if (normalized.includes("reference code") && /required|missing|enter/.test(normalized)) {
+    return {
+      kind: "validation",
+      title: "Reference code required",
+      description: "Enter a reference code before saving this profile.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
   if (
     normalized.includes("no actively opted-in recipients") ||
     normalized.includes("no opted-in contacts") ||
@@ -275,12 +374,14 @@ export const getUserFacingError = (error: unknown): UserFacingErrorMessage => {
     normalized.includes("failed to fetch") ||
     normalized.includes("network") ||
     normalized.includes("connection") ||
-    normalized.includes("offline")
+    normalized.includes("offline") ||
+    normalized.includes("timeout") ||
+    normalized.includes("timed out")
   ) {
     return {
       kind: "network",
-      title: "Connection Lost",
-      description: "Please check your internet connection and try again.",
+      title: "Couldn't complete that action",
+      description: "We couldn't confirm that this finished. Check the page before trying again; if it did not complete, retry once your connection is steady.",
       actionLabel: "Retry",
       icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
     };
@@ -352,9 +453,9 @@ export const getUserFacingError = (error: unknown): UserFacingErrorMessage => {
   if (normalized.includes("database") || normalized.includes("sql") || normalized.includes("postgres")) {
     return {
       kind: "database",
-      title: "Unable to Process Request",
-      description: "We couldn't complete your request at this time. Please try again later.",
-      actionLabel: "Contact Support",
+      title: "Couldn't complete that action",
+      description: "We couldn't confirm that this finished. Check the page before trying again. If it did not complete, retry; contact support if the problem continues.",
+      actionLabel: "Close",
       icon: <CircleAlert className="h-5 w-5 text-red-600" aria-hidden="true" />,
     };
   }
@@ -367,18 +468,18 @@ export const getUserFacingError = (error: unknown): UserFacingErrorMessage => {
   ) {
     return {
       kind: "server",
-      title: "Server Temporarily Unavailable",
-      description: "Our server is experiencing an issue. Please try again later.",
-      actionLabel: "Refresh",
+      title: "Couldn't complete that action",
+      description: "We couldn't confirm that this finished. Check the page before trying again. If it did not complete, retry; contact support if the problem continues.",
+      actionLabel: "Close",
       icon: <CircleAlert className="h-5 w-5 text-red-600" aria-hidden="true" />,
     };
   }
 
   return {
     kind: "general",
-    title: "Something went wrong",
-    description: "We're unable to complete your request right now. Please try again in a few moments.",
-    actionLabel: "Try Again",
+    title: "Couldn't complete that action",
+    description: "We couldn't confirm that this finished. Check the page before trying again. If it did not complete, retry; contact support if the problem continues.",
+    actionLabel: "Close",
     icon: <CircleAlert className="h-5 w-5 text-red-600" aria-hidden="true" />,
   };
 };

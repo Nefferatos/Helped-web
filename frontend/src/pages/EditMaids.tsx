@@ -26,6 +26,7 @@ import { readSafeJson } from "@/lib/safeJson";
 import SendMaidToClientDialog from "@/components/SendMaidToClientDialog";
 import { scanUploadedFile } from "@/lib/fileScan";
 import { exportMaidProfilesToPdf } from "@/lib/maidExport";
+import { getUserFacingError } from "@/lib/userFacingErrors";
 
 type ViewMode = "menu" | "public" | "hidden";
 type ManageMaidsReturnState = { view: ViewMode; search: string; page: number };
@@ -1528,6 +1529,9 @@ const EditMaids = () => {
 
   const saveProgressIsActive =
     saveProgressTask?.status === "uploading" || saveProgressTask?.status === "processing";
+  const saveProgressError = saveProgressTask?.status === "error"
+    ? getUserFacingError(saveProgressTask.error || "Failed to save maid profile.")
+    : null;
 
   const closeSaveProgressDialog = (open: boolean) => {
     if (saveProgressIsActive) return;
@@ -1895,7 +1899,8 @@ const EditMaids = () => {
             )}
             {saveProgressTask?.status === "error" && (
               <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-                {saveProgressTask.error || "Failed to save maid profile."}
+                <p className="font-semibold">{saveProgressError?.title}</p>
+                <p className="mt-1">{saveProgressError?.description}</p>
               </div>
             )}
             {saveProgressTask?.status === "success" && (

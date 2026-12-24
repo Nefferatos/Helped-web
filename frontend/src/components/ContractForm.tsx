@@ -97,8 +97,14 @@ const ContractForm = ({ onSave, onCancel, initialData, maidRef, maids = [] }: Co
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.clientName || !formData.maidName || !formData.startDate || !formData.salary) {
-      toast.error("Please fill all required fields");
+    const missingFields = [
+      !formData.clientName.trim() && "Client Name",
+      !formData.maidName.trim() && "Maid Name",
+      !formData.startDate && "Start Date",
+      !formData.salary.trim() && "Salary",
+    ].filter((field): field is string => Boolean(field));
+    if (missingFields.length) {
+      toast.error(`Complete these required fields: ${missingFields.join(", ")}.`);
       return;
     }
     onSave(formData);

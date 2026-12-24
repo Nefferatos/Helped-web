@@ -87,12 +87,6 @@ const getPrimaryPhoto = (maid: Record<string, unknown>) => {
   return arr[0] || toText(maid.photoDataUrl);
 };
 const todayIsoDate = () => new Date().toISOString().slice(0, 10);
-const generateAgencyDraftReference = () => {
-  const date = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-  const random = globalThis.crypto?.randomUUID?.().replace(/-/g, "").slice(0, 8).toUpperCase()
-    ?? Math.random().toString(36).slice(2, 10).toUpperCase();
-  return `AG-${date}-${random}`;
-};
 const getMaidExperienceLabel = (maid: MaidSearchResult) => getExperienceBucket(maid as unknown as import("@/lib/maids").MaidProfile);
 const getMaidPassportNo = (maid: MaidSearchResult) => toText((maid.agencyContact as Record<string, unknown> | undefined)?.passportNo);
 const parseNotificationOfAssessment = (value: string) => {
@@ -649,7 +643,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [saveValidationError, setSaveValidationError] = useState<"employer-name" | null>(null);
+  const [saveValidationError, setSaveValidationError] = useState<"employer-name" | "case-reference" | null>(null);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [maidSearch, setMaidSearch] = useState("");
   const [maidResults, setMaidResults] = useState<MaidSearchResult[]>([]);
@@ -993,12 +987,22 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const transformFamilyMembers = (members: typeof familyMembers) =>
     members.map(({ name, relationship, dateOfBirthDay: day, dateOfBirthMonth: month, dateOfBirthYear: year }) => ({ name, type: ["Daughter","Son"].includes(relationship) ? "child" : "parent" as const, relationship, dateOfBirth: (day || month || year) ? `${day.padStart(2,"0")}-${month.padStart(2,"0")}-${year}` : "" }));
 
+  const showSaveValidation = (field: "employer-name" | "case-reference", message: string, step: 1 | 3) => {
+    setSaveValidationError(field);
+    if (showStepTabs) setActiveStep(step);
+    toast.error(message);
+    const elementId = field === "case-reference" ? "contract-case-reference" : "contract-employer-name";
+    window.setTimeout(() => document.getElementById(elementId)?.scrollIntoView({ behavior: "smooth", block: "center" }), 0);
+  };
+
   const submitContract = async () => {
     if (isSubmitting) return;
+    if (isCreateMode && (!agency.caseReferenceNumber.trim() || /^0+$/.test(agency.caseReferenceNumber.trim()))) {
+      showSaveValidation("case-reference", "Enter the case or agency registration number before saving this employer.", 1);
+      return;
+    }
     if (!employer.name.trim()) {
-      setSaveValidationError("employer-name");
-      toast.error("Enter the employer's full legal name in Employer Details.");
-      document.getElementById("contract-employer-name")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      showSaveValidation("employer-name", "Enter the employer's full legal name in Employer Details.", 3);
       return;
     }
     setSaveValidationError(null);
@@ -1015,9 +1019,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
             : [],
       };
 
-      const caseReferenceNumber = agency.caseReferenceNumber.trim() && !/^0+$/.test(agency.caseReferenceNumber.trim())
-        ? agency.caseReferenceNumber.trim()
-        : generateAgencyDraftReference();
+      const caseReferenceNumber = agency.caseReferenceNumber.trim() || (isCreateMode ? "" : refCode || "");
       const agencyPayload = { ...agency, caseReferenceNumber };
       setAgency(agencyPayload);
       const body = {
@@ -1043,7 +1045,19 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
       toast.success("Employer contract saved successfully!");
       if (showStepTabs) navigate(adminPath(`/employment-contracts/${encodeURIComponent(d.employer.refCode)}/edit?step=4`));
       else navigate(adminPath(`/employment-contracts/${encodeURIComponent(d.employer.refCode)}`));
-    } catch (e) { toast.error(e instanceof Error ? e.message : "Failed to save employer contract"); }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "";
+      const normalized = message.toLowerCase();
+      if (/employer\.name is required|employer name.*required|full legal name/.test(normalized)) {
+        showSaveValidation("employer-name", "Enter the employer's full legal name in Employer Details.", 3);
+      } else if (/case.?reference|registration number/.test(normalized) && /required|missing|enter/.test(normalized)) {
+        showSaveValidation("case-reference", "Enter the case or agency registration number before saving this employer.", 1);
+      } else if (/contract not found/.test(normalized)) {
+        toast.error("This contract could not be found. Reload the contract list and open it again.");
+      } else {
+        toast.error("We couldn't save this employer contract. Your entries are still on the form; please try again. If it keeps happening, contact support.");
+      }
+    }
     finally { setIsSubmitting(false); }
   };
 
@@ -1355,8 +1369,8 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
             <Panel title="Agency Information" icon={<Building2 className="h-3.5 w-3.5 text-white" />} color="sky">
               <div className="grid grid-cols-2 gap-x-4 gap-y-3">
                 <Field2 label="Case / Agency Registration Number">
-                  <input id="contract-case-reference" className={inp} value={agency.caseReferenceNumber} onChange={(e) => setAgency({ ...agency, caseReferenceNumber: e.target.value })} placeholder="Generated automatically when saved" />
-                  <p className="mt-1 text-[11px] text-slate-500">Leave blank to generate a unique agency draft reference. Replace it with the official contract case number when available.</p>
+                  <input id="contract-case-reference" aria-required={isCreateMode} aria-invalid={saveValidationError === "case-reference"} aria-describedby={saveValidationError === "case-reference" ? "contract-case-reference-error" : undefined} className={`${inp} ${saveValidationError === "case-reference" ? "border-red-500 ring-1 ring-red-300" : ""}`} value={agency.caseReferenceNumber} onChange={(e) => { setAgency({ ...agency, caseReferenceNumber: e.target.value }); if (saveValidationError === "case-reference") setSaveValidationError(null); }} placeholder="Enter case or agency registration number" />
+                  {saveValidationError === "case-reference" ? <p id="contract-case-reference-error" role="alert" className="mt-1 text-xs font-semibold text-red-700">Enter the case or agency registration number.</p> : <p className="mt-1 text-[11px] text-slate-500">Required when adding a new employer contract.</p>}
                 </Field2>
                 <Field2 label="Contract Date">
                   <input className={inp} value={agency.contractDate} onChange={(e) => setAgency({ ...agency, contractDate: e.target.value })} placeholder="YYYY-MM-DD" />
@@ -1429,7 +1443,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                 <div className="grid grid-cols-2 gap-x-3 gap-y-2.5">
                   <div className="col-span-2">
                     <Field2 label="Full Name" required>
-                      <input id="contract-employer-name" aria-invalid={saveValidationError === "employer-name"} aria-describedby={saveValidationError === "employer-name" ? "contract-employer-name-error" : undefined} className={`${inp} ${saveValidationError === "employer-name" ? "border-red-500 ring-1 ring-red-300" : ""}`} value={employer.name} onChange={(e) => { setEmployer({ ...employer, name: e.target.value }); if (saveValidationError === "employer-name") setSaveValidationError(null); }} placeholder="Employer's full legal name" />
+                      <input id="contract-employer-name" aria-required={isCreateMode} aria-invalid={saveValidationError === "employer-name"} aria-describedby={saveValidationError === "employer-name" ? "contract-employer-name-error" : undefined} className={`${inp} ${saveValidationError === "employer-name" ? "border-red-500 ring-1 ring-red-300" : ""}`} value={employer.name} onChange={(e) => { setEmployer({ ...employer, name: e.target.value }); if (saveValidationError === "employer-name") setSaveValidationError(null); }} placeholder="Employer's full legal name" />
                       {saveValidationError === "employer-name" && <p id="contract-employer-name-error" role="alert" className="mt-1 text-xs font-semibold text-red-700">Enter the employer's full legal name.</p>}
                     </Field2>
                   </div>
