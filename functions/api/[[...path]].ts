@@ -13487,9 +13487,6 @@ const createEmployerSigningRequest = async (
       if (!isValidSignerRole(signerInput.role)) {
         throw new Error("Choose a valid signer role");
       }
-      if (signerInput.role === "HELPER") {
-        throw new Error("HELPER_SIGNING_DISABLED");
-      }
       if (seenRoles.has(signerInput.role)) {
         throw new Error(`Signer role ${signerInput.role} was selected more than once`);
       }
@@ -13515,6 +13512,13 @@ const createEmployerSigningRequest = async (
         signerEmail = employerEmail;
         authMethod = "PORTAL_PLUS_EMAIL_OTP";
         identityProvider = "HELPED_PORTAL";
+      } else if (signerInput.role === "HELPER") {
+        signerName = toTrimmedString((contract.maid as Record<string, unknown>)?.name) ||
+          toTrimmedString((contract.maid as Record<string, unknown>)?.fullName);
+        signerEmail = normalizeEmail(toTrimmedString((contract.maid as Record<string, unknown>)?.email));
+        if (!signerName) throw new Error("Add the helper's full name before sending for e-signature");
+        authMethod = "EMAIL_OTP";
+        identityProvider = "EMAIL_OTP";
       } else {
         signerName =
           toTrimmedString(signerInput.name) || agencyName;
@@ -13603,9 +13607,6 @@ const sendSigningOtp = async (
   config: SupabaseAppDataConfig,
   resolved: ResolvedSigningToken,
 ) => {
-  if (resolved.signer.signer_role === "HELPER") {
-    throw new Error("HELPER_SIGNING_DISABLED");
-  }
   if (
     resolved.request.status !== "SENT" &&
     resolved.request.status !== "PARTIAL"
@@ -13823,9 +13824,6 @@ const submitSigningSignature = async (
   userAgent?: string,
   ip?: string,
 ) => {
-  if (resolved.signer.signer_role === "HELPER") {
-    throw new Error("HELPER_SIGNING_DISABLED");
-  }
   const validationError = validateSignatureSubmissionPayload(payload);
   if (validationError) throw new Error(validationError);
   if (
@@ -14765,19 +14763,6 @@ app.post(
     if (!admin) return c.json({ error: "Unauthorized" }, 401);
     const body = await parseBody<CreateEmployerSigningRequestBody>(c.req.raw);
     if (!body) return c.json({ error: "A signing request payload is required." }, 400);
-    if (
-      body.documents?.some((document) =>
-        document.signers?.some((signer) => signer.role === "HELPER"),
-      )
-    ) {
-      return c.json(
-        {
-          error:
-            "Helper electronic signing is disabled. Use a paper-signed upload.",
-        },
-        400,
-      );
-    }
     const config = getSupabaseAppDataConfig(c.env);
     const storageConfig = getSupabaseStorageConfig(c.env);
     if (!config || !storageConfig) {
@@ -14995,9 +14980,6 @@ const signingErrorResponse = (c: any, error: unknown) => {
   }
   if (/SIGNING_LINK_NOT_ACTIVE|SIGNING_REQUEST_NOT_ACTIVE|SIGNING_GRANT_INVALID|EMPLOYER_PORTAL_IDENTITY_MISMATCH|AGENCY_IDENTITY_MISMATCH|SIGNING_LINK_INVALID/i.test(message)) {
     return c.json({ error: "The signing link or signer authorization is invalid." }, 403);
-  }
-  if (/HELPER_SIGNING_DISABLED/i.test(message)) {
-    return c.json({ error: "Helper electronic signing is disabled. Use a paper-signed upload." }, 403);
   }
   if (/SIGNATURE_ALREADY_SUBMITTED|SIGNING_ORDER_NOT_CURRENT/i.test(message)) {
     return c.json({ error: "This signature has already been submitted or is not the current signer." }, 409);

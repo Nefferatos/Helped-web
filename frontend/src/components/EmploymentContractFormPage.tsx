@@ -594,8 +594,8 @@ const SigningRequirementsPanel = ({
   return (
     <section className="border-b border-slate-200 bg-slate-50 px-3 py-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h3 className="text-xs font-bold text-slate-800">Remote employer signing</h3>
-        <p className="text-[11px] text-slate-600">Sends selected PDFs to the employer by email.</p>
+        <h3 className="text-xs font-bold text-slate-800">Remote signing</h3>
+        <p className="text-[11px] text-slate-600">Send selected PDFs to the employer or helper using the matching remote signing button.</p>
       </div>
       <div className="mt-2 grid gap-1.5">
         {selectedDocuments.map((document) => {
@@ -621,7 +621,7 @@ const SigningRequirementsPanel = ({
           );
         })}
       </div>
-      <p className="mt-2 text-[11px] leading-4 text-slate-600">Remote signing is employer-only. Helper signatures remain in-person or on paper.</p>
+      <p className="mt-2 text-[11px] leading-4 text-slate-600">Employer and helper receive separate signing links and OTPs. Helper signing uses the helper email saved in Maid Details.</p>
     </section>
   );
 };
@@ -656,6 +656,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const [maid, setMaid] = useState({
     referenceCode: "",
     name: "",
+    email: "",
     nationality: "",
     workPermitNo: "",
     finNo: "",
@@ -758,17 +759,27 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     }
   };
 
-  const handleSendForEsignature = async () => {
+  const handleSendForEsignature = async (signerRole: "EMPLOYER" | "HELPER") => {
     if (!refCode || isCreateMode) {
       toast.error("Save the employer contract before sending for e-signature.");
+      return;
+    }
+    if (dirty) {
+      toast.error("Save the contract first so the selected signer email is up to date.");
       return;
     }
     if (!selectedSigningDocuments.length) {
       toast.error("Tick at least one form to be e-signed.");
       return;
     }
-    if (!employer.email.trim()) {
-      toast.error("Add a valid employer signing email.");
+    const signerName = signerRole === "EMPLOYER" ? employer.name.trim() : maid.name.trim();
+    const signerEmail = signerRole === "EMPLOYER" ? employer.email.trim() : maid.email.trim();
+    if (!signerName) {
+      toast.error(signerRole === "EMPLOYER" ? "Add the employer's name." : "Add the helper's name.");
+      return;
+    }
+    if (!signerEmail) {
+      toast.error(signerRole === "EMPLOYER" ? "Add a valid employer signing email." : "Add the helper's own email for remote signing.");
       return;
     }
 
@@ -786,15 +797,13 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
           email: string;
           required: boolean;
           signingOrder: number;
-        }> = [
-          {
-            role: "EMPLOYER" as const,
-            name: employer.name,
-            email: employer.email,
-            required: true,
-            signingOrder: 1,
-          },
-        ];
+        }> = [{
+          role: signerRole,
+          name: signerName,
+          email: signerEmail,
+          required: true,
+          signingOrder: 1,
+        }];
         return {
           fileUrl: file.url,
           signingMode: requirement.signingMode,
@@ -826,7 +835,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
         throw new Error(result.error || "Could not send the e-signature request.");
       }
       toast.success(
-        `E-signature request sent to ${result.sentCount ?? documents.length} signer${result.sentCount === 1 ? "" : "s"}.`,
+        `Remote ${signerRole === "HELPER" ? "helper" : "employer"} e-sign request sent to ${result.sentCount ?? documents.length} signer${result.sentCount === 1 ? "" : "s"}.`,
       );
     } catch (error) {
       toast.error(
@@ -1370,6 +1379,9 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                   <Field2 label="Maid's Full Name">
                     <input className={inp} value={maid.name} onChange={(e) => setMaid({ ...maid, name: e.target.value })} placeholder="Full name as per passport" />
                   </Field2>
+                  <Field2 label="Helper Email (remote e-sign)">
+                    <input type="email" maxLength={254} className={inp} value={maid.email} onChange={(e) => setMaid({ ...maid, email: e.target.value })} placeholder="Helper's own email address" />
+                  </Field2>
                   <Field2 label="Nationality">
                     <Select value={maid.nationality || undefined} onValueChange={(v) => setMaid({ ...maid, nationality: v })}>
                       <SelectTrigger className={selTrigger}><SelectValue placeholder="Select nationality" /></SelectTrigger>
@@ -1851,10 +1863,15 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                     E-sign selected
                     {selectedSigningDocuments.length > 0 && <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[11px] font-black">{selectedSigningDocuments.length}</span>}
                   </button>
-                  <button type="button" onClick={() => void handleSendForEsignature()} disabled={!selectedSigningDocuments.length || isSendingSigning}
+                  <button type="button" onClick={() => void handleSendForEsignature("EMPLOYER")} disabled={!selectedSigningDocuments.length || isSendingSigning}
                     className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-default disabled:opacity-40">
                     {isSendingSigning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
                     {isSendingSigning ? "Sending…" : "Remote employer e-sign"}
+                  </button>
+                  <button type="button" onClick={() => void handleSendForEsignature("HELPER")} disabled={!selectedSigningDocuments.length || isSendingSigning}
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:cursor-default disabled:opacity-40">
+                    {isSendingSigning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
+                    {isSendingSigning ? "Sending…" : "Remote helper e-sign"}
                   </button>
                 </div>
                 <button type="button" onClick={() => void submitContract()} disabled={isSubmitting}
