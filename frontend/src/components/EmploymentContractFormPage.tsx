@@ -44,6 +44,7 @@ type EmployerContractRecord = {
 type MaidSearchResult = {
   id?: string | number;
   referenceCode?: string;
+  name?: string;
   fullName?: string;
   nationality?: string;
   employmentHistory?: unknown;
@@ -868,7 +869,13 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
         const response = await fetch(`/api/maids/${encodeURIComponent(selectedMaid.referenceCode)}`, { headers: authHeaders });
         if (response.ok) {
           const payload = await response.json() as { maid?: MaidSearchResult };
-          if (payload.maid) maidRecord = { ...selectedMaid, ...payload.maid };
+          if (payload.maid) {
+            maidRecord = {
+              ...selectedMaid,
+              ...payload.maid,
+              fullName: toText(payload.maid.fullName) || toText(payload.maid.name) || toText(selectedMaid.fullName) || toText(selectedMaid.name),
+            };
+          }
         }
       } catch {
         // Keep the maid details usable if the authenticated profile request fails.
@@ -889,7 +896,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     setMaid((c) => ({
       ...c,
       referenceCode: toText(maidRecord.referenceCode),
-      name: toText(maidRecord.fullName),
+      name: toText(maidRecord.fullName) || toText(maidRecord.name),
       nationality: toText(maidRecord.nationality),
       passportNo: getMaidPassportNo(maidRecord),
       salary: toText(introduction.expectedSalary),
@@ -980,7 +987,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
           setMaid((p) => ({
             ...p,
             ...(r.maid as Record<string, unknown>),
-            name: toText(m.name ?? m.fullName),
+            name: toText(m.name) || toText(m.fullName),
             compensationNoOffday: toText(m.compensationNoOffday ?? m.compensationForOffDay),
             passportOfMaid: toText(m.passportOfMaid ?? m.passportOfReplacement),
             photoDataUrl: storedUrls[0] ?? "",
