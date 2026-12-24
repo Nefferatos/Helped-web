@@ -114,6 +114,9 @@ interface ExtractedData {
   educationLevel?:          string | null;
   education?:               string | null;
   numberOfSiblings?:        number | string | null;
+  numberOfBrothers?:        number | string | null;
+  numberOfSisters?:         number | string | null;
+  familyBirthOrder?:        string | null;
   numberOfSibling?:         number | string | null;
   siblingCount?:            number | string | null;
   maritalStatus?:           string | null;
@@ -160,6 +163,11 @@ interface ExtractedData {
   canWorkLandedHouse?:        boolean | null;
   canWorkIndianFamily?:       boolean | null;
   canWorkVegetarianFamily?:   string  | null;
+  canCareYoungChildren?:      boolean | null;
+  willingTwoYearContract?:    boolean | null;
+  sgExperienceChildrenAgesAtJoining?: string | null;
+  sgExperienceFamilyType?:    string | null;
+  sgExperienceFoodType?:      string | null;
   interviewAvailability?:     string[] | null;
   availabilityRemark?:        string | null;
   intro?:                     string | null;
@@ -1162,6 +1170,7 @@ MARITAL STATUS — must be exactly one of:
   "Single" | "Single Parent" | "Married" | "Divorced" | "Widowed" | "Separated"
 
 NUMBER OF SIBLINGS: plain number → integer. If listed by type (for example, 1 brother and 5 sisters), add the counts. Fraction like "6/7" → string "6/7". Blank → null.
+SIBLING BREAKDOWN: extract numberOfBrothers and numberOfSisters separately when the document lists them. Extract familyBirthOrder as the stated rank (for example, "2nd of 5"). Use null when absent; do not derive a value from the total.
 
 ILLNESSES: each has YES and NO checkbox columns. Look for checkbox markers:
   - [☑ checked Yes] → illness is TRUE
@@ -1187,6 +1196,11 @@ SECTION E EXTRA PREFERENCES:
   canWorkLandedHouse: true if "Can work in landed house" = Yes, false if No, null if absent.
   canWorkIndianFamily: true if "Can work for Indian family" = Yes, false if No, null if absent.
   canWorkVegetarianFamily: the value string as-is (e.g. "both family", "yes", "no"). null if absent.
+  canCareYoungChildren: true or false only when the document explicitly answers the young-children question; otherwise null.
+  willingTwoYearContract: true or false only when the document explicitly answers the two-year contract question; otherwise null.
+  sgExperienceChildrenAgesAtJoining: copy the ages of children in the Singapore household when the helper joined, if stated.
+  sgExperienceFamilyType: copy the Singapore household background or community (for example, Indian) if stated.
+  sgExperienceFoodType: copy whether the Singapore household was vegetarian or non-vegetarian if stated.
 
 SECTION E SKILLS FALLBACK: If ALL rows of the B1 skills table Willingness column are blank (no Yes/No ticked), check Section E for lines like "Can care of baby: No", "Can care of Children: yes", "Can care of elderly: yes", "Can take care of dogs: yes". Use those values to set skills[].willing for the matching area. Unmentioned areas stay null.
 
@@ -1257,6 +1271,9 @@ SECTION E (Other Remarks):
   "religion": null,
   "educationLevel": null,
   "numberOfSiblings": null,
+  "numberOfBrothers": null,
+  "numberOfSisters": null,
+  "familyBirthOrder": null,
   "maritalStatus": null,
   "numberOfChildren": null,
   "agesOfChildren": null,
@@ -1311,6 +1328,11 @@ SECTION E (Other Remarks):
   "canWorkLandedHouse": null,
   "canWorkIndianFamily": null,
   "canWorkVegetarianFamily": null,
+  "canCareYoungChildren": null,
+  "willingTwoYearContract": null,
+  "sgExperienceChildrenAgesAtJoining": null,
+  "sgExperienceFamilyType": null,
+  "sgExperienceFoodType": null,
   "interviewAvailability": [],
   "availabilityRemark": null,
   "intro": null,
@@ -1791,6 +1813,23 @@ function applyToProfile(extracted: ExtractedData, prev: MaidProfile): MaidProfil
   }
 
   const resolvedSiblings = e.numberOfSiblings != null ? e.numberOfSiblings : null;
+  const prevFdwIntake = (prevSP.fdwIntake as Record<string, unknown>) ?? {};
+  const fdwIntake = {
+    ...prevFdwIntake,
+    ...(e.numberOfBrothers != null ? { numberOfBrothers: String(e.numberOfBrothers) } : {}),
+    ...(e.numberOfSisters != null ? { numberOfSisters: String(e.numberOfSisters) } : {}),
+    ...(e.familyBirthOrder != null ? { familyBirthOrder: e.familyBirthOrder } : {}),
+    ...(e.canCareYoungChildren != null ? { canCareYoungChildren: e.canCareYoungChildren ? "Yes" : "No" } : {}),
+    ...(e.ableCareForPets != null ? { canCareDogs: e.ableCareForPets ? "Yes" : "No" } : {}),
+    ...(e.canWorkLandedHouse != null ? { canWorkInLandedHouse: e.canWorkLandedHouse ? "Yes" : "No" } : {}),
+    ...(e.canWorkIndianFamily != null ? { canWorkForIndianFamily: e.canWorkIndianFamily ? "Yes" : "No" } : {}),
+    ...(e.canWorkVegetarianFamily != null ? { canWorkForVegetarianFamily: e.canWorkVegetarianFamily } : {}),
+    ...(e.willingTwoYearContract != null ? { willingTwoYearContract: e.willingTwoYearContract ? "Yes" : "No" } : {}),
+    ...(e.willingWashCar != null ? { canWashCar: e.willingWashCar ? "Yes" : "No" } : {}),
+    ...(e.sgExperienceChildrenAgesAtJoining != null ? { sgExperienceChildrenAgesAtJoining: e.sgExperienceChildrenAgesAtJoining } : {}),
+    ...(e.sgExperienceFamilyType != null ? { sgExperienceFamilyType: e.sgExperienceFamilyType } : {}),
+    ...(e.sgExperienceFoodType != null ? { sgExperienceFoodType: e.sgExperienceFoodType } : {}),
+  };
 
   const vegRemark = e.canWorkVegetarianFamily != null
     ? `Can work for vegetarian family: ${e.canWorkVegetarianFamily}`
@@ -1828,6 +1867,7 @@ function applyToProfile(extracted: ExtractedData, prev: MaidProfile): MaidProfil
     },
     skillsPreferences: {
       ...prevSP,
+      fdwIntake,
       ...(e.offDaysPerMonth != null ? { offDaysPerMonth: String(e.offDaysPerMonth) } : {}),
       ...(hasSgExp !== undefined ? { sgExperience: hasSgExp } : {}),
       otherInformation:  otherInfo,
@@ -1895,6 +1935,9 @@ const IMPORTANT_FIELDS: Array<{ key: keyof ExtractedData; label: string }> = [
   { key: "maritalStatus",      label: "Marital Status" },
   { key: "numberOfChildren",   label: "Number of Children" },
   { key: "numberOfSiblings",   label: "Number of Siblings" },
+  { key: "numberOfBrothers",   label: "Brothers" },
+  { key: "numberOfSisters",    label: "Sisters" },
+  { key: "familyBirthOrder",   label: "Rank in Family" },
   { key: "offDaysPerMonth",    label: "Rest Days / Month" },
   { key: "type",               label: "Maid Type" },
   { key: "sgExperienceFromC2", label: "SG Experience (C2)" },

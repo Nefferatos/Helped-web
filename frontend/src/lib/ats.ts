@@ -297,16 +297,34 @@ export const submitPublicAtsApplication = async (formData: FormData) => {
   }
   const data = await readSafeJson<PublicAtsApplicationCreated & { error?: string }>(response);
   if (!response.ok) {
+    const serverMessage = String(data.error ?? "").trim();
+    const technicalMessage = /\b(supabase|postgres(?:ql)?|pgrst\d*|sql|constraint|schema cache|stack trace|internal server error|exception|agencyid|invalid form data)\b/i.test(serverMessage);
+    const fieldMessages: Array<[RegExp, string]> = [
+      [/^agencyId is required$/i, "We couldn't identify this application form. Refresh the page and try again."],
+      [/^fullName is required$/i, "Please enter your full name."],
+      [/^email is required$/i, "Please enter your email address."],
+      [/^contactNumber is required$/i, "Please enter your WhatsApp or contact number."],
+      [/^Multipart form data is required$/i, "The application form could not be read. Refresh the page and try again."],
+      [/^We could not validate your application details right now/i, "We couldn't check your application details right now. Please try again shortly."],
+      [/^Applicant tracking storage is not installed or is out of date/i, "The application service is not ready to receive submissions yet. Please contact the agency and try again later."],
+    ];
+    const fieldMessage = fieldMessages.find(([pattern]) => pattern.test(serverMessage))?.[1];
     if (response.status === 413) {
       throw new Error("The server rejected the upload because the request was too large. Try reducing the size of the attached files and submit again.");
     }
     if (response.status === 415) {
       throw new Error("The server could not read one of the uploaded file types. Use the file formats listed beside each upload field.");
     }
+    if (response.status === 429) throw new Error("Too many submission attempts were made. Please wait a few minutes and try again.");
     if (response.status >= 500 && (!data.error || /^failed to submit application$/i.test(data.error) || /^server error \(/i.test(data.error) || /^server returned an invalid response/i.test(data.error))) {
-      throw new Error(`The application server returned error ${response.status}. Your draft should still be saved on this device. Please retry; if it continues, contact the agency with this error code.`);
+      throw new Error("We couldn't save your application because the application service is temporarily unavailable. Your draft should still be saved on this device. Please try again shortly.");
     }
-    throw new Error(data.error || `The application could not be saved (error ${response.status}).`);
+    if (fieldMessage) throw new Error(fieldMessage);
+    if (response.status >= 500 || technicalMessage) {
+      throw new Error("We couldn't save your application because the application service couldn't store the application records. Your draft should still be saved on this device. Please try again shortly.");
+    }
+    if (serverMessage) throw new Error(serverMessage);
+    throw new Error("Your application wasn't saved. Please check the form and try again.");
   }
   return data;
 };

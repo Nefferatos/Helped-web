@@ -20,7 +20,6 @@ import {
   ChevronLeft,
   ChevronRight,
   FileCheck2,
-  Globe2,
   HeartPulse,
   Loader2,
   Pencil,
@@ -83,6 +82,9 @@ type ApplicantFormState = {
   religion: string;
   educationLevel: string;
   numberOfSiblings: string;
+  numberOfBrothers: string;
+  numberOfSisters: string;
+  familyBirthOrder: string;
   numberOfChildren: string;
   childrenAges: string;
   allergies: string;
@@ -92,6 +94,7 @@ type ApplicantFormState = {
   foodPreferenceOther: string;
   medicalConditions: string;
   restDayPreference: string;
+  offDaysPerMonth: string;
   otherRemarksA3: string;
   otherIllnesses: string;
   canCareInfants: string;
@@ -99,6 +102,16 @@ type ApplicantFormState = {
   canCareDisabled: string;
   canDoHousework: string;
   canCook: string;
+  canCareYoungChildren: string;
+  canCareDogs: string;
+  canWorkInLandedHouse: string;
+  canWorkForIndianFamily: string;
+  canWorkForVegetarianFamily: string;
+  willingTwoYearContract: string;
+  canWashCar: string;
+  sgExperienceChildrenAgesAtJoining: string;
+  sgExperienceFamilyType: string;
+  sgExperienceFoodType: string;
   otherSkills: string;
   workedInSingapore: string;
   sgInfantsChildrenAssessment: string;
@@ -227,6 +240,9 @@ const initialState: ApplicantFormState = {
   religion: "",
   educationLevel: "",
   numberOfSiblings: "",
+  numberOfBrothers: "",
+  numberOfSisters: "",
+  familyBirthOrder: "",
   numberOfChildren: "",
   childrenAges: "",
   allergies: "",
@@ -236,6 +252,7 @@ const initialState: ApplicantFormState = {
   foodPreferenceOther: "",
   medicalConditions: "",
   restDayPreference: "",
+  offDaysPerMonth: "",
   otherRemarksA3: "",
   otherIllnesses: "",
   canCareInfants: "",
@@ -243,6 +260,16 @@ const initialState: ApplicantFormState = {
   canCareDisabled: "",
   canDoHousework: "",
   canCook: "",
+  canCareYoungChildren: "",
+  canCareDogs: "",
+  canWorkInLandedHouse: "",
+  canWorkForIndianFamily: "",
+  canWorkForVegetarianFamily: "",
+  willingTwoYearContract: "",
+  canWashCar: "",
+  sgExperienceChildrenAgesAtJoining: "",
+  sgExperienceFamilyType: "",
+  sgExperienceFoodType: "",
   otherSkills: "",
   workedInSingapore: "No",
   sgInfantsChildrenAssessment: "",
@@ -525,13 +552,6 @@ const applicationTerms = [
   "I understand that incomplete, false, or misleading information may affect my application status.",
   "I agree that my application details will be stored in the agency recruitment system for review and follow-up.",
   "I understand that, if I accept these terms, identity documents may be checked by the agency’s service providers using automated tools to compare my name, date of birth, and nationality. This check does not verify document authenticity or decide hiring. A profile stays hidden unless I separately agree to public display below.",
-];
-
-const publicInfoChecklist = [
-  "WhatsApp number and email are active",
-  "Biodata matches your official documents",
-  "Employment history is complete",
-  "Resume and passport are uploaded if available",
 ];
 
 // ─── Shared class strings ─────────────────────────────────────────────────────
@@ -1205,7 +1225,9 @@ const PublicMaidApplicationPage = () => {
       toast.success(`Application submitted. Reference: ${data.applicationCode}`);
     },
     onError: (error) => {
-      toast.error(error instanceof Error ? error.message : "Failed to submit application");
+      toast.error(error instanceof Error && error.message.trim()
+        ? error.message
+        : "We couldn't submit your application. Please try again. Your saved draft should still be available on this device.");
     },
   });
 
@@ -2048,6 +2070,19 @@ const PublicMaidApplicationPage = () => {
                     </label>
 
                     <label className="space-y-1.5">
+                      <FieldLabel>Brothers</FieldLabel>
+                      <Input className={fieldCls} type="number" min="0" value={form.numberOfBrothers} onChange={(e) => updateField("numberOfBrothers", e.target.value)} />
+                    </label>
+                    <label className="space-y-1.5">
+                      <FieldLabel>Sisters</FieldLabel>
+                      <Input className={fieldCls} type="number" min="0" value={form.numberOfSisters} onChange={(e) => updateField("numberOfSisters", e.target.value)} />
+                    </label>
+                    <label className="space-y-1.5">
+                      <FieldLabel>Rank in the family</FieldLabel>
+                      <Input className={fieldCls} value={form.familyBirthOrder} onChange={(e) => updateField("familyBirthOrder", e.target.value)} placeholder="e.g. 2nd of 5" />
+                    </label>
+
+                    <label className="space-y-1.5">
                       <FieldLabel>13. Number of children</FieldLabel>
                       <Input className={fieldCls} type="number" min="0" value={form.numberOfChildren} onChange={(e) => updateField("numberOfChildren", e.target.value)} />
                     </label>
@@ -2164,6 +2199,10 @@ const PublicMaidApplicationPage = () => {
                         <option value="Yes">Yes</option>
                       </select>
                     </label>
+                    <label className="space-y-1.5">
+                      <FieldLabel>Off days per month</FieldLabel>
+                      <Input className={fieldCls} type="number" min="0" max="31" value={form.offDaysPerMonth} onChange={(e) => updateField("offDaysPerMonth", e.target.value)} placeholder="e.g. 2" />
+                    </label>
                     <label className="space-y-1.5 sm:col-span-2">
                       <FieldLabel>20. Any other remarks</FieldLabel>
                       <Textarea className={textareaCls} rows={3} value={form.otherRemarksA3} onChange={(e) => updateField("otherRemarksA3", e.target.value)} placeholder="Any other information you'd like the recruiter to know" />
@@ -2197,12 +2236,36 @@ const PublicMaidApplicationPage = () => {
                             {errors[`skill_${key}`] && <FieldError message={errors[`skill_${key}`]} />}
                           </label>
                         ))}
+                        {([
+                          ["canCareYoungChildren", "Can care for young children?"],
+                          ["canCareDogs", "Can care for dogs?"],
+                          ["canWorkInLandedHouse", "Can work in a landed house?"],
+                          ["canWorkForIndianFamily", "Can work for an Indian family?"],
+                          ["canWorkForVegetarianFamily", "Can work for a vegetarian family?"],
+                          ["willingTwoYearContract", "Willing to work for a two-year contract?"],
+                          ["canWashCar", "Can wash a car?"],
+                        ] as const).map(([key, label]) => (
+                          <label key={key} className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
+                            <FieldLabel>{label}</FieldLabel>
+                            <select className={selectCls} value={form[key]} onChange={(event) => updateField(key, event.target.value)} aria-label={label}>
+                              <option value="">Select</option><option value="Yes">Yes</option><option value="No">No</option>
+                            </select>
+                          </label>
+                        ))}
                         <label className="space-y-1.5 sm:col-span-2">
                           <FieldLabel>7. Other skills, if any</FieldLabel>
                           <Textarea className={textareaCls} rows={2} value={form.otherSkills} onChange={(event) => updateField("otherSkills", event.target.value)} placeholder="List any other skills, or enter None" />
                         </label>
                       </div>
                     </CollapsibleSection>
+
+                    {form.workedInSingapore === "Yes" && <CollapsibleSection title="Singapore work experience details" description="Add details about the household and children at the time you joined." defaultOpen>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <label className="space-y-1.5"><FieldLabel>Children's ages when you joined</FieldLabel><Input className={fieldCls} value={form.sgExperienceChildrenAgesAtJoining} onChange={(event) => updateField("sgExperienceChildrenAgesAtJoining", event.target.value)} placeholder="e.g. 2 and 5 years old" /></label>
+                        <label className="space-y-1.5"><FieldLabel>Family background</FieldLabel><Input className={fieldCls} value={form.sgExperienceFamilyType} onChange={(event) => updateField("sgExperienceFamilyType", event.target.value)} placeholder="e.g. Indian or other" /></label>
+                        <label className="space-y-1.5"><FieldLabel>Household food preference</FieldLabel><Input className={fieldCls} value={form.sgExperienceFoodType} onChange={(event) => updateField("sgExperienceFoodType", event.target.value)} placeholder="e.g. Vegetarian or non-vegetarian" /></label>
+                      </div>
+                    </CollapsibleSection>}
 
                     {/* Core experience */}
                     <CollapsibleSection title="Experience, cooking and spoken languages" description="Add experience details, cuisines and spoken-language ability." defaultOpen>
@@ -2817,104 +2880,7 @@ const PublicMaidApplicationPage = () => {
           </div>
 
           {/* ── Sidebar ── */}
-          <div className="fdw-sidebar grid gap-4 xl:sticky xl:top-6 xl:self-start md:grid-cols-2 xl:grid-cols-1">
 
-            <div className="fdw-dark-panel rounded-2xl bg-slate-900 p-6 text-white shadow-md">
-              <div className="flex items-center gap-3 mb-5">
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/20 text-emerald-400">
-                  <Globe2 className="h-4 w-4" />
-                </div>
-                <div>
-                  <p className="text-[10px] font-bold uppercase tracking-widest text-emerald-400">Before you submit</p>
-                  <p className="text-sm font-bold text-white leading-snug">Present a review-ready profile</p>
-                </div>
-              </div>
-              <p className="text-xs leading-relaxed text-slate-400">
-                Your application is easier to shortlist when your experience, language coverage, and supporting documents are complete. Recruiters will use your contact details for follow-up and interview coordination.
-              </p>
-              <div className="mt-5 rounded-xl border border-white/10 bg-white/5 p-4">
-                <p className="mb-3 text-[10px] font-bold uppercase tracking-widest text-emerald-400">Application checklist</p>
-                <ul className="space-y-2">
-                  {publicInfoChecklist.map((item) => {
-                    const isDone =
-                      (item.includes("WhatsApp") && form.contactNumber && form.email) ||
-                      (item.includes("Biodata") && form.fullName && form.nationality) ||
-                      (item.includes("Employment") && employmentHistory.some((e) => e.from || e.employer)) ||
-                      (item.includes("Resume") && (files.resume?.length || files.passport?.length));
-                    return (
-                      <li key={item} className="flex items-start gap-2 text-xs">
-                        {isDone ? (
-                          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                        ) : (
-                          <span className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded-full border border-slate-600" />
-                        )}
-                        <span className={isDone ? "text-emerald-300 line-through decoration-emerald-500/30" : "text-slate-300"}>
-                          {item}
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-
-              {/* Auto-save indicator */}
-              <div className="mt-3 flex items-center gap-2 px-1">
-                <Save className="h-3 w-3 text-slate-500" />
-                <p className="text-[10px] text-slate-500">Progress is auto-saved</p>
-              </div>
-
-              {!introCompleted && (
-                <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
-                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-                  <p className="text-xs font-semibold text-amber-300">
-                    Accept the terms and click Continue on the first step before submitting.
-                  </p>
-                </div>
-              )}
-
-              <Button
-                type="submit"
-                className="mt-5 w-full h-11 bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-50 font-bold min-h-[44px]"
-                disabled={submitMutation.isPending || !introCompleted}
-              >
-                {submitMutation.isPending ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Submitting…
-                  </>
-                ) : (
-                  <>
-                    {isReviewStep ? "Submit application" : "Continue application"}
-                    <ArrowRight className="ml-2 h-4 w-4" />
-                  </>
-                )}
-              </Button>
-              <p className="mt-3 text-center text-[11px] leading-relaxed text-slate-500">
-                By submitting, you allow the agency to review your information and contact you about recruitment opportunities.
-              </p>
-            </div>
-
-            {/* What happens next */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-              <p className="mb-4 text-sm font-bold text-slate-900">What happens next</p>
-              <ol className="space-y-3 text-xs leading-relaxed text-slate-600">
-                {[
-                  "Your profile is added to the agency applicant pipeline for screening and review.",
-                  "Recruiters assess experience, skills, and documents before contacting shortlisted candidates.",
-                  "You may receive follow-ups for missing documents, interview scheduling, or status updates.",
-                ].map((item, i) => (
-                  <li key={i} className="flex gap-3">
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-[10px] font-bold text-emerald-800">{i + 1}</span>
-                    {item}
-                  </li>
-                ))}
-              </ol>
-              <div className="mt-4 rounded-xl bg-amber-50 border border-amber-200 p-3.5 text-xs leading-relaxed text-amber-800">
-                Keep your phone nearby after submitting. Support may contact you on WhatsApp or email for clarifications.
-              </div>
-            </div>
-
-          </div>
         </form>
       </div>
       <MaidReferralChatbot applicantName={form.fullName} applicantPhone={form.contactNumber} />

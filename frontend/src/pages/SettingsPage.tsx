@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Activity, Bot, CheckCircle2, CircleAlert, Database, RefreshCw, ShieldCheck, Volume2, Workflow } from "lucide-react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { adminPath } from "@/lib/routes";
 import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
 import { readSafeJson } from "@/lib/safeJson";
-import { ContractSignatureMappingSettings } from "@/components/ContractSignatureMappingSettings";
 import "./home-dashboard.css";
 
 type WorkflowStatus = {
@@ -30,7 +29,6 @@ type AiSettings = {
 };
 
 export default function SettingsPage() {
-  const [searchParams] = useSearchParams();
   const [workflows, setWorkflows] = useState<WorkflowStatus[]>([]);
   const [aiSettings, setAiSettings] = useState<AiSettings | null>(null);
   const [loading, setLoading] = useState(true);
@@ -67,8 +65,6 @@ export default function SettingsPage() {
       <div><p className="dash-kicker">Workspace configuration</p><h1>Settings</h1><p>Review AI services, voice, knowledge search, and website-to-Make connections.</p></div>
       <button type="button" className="dash-refresh" onClick={() => void refresh()} disabled={loading}><RefreshCw size={15} className={loading ? "animate-spin" : ""} />{loading ? "Checking" : "Refresh settings"}</button>
     </header>
-
-    <ContractSignatureMappingSettings initialContractRefCode={searchParams.get("contractRefCode") ?? ""} />
 
     <section className="dash-automation" aria-labelledby="ai-settings-title">
       <div className="dash-automation-head"><div><p className="dash-kicker"><Bot size={14} /> Assistant configuration</p><h2 id="ai-settings-title">AI settings</h2><p>Sanitized service status only. API keys, tokens, and webhook URLs are never shown.</p></div><Bot size={24} aria-hidden="true" /></div>

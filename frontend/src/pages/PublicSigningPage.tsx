@@ -11,12 +11,13 @@ import {
   AlertCircle,
   CheckCircle2,
   Download,
-  FileText,
   Loader2,
   PenLine,
   ShieldCheck,
   Type,
 } from "lucide-react";
+import * as pdfjsLib from "pdfjs-dist";
+import PdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?worker";
 import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
 import { getClientAuthHeaders } from "@/lib/clientAuth";
 import {
@@ -27,6 +28,11 @@ import {
   type SignatureSubmissionPayload,
   type SigningLinkStatus,
 } from "../../../shared/esignature";
+import type { InPersonFieldMapping } from "../../../shared/in-person-esignature";
+
+const createPdfWorker = () => new pdfjsLib.PDFWorker(
+  { port: new PdfWorker() } as unknown as ConstructorParameters<typeof pdfjsLib.PDFWorker>[0],
+);
 
 type SignatureCanvasHandle = {
   clear: () => void;
@@ -35,8 +41,10 @@ type SignatureCanvasHandle = {
 
 const SignatureCanvas = ({
   canvasRef,
+  onChange,
 }: {
   canvasRef: RefObject<SignatureCanvasHandle>;
+  onChange?: (signature: string | null) => void;
 }) => {
   const elementRef = useRef<HTMLCanvasElement>(null);
   const drawingRef = useRef(false);
@@ -72,6 +80,7 @@ const SignatureCanvas = ({
       if (!canvas || !context) return;
       context.clearRect(0, 0, canvas.width, canvas.height);
       hasInkRef.current = false;
+      onChange?.(null);
     },
     getDataUrl: () => {
       const canvas = elementRef.current;
@@ -80,7 +89,7 @@ const SignatureCanvas = ({
       }
       return canvas.toDataURL("image/png");
     },
-  }));
+  }), [onChange]);
 
   const point = (event: PointerEvent<HTMLCanvasElement>) => {
     const canvas = elementRef.current;
@@ -113,6 +122,8 @@ const SignatureCanvas = ({
 
   const stop = () => {
     drawingRef.current = false;
+    const canvas = elementRef.current;
+    if (canvas && hasInkRef.current) onChange?.(canvas.toDataURL("image/png"));
   };
 
   return (
@@ -128,6 +139,92 @@ const SignatureCanvas = ({
   );
 };
 
+const MappedPdfPreview = ({ pdfUrl, fields, signatureImage, typedSignature, signerName }: {
+  pdfUrl: string;
+  fields: InPersonFieldMapping[];
+  signatureImage: string | null;
+  typedSignature: string;
+  signerName: string;
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [pdf, setPdf] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+
+  useEffect(() => {
+    let live = true;
+    let task: pdfjsLib.PDFDocumentLoadingTask | null = null;
+    setLoading(true);
+    setLoadError("");
+    setPdf(null);
+    setPageIndex(0);
+    void (async () => {
+      try {
+        const response = await fetch(pdfUrl);
+        if (!response.ok) throw new Error("Could not load the PDF preview.");
+        task = pdfjsLib.getDocument({ data: new Uint8Array(await response.arrayBuffer()), worker: createPdfWorker() });
+        const loadedPdf = await task.promise;
+        if (live) setPdf(loadedPdf);
+        else await loadedPdf.destroy();
+      } catch (cause) {
+        if (live) setLoadError(cause instanceof Error ? cause.message : "Could not load the PDF preview.");
+      } finally {
+        if (live) setLoading(false);
+      }
+    })();
+    return () => { live = false; if (task) void task.destroy(); };
+  }, [pdfUrl]);
+
+  useEffect(() => {
+    if (!pdf) return;
+    let live = true;
+    let renderTask: pdfjsLib.RenderTask | undefined;
+    void (async () => {
+      try {
+        const page = await pdf.getPage(pageIndex + 1);
+        const viewport = page.getViewport({ scale: 1.4 });
+        const canvas = canvasRef.current;
+        const context = canvas?.getContext("2d");
+        if (!canvas || !context || !live) return;
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        renderTask = page.render({ canvasContext: context, viewport });
+        await renderTask.promise;
+      } catch (cause) {
+        if (live) setLoadError(cause instanceof Error ? cause.message : "Could not render the PDF page.");
+      }
+    })();
+    return () => { live = false; renderTask?.cancel(); };
+  }, [pdf, pageIndex]);
+
+  const pageFields = fields.filter((field) => field.pageIndex === pageIndex);
+  return <div className="mt-3 overflow-hidden rounded-xl border border-slate-300 bg-slate-100">
+    <div className="flex items-center justify-between border-b border-slate-300 bg-white px-3 py-2 text-sm">
+      <button type="button" disabled={!pdf || pageIndex === 0} onClick={() => setPageIndex((value) => Math.max(0, value - 1))} className="rounded-md border px-3 py-1.5 font-semibold disabled:opacity-40">Previous</button>
+      <span className="font-semibold text-slate-700">{pdf ? `Page ${pageIndex + 1} of ${pdf.numPages}` : "Document preview"}</span>
+      <button type="button" disabled={!pdf || pageIndex + 1 >= (pdf?.numPages ?? 0)} onClick={() => setPageIndex((value) => Math.min((pdf?.numPages ?? 1) - 1, value + 1))} className="rounded-md border px-3 py-1.5 font-semibold disabled:opacity-40">Next</button>
+    </div>
+    {loadError ? <p role="alert" className="p-4 text-sm text-rose-800">{loadError}</p> : loading ? <div className="flex h-64 items-center justify-center gap-2 text-sm text-slate-600"><Loader2 className="h-5 w-5 animate-spin" /> Loading mapped PDF…</div> : <div className="max-h-[70vh] overflow-auto p-3">
+      <div className="relative mx-auto w-full max-w-3xl bg-white shadow-md">
+        <canvas ref={canvasRef} className="block h-auto w-full" aria-label={`PDF page ${pageIndex + 1}`} />
+        <div className="pointer-events-none absolute inset-0">
+          {pageFields.map((field) => <div key={field.id} aria-label={field.label || field.type.replaceAll("_", " ")} className="absolute overflow-hidden border-2 border-emerald-700 bg-emerald-300/30 p-0.5 text-[9px] font-bold leading-tight text-emerald-950 shadow-sm sm:text-[11px]" style={{ left: `${field.x * 100}%`, top: `${field.y * 100}%`, width: `${field.width * 100}%`, height: `${field.height * 100}%` }}>
+            {field.type !== "SIGNATURE" && <span className="absolute left-0.5 top-0.5 z-10 rounded bg-white/90 px-1 py-0.5">{field.label || field.type.replaceAll("_", " ")}</span>}
+            {field.type === "SIGNATURE" && signatureImage && <img src={signatureImage} alt="Signature placement preview" className="h-full w-full object-contain" />}
+            {field.type === "SIGNATURE" && !signatureImage && typedSignature.trim() && <span className="flex h-full items-center justify-center text-lg italic" style={{ fontFamily: '"Segoe Script", "Brush Script MT", "Comic Sans MS", cursive' }}>{typedSignature.trim()}</span>}
+            {field.type === "PRINTED_NAME" && <span className="flex h-full items-end px-1 pb-0.5 pt-3 text-[10px] sm:text-xs">{signerName}</span>}
+            {field.type === "SIGNING_DATE" && <span className="flex h-full items-end px-1 pb-0.5 pt-3 text-[10px] sm:text-xs">{new Date().toLocaleDateString("en-SG", { timeZone: "Asia/Singapore" })}</span>}
+          </div>)}
+        </div>
+      </div>
+    </div>}
+    <div className="border-t border-slate-300 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-950">
+      {pageFields.length ? "Your mapped signature fields are highlighted here. Once entered, your drawn or typed signature previews in the signature box and is saved there after confirmation." : fields.length ? "There are no mapped signature fields on this page. Use the page controls to find the highlighted signing position." : "No signer fields were returned for this document. Contact the agency before signing."}
+    </div>
+  </div>;
+};
+
 const randomNonce = () => {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   return Array.from(bytes)
@@ -138,12 +235,11 @@ const randomNonce = () => {
 const PublicSigningPage = () => {
   const { token = "" } = useParams();
   const [status, setStatus] = useState<SigningLinkStatus | null>(null);
-  const [code, setCode] = useState("");
-  const [codeSent, setCodeSent] = useState(false);
   const [grant, setGrant] = useState("");
   const [pdfUrl, setPdfUrl] = useState("");
   const [signatureMethod, setSignatureMethod] = useState<SignatureMethod>("DRAWN");
   const [typedSignature, setTypedSignature] = useState("");
+  const [signaturePreview, setSignaturePreview] = useState<string | null>(null);
   const [consentAccepted, setConsentAccepted] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -185,84 +281,49 @@ const PublicSigningPage = () => {
   }, [token]);
 
   useEffect(() => {
+    if (!status && error) document.title = "Signing link unavailable | AT The Agency Singapore";
+  }, [error, status]);
+
+  useEffect(() => {
     return () => {
       if (pdfUrl) URL.revokeObjectURL(pdfUrl);
     };
   }, [pdfUrl]);
 
-  const sendCode = async () => {
-    if (!status) return;
-    if (
-      (status.signerRole === "EMPLOYER" || status.signerRole === "AGENCY") &&
-      !authHeaders().Authorization
-    ) {
-      setError(
-        status.signerRole === "EMPLOYER"
-          ? "Sign in to the employer portal, then return to this signing link."
-          : "Sign in to the agency admin portal, then return to this signing link.",
-      );
-      return;
-    }
-    setBusy(true);
-    setError("");
-    try {
-      const response = await fetch(
-        `/api/public/signing/${encodeURIComponent(token)}${routePrefix()}/send-code`,
-        {
-          method: "POST",
-          headers: authHeaders(),
-        },
-      );
-      const body = await response.json() as { error?: string; emailHint?: string };
-      if (!response.ok) throw new Error(body.error || "Could not send the one-time password.");
-      setCodeSent(true);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not send the one-time password.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const verifyCode = async () => {
-    if (!status) return;
-    setBusy(true);
-    setError("");
-    try {
-      const response = await fetch(
-        `/api/public/signing/${encodeURIComponent(token)}${routePrefix()}/verify`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...authHeaders(),
-          },
-          body: JSON.stringify({ code }),
-        },
-      );
-      const body = await response.json() as { grant?: string; error?: string };
-      if (!response.ok || !body.grant) {
-        throw new Error(body.error || "Could not verify the one-time password.");
+  useEffect(() => {
+    if (!status || status.signerStatus === "SIGNED") return;
+    let live = true;
+    const loadDocument = async () => {
+      setBusy(true);
+      setError("");
+      if (status.signerRole === "AGENCY" && !authHeaders().Authorization) {
+        setError("Sign in to the agency admin portal, then return to this signing link.");
+        setBusy(false);
+        return;
       }
-      setGrant(body.grant);
-      const pdfResponse = await fetch(
-        `/api/public/signing/${encodeURIComponent(token)}${routePrefix()}/pdf?grant=${encodeURIComponent(body.grant)}`,
-        {
-          headers: authHeaders(),
-          cache: "no-store",
-        },
-      );
-      if (!pdfResponse.ok) {
-        const detail = await pdfResponse.json().catch(() => ({})) as { error?: string };
-        throw new Error(detail.error || "Could not load the document.");
+      try {
+        const prefix = status.signerRole === "EMPLOYER" ? "/employer" : status.signerRole === "AGENCY" ? "/agency" : "";
+        const response = await fetch(
+          `/api/public/signing/${encodeURIComponent(token)}${prefix}/pdf?grant=${encodeURIComponent(token)}`,
+          { headers: authHeaders(), cache: "no-store" },
+        );
+        if (!response.ok) {
+          const detail = await response.json().catch(() => ({})) as { error?: string };
+          throw new Error(detail.error || "Could not load the document.");
+        }
+        const nextPdfUrl = URL.createObjectURL(await response.blob());
+        if (!live) { URL.revokeObjectURL(nextPdfUrl); return; }
+        setPdfUrl(nextPdfUrl);
+        setGrant(token);
+      } catch (cause) {
+        if (live) setError(cause instanceof Error ? cause.message : "Could not load the document.");
+      } finally {
+        if (live) setBusy(false);
       }
-      if (pdfUrl) URL.revokeObjectURL(pdfUrl);
-      setPdfUrl(URL.createObjectURL(await pdfResponse.blob()));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not verify the one-time password.");
-    } finally {
-      setBusy(false);
-    }
-  };
+    };
+    void loadDocument();
+    return () => { live = false; };
+  }, [status?.signerId, status?.signerRole, status?.signerStatus, token]);
 
   const submitSignature = async () => {
     if (!status || !grant) return;
@@ -307,6 +368,19 @@ const PublicSigningPage = () => {
     }
   };
 
+  const continueToSignatureConfirmation = () => {
+    setError("");
+    if (signatureMethod === "DRAWN") {
+      try {
+        setSignaturePreview(canvasRef.current?.getDataUrl() ?? null);
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : "Draw your signature before continuing.");
+        return;
+      }
+    }
+    setConfirmOpen(true);
+  };
+
   if (!status && !error) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-slate-50">
@@ -326,9 +400,13 @@ const PublicSigningPage = () => {
             <div>
               <h1 className="text-2xl font-bold text-slate-950">Electronic signature</h1>
               {status && (
-                <p className="mt-1 text-sm text-slate-600">
-                  {status.documentName} · {status.signerRole.toLowerCase()} signer
-                </p>
+                <div>
+                  <p className="mt-1 text-sm text-slate-600">
+                    {status.documentName} · {status.signerRole.toLowerCase()} signer
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">This private signing link opens the document directly. No email verification code is needed.</p>
+                  {status.mappingVersion !== undefined && <p className="mt-1 text-xs font-semibold text-emerald-800">Approved mapping v{status.mappingVersion} loaded · {status.mappedFields?.length ?? 0} signer field{status.mappedFields?.length === 1 ? "" : "s"} highlighted in the preview</p>}
+                </div>
               )}
             </div>
           </div>
@@ -356,60 +434,17 @@ const PublicSigningPage = () => {
               Your signature has been recorded. The document will be completed when all required signers have signed.
             </p>
           </div>
-        ) : !codeSent ? (
-          <div className="p-5 sm:p-7">
-            <p className="text-sm leading-6 text-slate-700">
-              Verify your identity with a one-time password before reviewing and signing.
-            </p>
-            <button
-              type="button"
-              onClick={() => void sendCode()}
-              disabled={busy || status.legalReviewStatus !== "APPROVED"}
-              className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-3 font-semibold text-white disabled:opacity-60"
-            >
-              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
-              Send one-time password
-            </button>
-          </div>
         ) : !grant ? (
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              void verifyCode();
-            }}
-            className="p-5 sm:p-7"
-          >
-            <p className="text-sm text-slate-700">
-              Enter the six-digit password sent to <strong>{status.emailHint}</strong>.
-            </p>
-            <input
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              maxLength={6}
-              value={code}
-              onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
-              className="mt-5 w-full rounded-xl border border-slate-300 px-4 py-3 text-center text-2xl tracking-[0.4em]"
-              placeholder="••••••"
-            />
-            <button
-              type="submit"
-              disabled={busy || code.length !== 6}
-              className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-3 font-semibold text-white disabled:opacity-60"
-            >
-              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
-              Verify and open document
-            </button>
-          </form>
+          <div className="flex min-h-64 items-center justify-center gap-2 p-7 text-sm text-slate-600" role="status">
+            {busy && <Loader2 className="h-5 w-5 animate-spin text-emerald-700" />}
+            {busy ? "Opening your secure signing link…" : "The document could not be opened. Please contact the agency."}
+          </div>
         ) : (
           <div className="grid gap-6 p-5 sm:p-7 lg:grid-cols-[minmax(0,1.4fr)_minmax(320px,.8fr)]">
             <section>
               <h2 className="text-lg font-bold text-slate-950">Review the document</h2>
               {pdfUrl ? (
-                <iframe
-                  title="Document to sign"
-                  src={pdfUrl}
-                  className="mt-3 h-[70vh] w-full rounded-xl border border-slate-300"
-                />
+                <MappedPdfPreview pdfUrl={pdfUrl} fields={status.mappedFields ?? []} signatureImage={signatureMethod === "DRAWN" ? signaturePreview : null} typedSignature={signatureMethod === "TYPED" ? typedSignature : ""} signerName={status.signerName} />
               ) : (
                 <div className="mt-3 flex h-64 items-center justify-center rounded-xl border border-slate-300">
                   <Loader2 className="h-6 w-6 animate-spin text-emerald-700" />
@@ -440,7 +475,7 @@ const PublicSigningPage = () => {
 
               {signatureMethod === "DRAWN" ? (
                 <div>
-                  <SignatureCanvas canvasRef={canvasRef} />
+                  <SignatureCanvas canvasRef={canvasRef} onChange={setSignaturePreview} />
                   <button
                     type="button"
                     onClick={() => canvasRef.current?.clear()}
@@ -470,7 +505,7 @@ const PublicSigningPage = () => {
 
               <button
                 type="button"
-                onClick={() => setConfirmOpen(true)}
+                onClick={continueToSignatureConfirmation}
                 disabled={
                   busy ||
                   !consentAccepted ||
@@ -478,7 +513,7 @@ const PublicSigningPage = () => {
                 }
                 className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-3 font-semibold text-white disabled:opacity-60"
               >
-                <Download className="h-4 w-4" /> Review and submit signature
+                <PenLine className="h-4 w-4" /> Continue to signature confirmation
               </button>
             </section>
           </div>
@@ -489,7 +524,7 @@ const PublicSigningPage = () => {
             <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
               <h2 className="text-xl font-bold text-slate-950">Confirm electronic signature</h2>
               <p className="mt-3 text-sm leading-6 text-slate-700">
-                Your signature and consent will be recorded for this document. Confirm only after reviewing the complete PDF.
+                Your signature will be placed in the highlighted field on the PDF. Select Confirm and submit to finish signing after reviewing the complete document.
               </p>
               <div className="mt-6 flex gap-3">
                 <button

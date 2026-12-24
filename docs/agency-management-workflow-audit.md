@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | Employer and placement contracts | `frontend/src/pages/EmploymentContracts.tsx`, `frontend/src/components/EmploymentContractFormPage.tsx` | Employer and maid details, contract snapshots and uploaded document references live in the existing employer record. |
 | Contract documents | `EmploymentContractFormPage.tsx`, `frontend/src/lib/employerPdf.ts` | Supports document upload, view, print, download, merge and email sharing through the current backend. |
-| Remote employer e-sign | Worker `/api/employer-signing-requests` routes and public signing pages | Uses email and OTP; Resend is required for automatic delivery. Helper remote signing is rejected. |
+| Remote employer and helper e-sign | Worker `/api/employer-signing-requests` routes and public signing pages | Requires an approved exact-PDF field mapping, sends the private link through WaSender, verifies each signer by email OTP, applies saved signature/name/date coordinates to the final PDF, and exposes request status and signed-PDF download in the contract page. Employer WhatsApp uses the contract mobile number; helper WhatsApp uses the saved helper WhatsApp/contact number. WaSender API acceptance is not a delivery receipt. |
 | In-person e-sign | Worker `/api/in-person-signing/*` routes and `functions/api/esignature-pdf.ts` | Uses approved exact-PDF mappings, staff-supervised identity check, consent, signatures and final PDF generation. |
 | Template mapping | `frontend/src/components/InPersonTemplateEditor.tsx`; now exposed in Settings by `ContractSignatureMappingSettings.tsx` | Versioned, exact-source and approval-controlled. |
 | Quotation, invoice, payment and receipt | Newly added finance page, Worker APIs and migration in this branch | The previous repository had no corresponding finance pages, finance API routes, or finance tables. New schema is not applied. |
@@ -46,4 +46,4 @@ The requested Bestmaid backend page was inaccessible during the previous inspect
 - Finance PDFs do not yet have the complete layout/preview/print and document-history coverage described in the brief.
 - Generated financial documents link to the same employer contract reference in finance records, but are not automatically stored in Contract Documents & Forms.
 - Screenshots and sample PDFs were not generated because the isolated database and complete workflow are unavailable.
-- The current production Worker was previously deployed with `ESIGN_LEGAL_REVIEW_APPROVED=true`. This task does not modify production; `wrangler.toml` is set to `false` locally. Production therefore remains at the earlier runtime configuration until an authorized rollback deployment.
+- The local Worker configuration currently sets `ESIGN_LEGAL_REVIEW_APPROVED=true`. This source audit does not verify the live production Worker configuration.

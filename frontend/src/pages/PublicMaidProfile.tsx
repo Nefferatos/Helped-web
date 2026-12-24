@@ -762,6 +762,10 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
   }, [location.key, location.state, maidCatalogRevision, refCode]);
 
   useEffect(() => {
+    if (!isLoading && !maid) document.title = "Profile not found | AT The Agency Singapore";
+  }, [isLoading, maid]);
+
+  useEffect(() => {
     setShortlistRefs(getSavedShortlistRefs());
     return subscribeToShortlistRefs(setShortlistRefs);
   }, []);

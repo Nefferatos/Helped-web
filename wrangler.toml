@@ -53,7 +53,6 @@ SUPABASE_URL = "https://etdbexgrsenjznxbbnbd.supabase.co"
 SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImV0ZGJleGdyc2VuanpueGJibmJkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzUxMjY3MjAsImV4cCI6MjA5MDcwMjcyMH0.vtop8R2up7ItNoGXoU1Bx1VAVq23gimj-21nBX4LAg4"
 
 AI_AUTOPILOT_ENABLED = "true"
-KNOWLEDGE_EMBEDDING_MODEL = "@cf/baai/bge-small-en-v1.5"
 # Scheduled autonomous campaign scanning and dispatch; set true to enable.
 AUTONOMOUS_MARKETING_ENABLED = "false"
 # Marketing copy uses the configured Make AI gateway when available.
@@ -110,6 +109,8 @@ OPENAI_MODEL = "openai/gpt-4o-mini"
 # Also configure the existing automation secrets:
 #   npx wrangler secret put WHATSAPP_AUTOMATION_SECRET
 #   npx wrangler secret put MAKE_WHATSAPP_BROADCAST_WEBHOOK_URL
+# E-sign WhatsApp link delivery sends directly through WaSenderAPI:
+#   npx wrangler secret put WASENDER_API_KEY
 
 # Maid Referral chatbot — create a Make custom webhook, then add Google Sheets
 # > Add a Row to store the maid_referral payload. Keep the URL in a Worker secret:

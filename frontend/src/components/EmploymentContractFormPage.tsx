@@ -13,25 +13,17 @@ import { toast } from "@/components/ui/sonner";
 import {
   Eye, Download, Upload, Search, X, Check, Plus, User, Loader2,
   ArrowUp, FileText, FileCheck2, Printer, ChevronRight, ChevronLeft,
-  Save, Users, Building2, Home, FilePlus2, AlertCircle, Wand2, Lock, Mail,
+  Save, Users, Building2, Home, FilePlus2, AlertCircle, Wand2, Lock, RefreshCw,
 } from "lucide-react";
 import { downloadEmployerDocuments, downloadMergedEmployerPdf, openEmployerDocument, printEmployerDocument, printMergedEmployerPdf } from "@/lib/employerPdf";
 import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
-import { InPersonSigningWorkflow, type SigningDocumentStatus } from "@/components/InPersonSigningWorkflow";
 import { adminPath } from "@/lib/routes";
 import { getExperienceBucket } from "@/lib/maids";
 import { ContractDraftAutofill } from "@/components/ContractDraftAutofill";
 import { extractLabeledContractPdf } from "@/pages/PdfAutofill";
-import type {
-  SigningMode,
-  SigningRole,
-} from "../../../shared/esignature";
 
 /* ─── types ─── */
 type UploadedFile = { name: string; url: string; category: string };
-type SigningRequirement = {
-  signingMode: SigningMode;
-};
 type EmployerContractRecord = {
   maid?: Record<string, unknown>;
   agency?: Record<string, unknown>;
@@ -81,7 +73,7 @@ const DOCUMENT_SECTIONS = [
   { title: "Safety Agreement Form Between Maid and Employer", forms: ["Safety Agreement Form Between Maid and Employer - Tagalog.pdf", "Safety Agreement Form Between Maid and Employer - Indonesian.pdf", "Safety Agreement Form Between Maid and Employer - Burmese.pdf", "Safety Agreement Form Between Maid and Employer - Tamil.pdf"] },
   { title: "Existing Employer's Authorisation Form", forms: ["Existing Employer Authorisation for EA for FDW.pdf"] },
 ];
-const GENERATED_FORMS = DOCUMENT_SECTIONS.map((section) => ({ category: section.title, hasTemplate: true }));
+const GENERATED_FORMS = DOCUMENT_SECTIONS.map((section) => ({ category: section.title }));
 const CATEGORY_NAMES = GENERATED_FORMS.map((f) => f.category);
 const NATIONALITY_OPTIONS = ["Singaporean","Singapore","Indian","Filipino","Indonesian","Myanmar","Sri Lankan","Bangladeshi","Malaysian","Chinese"];
 const INCOME_OPTIONS = ["$1,000 - $1,499","$1,500 - $1,999","$2,000 - $2,499","$2,500 - $2,999","$3,000 - $3,499","$3,500 - $3,999","$4,000 - $4,499","$4,500 - $4,999","$5,000 - $5,499","$5,500 - $5,999","$6,000 and above"];
@@ -269,59 +261,20 @@ function DatePicker({ day, month, year, onDay, onMonth, onYear }: {
 /* ─── CategoryFileUpload ─── */
 const CategoryFileUpload = ({
   category,
-  hasTemplate,
   refCode,
   uploads,
   onUpload,
   isSelected,
   onToggleSelection,
-  signingStatusFor,
-  onOpenSignedDocument,
   readOnly = false,
 }: {
-  category: string; hasTemplate: boolean; refCode: string; uploads: UploadedFile[];
+  category: string; refCode: string; uploads: UploadedFile[];
   onUpload: (updater: (files: UploadedFile[]) => UploadedFile[]) => void;
   isSelected: (file: UploadedFile) => boolean; onToggleSelection: (file: UploadedFile) => void;
-  signingStatusFor: (file: UploadedFile) => SigningDocumentStatus | undefined;
-  onOpenSignedDocument: (sessionId: string, action: "view" | "download" | "print") => void;
   readOnly?: boolean;
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [isUploading, setIsUploading] = useState(false);
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [templateChoices, setTemplateChoices] = useState<Array<{ id: string; template_key: string; version: number }>>([]);
-  const [templateChoice, setTemplateChoice] = useState("");
-
-  const findReusableTemplates = async () => {
-    setIsGenerating(true);
-    try {
-      const response = await fetch("/api/in-person-signing/templates?status=APPROVED", { headers: getAgencyAdminAuthHeaders() });
-      const body = await response.json().catch(() => ({})) as { templates?: Array<{ id: string; template_key: string; version: number }>; error?: string };
-      if (!response.ok) throw new Error(body.error || "Could not load approved templates.");
-      const choices = body.templates ?? [];
-      setTemplateChoices(choices);
-      if (choices.length) setTemplateChoice(choices[0].id);
-      else toast.message("No approved contract templates are available yet.");
-    } catch (error) { toast.error(error instanceof Error ? error.message : "Could not load approved templates."); }
-    finally { setIsGenerating(false); }
-  };
-
-  const generateFromTemplate = async () => {
-    if (!templateChoice || !refCode || refCode === "temp") { toast.error("Save this employer contract before generating a PDF."); return; }
-    setIsGenerating(true);
-    try {
-      const response = await fetch(`/api/in-person-signing/templates/${encodeURIComponent(templateChoice)}/generate`, {
-        method: "POST", headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
-        body: JSON.stringify({ contractRefCode: refCode }),
-      });
-      const body = await response.json().catch(() => ({})) as { document?: UploadedFile; error?: string };
-      if (!response.ok || !body.document?.url || !body.document.name) throw new Error(body.error || "Could not generate a contract PDF.");
-      onUpload((current) => mergeUploadedFiles(current, [{ ...body.document!, category }]));
-      toast.success("Contract generated from the approved template. Save the contract record to attach it.");
-      setTemplateChoices([]);
-    } catch (error) { toast.error(error instanceof Error ? error.message : "Could not generate a contract PDF."); }
-    finally { setIsGenerating(false); }
-  };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
@@ -381,15 +334,6 @@ const CategoryFileUpload = ({
                   {/\.pdf$/i.test(u.name) ? <><Eye className="h-3.5 w-3.5" />View</> : <><Download className="h-3.5 w-3.5" />Download</>}
                 </button>
                 {/\.pdf$/i.test(u.name) && <button type="button" onClick={() => void printEmployerDocument(u).catch((error) => toast.error(error instanceof Error ? error.message : "Failed to print file"))} className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[12px] font-semibold text-slate-700"><Printer className="h-3.5 w-3.5" />Print</button>}
-                {signingStatusFor(u) && <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${signingStatusFor(u)?.status === "SIGNED" ? "bg-emerald-100 text-emerald-900" : signingStatusFor(u)?.status === "MAPPING_REQUIRED" ? "bg-amber-100 text-amber-900" : "bg-slate-100 text-slate-700"}`}>
-                  {({ MAPPING_REQUIRED: "Mapping required", NOT_SIGNED: "Not signed", PENDING: "Pending", PARTIALLY_SIGNED: "Partially signed", SIGNED: "Signed" } as const)[signingStatusFor(u)!.status]}
-                </span>}
-                {signingStatusFor(u)?.status === "MAPPING_REQUIRED" && <Link to={adminPath(`/settings?section=signature-field-mapping&contractRefCode=${encodeURIComponent(refCode)}`)} className="min-h-8 rounded border border-amber-300 bg-white px-2 py-1 text-[11px] font-semibold text-amber-900">Map PDF</Link>}
-                {signingStatusFor(u)?.status === "SIGNED" && signingStatusFor(u)?.sessionId && <div className="flex flex-wrap items-center gap-1">
-                  <button type="button" onClick={() => onOpenSignedDocument(signingStatusFor(u)!.sessionId!, "view")} className="min-h-8 rounded border border-emerald-200 bg-white px-2 text-[11px] font-semibold text-emerald-900">View signed</button>
-                  <button type="button" onClick={() => onOpenSignedDocument(signingStatusFor(u)!.sessionId!, "download")} className="min-h-8 rounded border border-emerald-200 bg-white px-2 text-[11px] font-semibold text-emerald-900">Download signed</button>
-                  <button type="button" onClick={() => onOpenSignedDocument(signingStatusFor(u)!.sessionId!, "print")} className="min-h-8 rounded border border-emerald-200 bg-white px-2 text-[11px] font-semibold text-emerald-900">Print signed</button>
-                </div>}
                 {!readOnly && (
                   <button type="button" onClick={() => removeUpload(i)} className="shrink-0 text-gray-300 hover:text-red-400">
                     <X className="h-3.5 w-3.5" />
@@ -397,12 +341,6 @@ const CategoryFileUpload = ({
                 )}
               </div>
             ))}
-          </div>
-        )}
-        {!readOnly && refCode && refCode !== "temp" && (
-          <div className="ml-auto flex flex-wrap items-center gap-1.5">
-            {templateChoices.length > 0 && <select aria-label="Approved contract template" value={templateChoice} onChange={(event) => setTemplateChoice(event.target.value)} className="min-h-9 max-w-48 rounded border border-emerald-200 bg-white px-2 text-[11px]">{templateChoices.map((template) => <option key={template.id} value={template.id}>{template.template_key} v{template.version}</option>)}</select>}
-            <button type="button" onClick={() => templateChoices.length ? void generateFromTemplate() : void findReusableTemplates()} disabled={isGenerating} className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2.5 text-[11px] font-bold text-violet-800 disabled:opacity-50">{isGenerating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileCheck2 className="h-3.5 w-3.5" />}{templateChoices.length ? "Generate contract" : "Use approved template"}</button>
           </div>
         )}
         {!readOnly && (
@@ -416,6 +354,120 @@ const CategoryFileUpload = ({
       <input ref={inputRef} type="file" accept=".pdf,application/pdf,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple className="hidden" onChange={handleFileChange} />
     </div>
   );
+};
+
+type ContractSigningDetails = {
+  request: { id: string; status: string; created_at?: string };
+  documents: Array<{ id: string; source_name: string; status: string }>;
+  signers: Array<{ signer_role: string; signer_name: string; status: string }>;
+};
+
+const ContractSigningStatus = ({ refCode }: { refCode: string }) => {
+  const [details, setDetails] = useState<ContractSigningDetails | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState("");
+  const [viewing, setViewing] = useState<{ name: string; url: string } | null>(null);
+
+  const refresh = useCallback(async () => {
+    setChecking(true);
+    setError("");
+    try {
+      const listResponse = await fetch(`/api/employer-signing-requests?contractRefCode=${encodeURIComponent(refCode)}`, { headers: getAgencyAdminAuthHeaders(), cache: "no-store" });
+      const listBody = await listResponse.json().catch(() => ({})) as { requests?: Array<{ id: string }>; error?: string };
+      if (!listResponse.ok) throw new Error(listBody.error || "Could not load e-sign status.");
+      const latest = listBody.requests?.[0];
+      if (!latest) { setDetails(null); return; }
+      const detailResponse = await fetch(`/api/employer-signing-requests/${encodeURIComponent(latest.id)}`, { headers: getAgencyAdminAuthHeaders(), cache: "no-store" });
+      const detailBody = await detailResponse.json().catch(() => ({})) as ContractSigningDetails & { error?: string };
+      if (!detailResponse.ok || !detailBody.request) throw new Error(detailBody.error || "Could not load the latest e-sign request.");
+      setDetails(detailBody);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load e-sign status.");
+    } finally {
+      setLoading(false);
+      setChecking(false);
+    }
+  }, [refCode]);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    if (!details || ["COMPLETED", "REVOKED", "EXPIRED"].includes(details.request.status)) return;
+    const timer = window.setInterval(() => void refresh(), 30_000);
+    return () => window.clearInterval(timer);
+  }, [details, refresh]);
+
+  useEffect(() => () => { if (viewing?.url) URL.revokeObjectURL(viewing.url); }, [viewing?.url]);
+
+  const viewSigned = async (documentId: string, name: string) => {
+    if (!details) return;
+    try {
+      const response = await fetch(`/api/employer-signing-requests/${encodeURIComponent(details.request.id)}/download/${encodeURIComponent(documentId)}`, { headers: getAgencyAdminAuthHeaders() });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({})) as { error?: string };
+        throw new Error(body.error || "The signed PDF is not available yet.");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      setViewing({ name, url });
+    } catch (cause) { toast.error(cause instanceof Error ? cause.message : "Could not open the signed PDF."); }
+  };
+
+  const downloadSigned = async (documentId: string, name: string) => {
+    if (!details) return;
+    try {
+      const response = await fetch(`/api/employer-signing-requests/${encodeURIComponent(details.request.id)}/download/${encodeURIComponent(documentId)}`, { headers: getAgencyAdminAuthHeaders() });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({})) as { error?: string };
+        throw new Error(body.error || "The signed PDF is not available yet.");
+      }
+      const href = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = href;
+      link.download = `signed-${name}`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(href), 1000);
+    } catch (cause) { toast.error(cause instanceof Error ? cause.message : "Could not download the signed PDF."); }
+  };
+
+  const revokeRequest = async () => {
+    if (!details || ["COMPLETED", "REVOKED", "EXPIRED"].includes(details.request.status)) return;
+    if (!window.confirm("Revoke this partial signing request? Unsigned links will stop working. Completed signatures will remain recorded.")) return;
+    try {
+      const response = await fetch(`/api/employer-signing-requests/${encodeURIComponent(details.request.id)}/revoke`, {
+        method: "POST",
+        headers: getAgencyAdminAuthHeaders(),
+      });
+      const body = await response.json().catch(() => ({})) as { error?: string };
+      if (!response.ok) throw new Error(body.error || "Could not revoke this signing request.");
+      toast.success("The partial signing request was revoked. You can send the selected documents again.");
+      await refresh();
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : "Could not revoke this signing request.");
+    }
+  };
+
+  if (loading) return <div className="my-4 flex items-center gap-2 rounded-xl border border-violet-200 bg-violet-50 p-4 text-sm text-violet-900"><Loader2 className="h-4 w-4 animate-spin" /> Loading e-sign status…</div>;
+  if (!details && !error) return null;
+  return <>
+  <section className="my-4 space-y-3 rounded-xl border border-violet-200 bg-violet-50 p-4" aria-label="Electronic signature status">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div><h3 className="font-bold text-violet-950">E-sign request {details?.request.status ?? "status unavailable"}</h3>{details && <p className="mt-0.5 text-xs text-violet-800">Request {details.request.id}</p>}</div>
+      <div className="flex gap-2"><button type="button" disabled={checking} onClick={() => void refresh()} className="inline-flex items-center gap-1.5 rounded-md border border-violet-300 bg-white px-3 py-2 text-xs font-semibold text-violet-950 disabled:opacity-50"><RefreshCw className={`h-3.5 w-3.5 ${checking ? "animate-spin" : ""}`} /> Refresh status</button>{details && !["COMPLETED", "REVOKED", "EXPIRED"].includes(details.request.status) && <button type="button" onClick={() => void revokeRequest()} className="rounded-md border border-rose-300 bg-white px-3 py-2 text-xs font-semibold text-rose-800">Revoke partial request</button>}</div>
+    </div>
+    {error && <p role="alert" className="text-sm text-rose-800">{error}</p>}
+    {details && <>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-violet-950">{details.signers.map((signer, index) => <span key={`${signer.signer_role}-${index}`}>{signer.signer_role} · {signer.status}</span>)}</div>
+      <div className="grid gap-2">{details.documents.map((document) => <div key={document.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-violet-200 bg-white p-3"><span className="text-sm font-semibold text-slate-900">{document.source_name} · {document.status}</span>{document.status === "COMPLETED" && <div className="flex flex-wrap gap-2"><button type="button" onClick={() => void viewSigned(document.id, document.source_name)} className="inline-flex items-center gap-1.5 rounded-md border border-violet-300 bg-white px-3 py-1.5 text-xs font-bold text-violet-900"><Eye className="h-3.5 w-3.5" /> View signed PDF</button><button type="button" onClick={() => void downloadSigned(document.id, document.source_name)} className="inline-flex items-center gap-1.5 rounded-md bg-violet-800 px-3 py-1.5 text-xs font-bold text-white"><Download className="h-3.5 w-3.5" /> Download signed PDF</button></div>}</div>)}</div>
+      <p className="text-[11px] text-violet-800">Status refreshes automatically while signing is in progress.</p>
+    </>}
+  </section>
+  {viewing && <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/70 p-3 sm:p-6" role="dialog" aria-modal="true" aria-label={`Viewing signed PDF: ${viewing.name}`}>
+    <div className="flex h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
+      <div className="flex items-center justify-between gap-3 border-b px-4 py-3"><h2 className="min-w-0 truncate text-sm font-bold text-slate-950">Signed PDF · {viewing.name}</h2><button type="button" onClick={() => setViewing(null)} className="rounded-md border px-3 py-1.5 text-sm font-semibold text-slate-700">Close</button></div>
+      <iframe title={`Signed PDF: ${viewing.name}`} src={viewing.url} className="min-h-0 flex-1 bg-slate-100" />
+    </div>
+  </div>}
+  </>;
 };
 
 /* ─── BulkUploadModal ─── */
@@ -582,51 +634,6 @@ const BulkUploadModal = ({ open, onClose, refCode, onUploadComplete, onImportDra
   );
 };
 
-const SigningRequirementsPanel = ({
-  selectedDocuments,
-  requirements,
-  onSigningModeChange,
-}: {
-  selectedDocuments: UploadedFile[];
-  requirements: Record<string, SigningRequirement>;
-  onSigningModeChange: (key: string, mode: SigningMode) => void;
-}) => {
-  if (selectedDocuments.length === 0) return null;
-  return (
-    <section className="border-b border-slate-200 bg-slate-50 px-3 py-2">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h3 className="text-xs font-bold text-slate-800">Remote signing</h3>
-        <p className="text-[11px] text-slate-600">Send selected PDFs to the employer or helper using the matching remote signing button.</p>
-      </div>
-      <div className="mt-2 grid gap-1.5">
-        {selectedDocuments.map((document) => {
-          const key = `${document.category}||${document.name}`;
-          const requirement = requirements[key] ?? {
-            signingMode: "PARALLEL" as const,
-          };
-          return (
-            <div key={key} className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2 py-1.5">
-                <p className="min-w-0 flex-1 truncate text-xs font-semibold text-slate-900">{document.name}</p>
-                <select
-                  aria-label={`Signing mode for ${document.name}`}
-                  value={requirement.signingMode}
-                  onChange={(event) =>
-                    onSigningModeChange(key, event.target.value as SigningMode)
-                  }
-                  className="h-8 rounded border border-slate-300 bg-white px-2 text-[11px] font-semibold text-slate-800"
-                >
-                  <option value="PARALLEL">Parallel signing</option>
-                  <option value="SEQUENTIAL">Sequential signing</option>
-                </select>
-            </div>
-          );
-        })}
-      </div>
-      <p className="mt-2 text-[11px] leading-4 text-slate-600">Employer and helper receive separate signing links and OTPs. Helper signing uses the helper email saved in Maid Details.</p>
-    </section>
-  );
-};
-
 /* ══════════════════════════════════════════════════════════ */
 /*              EmploymentContractPage (2-col)               */
 /* ══════════════════════════════════════════════════════════ */
@@ -658,6 +665,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     referenceCode: "",
     name: "",
     email: "",
+    whatsappNumber: "",
     nationality: "",
     workPermitNo: "",
     finNo: "",
@@ -680,27 +688,18 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const emptyFamilyMember = () => ({ name: "", relationship: "", birthCertIcFin: "", dateOfBirthDay: "", dateOfBirthMonth: "", dateOfBirthYear: "" });
   const [familyMembers, setFamilyMembers] = useState([emptyFamilyMember()]);
   const [selectedDocs, setSelectedDocs] = useState<Set<string>>(new Set());
-  const [signingRequirements, setSigningRequirements] = useState<Record<string, SigningRequirement>>({});
-  const [inPersonSigningOpen, setInPersonSigningOpen] = useState(false);
-  const [signingStatuses, setSigningStatuses] = useState<Record<string, SigningDocumentStatus>>({});
   const [isDownloadingSelected, setIsDownloadingSelected] = useState(false);
-  const [isSendingDocuments, setIsSendingDocuments] = useState(false);
-  const [isSendingSigning, setIsSendingSigning] = useState(false);
 
   // Unsaved-changes guard: becomes true once the user edits any form field.
   const [dirty, setDirty] = useState(false);
   const dirtyArmedRef = useRef(false);
 
   const uploadedDocuments = useMemo(() => Object.values(categoryUploads).flat(), [categoryUploads]);
-  const signingDocuments = useMemo(() => uploadedDocuments.filter((file) => /\.pdf$/i.test(file.name)), [uploadedDocuments]);
   const docKey = (file: UploadedFile) => `${file.category}||${file.name}`;
   const selectedSigningDocuments = useMemo(
     () => uploadedDocuments.filter((file) => selectedDocs.has(docKey(file)) && /\.pdf$/i.test(file.name)),
     [uploadedDocuments, selectedDocs],
   );
-  const updateSigningStatuses = useCallback((statuses: Record<string, SigningDocumentStatus>) => {
-    setSigningStatuses((current) => ({ ...current, ...statuses }));
-  }, []);
   const allDocKeys = useMemo(() => uploadedDocuments.map(docKey), [uploadedDocuments]);
   const allSelected = allDocKeys.length > 0 && allDocKeys.every((k) => selectedDocs.has(k));
   const toggleDoc = (key: string) => setSelectedDocs((prev) => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next; });
@@ -718,135 +717,25 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
       setIsDownloadingSelected(false);
     }
   };
-  const handleEmailSelected = async () => {
-    const selected = uploadedDocuments.filter((file) => selectedDocs.has(docKey(file)));
-    if (!refCode || isCreateMode) { toast.error("Save the employer contract before emailing documents."); return; }
-    if (!selected.length) { toast.error("Select at least one document to email."); return; }
-    const fileUrls = selected.map((file) => file.url);
-    setIsSendingDocuments(true);
-    try {
-      const response = await fetch(`/api/employer-contract-files/email/${encodeURIComponent(refCode)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
-        body: JSON.stringify({ fileUrls }),
-      });
-      const result = await response.json().catch(() => ({})) as { error?: string; message?: string };
-      if (!response.ok) throw new Error(result.error || "Could not email the selected documents.");
-      toast.success(result.message || `Documents sent to ${employer.email}.`);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not email the selected documents.");
-    } finally { setIsSendingDocuments(false); }
-  };
-
-  const openSignedDocument = async (sessionId: string, action: "view" | "download" | "print") => {
-    try {
-      const response = await fetch(`/api/in-person-signing/sessions/${encodeURIComponent(sessionId)}/download`, { headers: getAgencyAdminAuthHeaders() });
-      if (!response.ok) throw new Error("Could not retrieve the finalized signed PDF.");
-      const objectUrl = URL.createObjectURL(await response.blob());
-      if (action === "download") {
-        const anchor = document.createElement("a");
-        anchor.href = objectUrl;
-        anchor.download = `contract-${refCode || "signed"}.pdf`;
-        anchor.click();
-        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
-        return;
-      }
-      const tab = window.open(objectUrl, "_blank", "noopener,noreferrer");
-      if (!tab) { URL.revokeObjectURL(objectUrl); throw new Error("Allow pop-ups to open this signed PDF."); }
-      if (action === "print") tab.addEventListener("load", () => tab.print(), { once: true });
-      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not open the signed PDF.");
-    }
-  };
-
-  const handleSendForEsignature = async (signerRole: "EMPLOYER" | "HELPER") => {
+  const handleOpenESignSetup = () => {
     if (!refCode || isCreateMode) {
-      toast.error("Save the employer contract before sending for e-signature.");
+      toast.error("Save the contract before preparing forms for e-signature.");
       return;
     }
     if (dirty) {
-      toast.error("Save the contract first so the selected signer email is up to date.");
+      toast.error("Save your contract changes before preparing e-signature forms.");
       return;
     }
     if (!selectedSigningDocuments.length) {
-      toast.error("Tick at least one form to be e-signed.");
+      toast.error("Select at least one PDF form for e-signature.");
       return;
     }
-    const signerName = signerRole === "EMPLOYER" ? employer.name.trim() : maid.name.trim();
-    const signerEmail = signerRole === "EMPLOYER" ? employer.email.trim() : maid.email.trim();
-    if (!signerName) {
-      toast.error(signerRole === "EMPLOYER" ? "Add the employer's name." : "Add the helper's name.");
-      return;
-    }
-    if (!signerEmail) {
-      toast.error(signerRole === "EMPLOYER" ? "Add a valid employer signing email." : "Add the helper's own email for remote signing.");
-      return;
-    }
-
-    setIsSendingSigning(true);
     try {
-      const documents = selectedSigningDocuments.map((file) => {
-        const requirement =
-          signingRequirements[docKey(file)] ?? {
-            signingMode: "PARALLEL" as const,
-            includeAgency: false,
-          };
-        const signers: Array<{
-          role: SigningRole;
-          name: string;
-          email: string;
-          required: boolean;
-          signingOrder: number;
-        }> = [{
-          role: signerRole,
-          name: signerName,
-          email: signerEmail,
-          required: true,
-          signingOrder: 1,
-        }];
-        return {
-          fileUrl: file.url,
-          signingMode: requirement.signingMode,
-          signers,
-        };
-      });
-
-      const response = await fetch("/api/employer-signing-requests", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...getAgencyAdminAuthHeaders(),
-        },
-        body: JSON.stringify({
-          contractRefCode: refCode,
-          signingMode: documents[0]?.signingMode ?? "PARALLEL",
-          expiresAt: new Date(
-            Date.now() + 7 * 24 * 60 * 60_000,
-          ).toISOString(),
-          documents,
-        }),
-      });
-      const result = await response.json().catch(() => ({})) as {
-        error?: string;
-        requestId?: string;
-        sentCount?: number;
-      };
-      if (!response.ok) {
-        throw new Error(result.error || "Could not send the e-signature request.");
-      }
-      toast.success(
-        `Remote ${signerRole === "HELPER" ? "helper" : "employer"} e-sign request sent to ${result.sentCount ?? documents.length} signer${result.sentCount === 1 ? "" : "s"}.`,
-      );
-    } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "Could not send the e-signature request.",
-      );
-    } finally {
-      setIsSendingSigning(false);
-    }
+      sessionStorage.setItem(`contract-esign-documents:${refCode}`, JSON.stringify(selectedSigningDocuments));
+    } catch { /* Navigation state below still carries the selection. */ }
+    navigate(adminPath(`/employment-contracts/${encodeURIComponent(refCode)}/esign`), {
+      state: { documents: selectedSigningDocuments },
+    });
   };
 
   const applyMaidResult = useCallback(async (selectedMaid: MaidSearchResult) => {
@@ -897,6 +786,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
       ...c,
       referenceCode: toText(maidRecord.referenceCode),
       name: toText(maidRecord.fullName) || toText(maidRecord.name),
+      whatsappNumber: toText(maidRecord.whatsappNumber) || toText(maidRecord.contactNumber) || toText(maidRecord.phone),
       nationality: toText(maidRecord.nationality),
       passportNo: getMaidPassportNo(maidRecord),
       salary: toText(introduction.expectedSalary),
@@ -1386,8 +1276,11 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                   <Field2 label="Maid's Full Name">
                     <input className={inp} value={maid.name} onChange={(e) => setMaid({ ...maid, name: e.target.value })} placeholder="Full name as per passport" />
                   </Field2>
-                  <Field2 label="Helper Email (remote e-sign)">
+                  <Field2 label="Helper Email (OTP verification)">
                     <input type="email" maxLength={254} className={inp} value={maid.email} onChange={(e) => setMaid({ ...maid, email: e.target.value })} placeholder="Helper's own email address" />
+                  </Field2>
+                  <Field2 label="Helper WhatsApp (e-sign link)">
+                    <PhoneNumberInput className={phoneInp} value={maid.whatsappNumber} onChange={(value) => setMaid({ ...maid, whatsappNumber: value })} />
                   </Field2>
                   <Field2 label="Nationality">
                     <Select value={maid.nationality || undefined} onValueChange={(v) => setMaid({ ...maid, nationality: v })}>
@@ -1602,7 +1495,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                   <Field2 label="Residential Phone">
                     <PhoneNumberInput className={phoneInp} value={employer.residentialPhone} onChange={(v) => setEmployer({ ...employer, residentialPhone: v })} />
                   </Field2>
-                  <Field2 label="Handphone Number">
+                  <Field2 label="Handphone Number (WhatsApp for e-sign)">
                     <PhoneNumberInput className={phoneInp} value={employer.mobileNumber} onChange={(v) => setEmployer({ ...employer, mobileNumber: v })} />
                   </Field2>
                   <div className="col-span-2">
@@ -1772,21 +1665,6 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                 <span className="ml-auto text-[11px] font-medium text-blue-900">Upload completed PDF or Excel forms</span>
               </div>
               <div>
-                <SigningRequirementsPanel
-                  selectedDocuments={selectedSigningDocuments}
-                  requirements={signingRequirements}
-                  onSigningModeChange={(key, signingMode) =>
-                    setSigningRequirements((current) => ({
-                      ...current,
-                      [key]: {
-                        ...(current[key] ?? {
-                          signingMode: "PARALLEL",
-                        }),
-                        signingMode,
-                      },
-                    }))
-                  }
-                />
                 {DOCUMENT_SECTIONS.map((section) => (
                   <section key={section.title}>
                     <h4 className="border-y border-blue-200 bg-[#c9def2] px-3 py-2 text-[14px] font-extrabold tracking-wide text-black sm:px-4">
@@ -1794,28 +1672,18 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                     </h4>
                     <CategoryFileUpload
                       category={section.title}
-                      hasTemplate
                       refCode={refCode || agency.caseReferenceNumber || "temp"}
                       uploads={categoryUploads[section.title] ?? []}
                       onUpload={(updater) => updateCategoryUploads(section.title, updater)}
                       isSelected={(file) => selectedDocs.has(docKey(file))}
                       onToggleSelection={(file) => toggleDoc(docKey(file))}
-                      signingStatusFor={(file) => signingStatuses[file.url]}
-                      onOpenSignedDocument={(sessionId, action) => void openSignedDocument(sessionId, action)}
                     />
                   </section>
                 ))}
-                {refCode && <InPersonSigningWorkflow
-                  contractRefCode={refCode}
-                  documents={signingDocuments}
-                  selectedDocuments={selectedSigningDocuments}
-                  signerNames={{ EMPLOYER: employer.name, HELPER: maid.name, AGENCY: agency.agencyWitness || "Agency representative" }}
-                  isOpen={inPersonSigningOpen}
-                  onClose={() => setInPersonSigningOpen(false)}
-                  onStatusesChange={updateSigningStatuses}
-                />}
               </div>
             </div>
+
+            {refCode && !isCreateMode && <ContractSigningStatus refCode={refCode} />}
 
             <p className="text-center text-[12px] text-gray-400 font-medium">
               PDF and Excel (.xlsx) files are supported for document storage.
@@ -1856,29 +1724,13 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                   <button type="button" onClick={() => void handleDownloadSelected()} disabled={selectedDocs.size === 0 || isDownloadingSelected}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2 text-[13px] font-bold text-sky-700 hover:bg-sky-100 disabled:opacity-40 disabled:cursor-default transition-colors">
                     {isDownloadingSelected ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-                    {isDownloadingSelected ? "Preparing…" : "Download"}
+                    {isDownloadingSelected ? "Preparing…" : "Download Forms"}
                     {selectedDocs.size > 0 && <span className="rounded-full bg-sky-200 px-1.5 py-0.5 text-[11px] font-black">{selectedDocs.size}</span>}
                   </button>
-                  <button type="button" onClick={() => void handleEmailSelected()} disabled={selectedDocs.size === 0 || isSendingDocuments}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-[13px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40 disabled:cursor-default transition-colors">
-                    {isSendingDocuments ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
-                    {isSendingDocuments ? "Sending…" : "Email to Employer"}
-                  </button>
-                  <button type="button" onClick={() => setInPersonSigningOpen(true)} disabled={!selectedSigningDocuments.length || isSendingSigning}
-                    className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-violet-800 px-3.5 py-2 text-[13px] font-bold text-white hover:bg-violet-900 disabled:cursor-default disabled:opacity-40 transition-colors">
-                    <FileCheck2 className="h-3.5 w-3.5" />
-                    E-sign selected
+                  <button type="button" onClick={handleOpenESignSetup} disabled={!selectedSigningDocuments.length}
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-[13px] font-bold text-white hover:bg-blue-700 disabled:cursor-default disabled:opacity-40 transition-colors">
+                    <FileCheck2 className="h-3.5 w-3.5" /> Send All Selected Forms for E-Sign
                     {selectedSigningDocuments.length > 0 && <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[11px] font-black">{selectedSigningDocuments.length}</span>}
-                  </button>
-                  <button type="button" onClick={() => void handleSendForEsignature("EMPLOYER")} disabled={!selectedSigningDocuments.length || isSendingSigning}
-                    className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-default disabled:opacity-40">
-                    {isSendingSigning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
-                    {isSendingSigning ? "Sending…" : "Remote employer e-sign"}
-                  </button>
-                  <button type="button" onClick={() => void handleSendForEsignature("HELPER")} disabled={!selectedSigningDocuments.length || isSendingSigning}
-                    className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:cursor-default disabled:opacity-40">
-                    {isSendingSigning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
-                    {isSendingSigning ? "Sending…" : "Remote helper e-sign"}
                   </button>
                 </div>
                 <button type="button" onClick={() => void submitContract()} disabled={isSubmitting}

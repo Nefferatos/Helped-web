@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import type { ExecutionContext, KVNamespace } from "@cloudflare/workers-types";
 import JSZip from "jszip";
-import { createGeneratedInPersonContractPdf, createMappedInPersonSignedPdf, createSignedPdf, getPdfPageCount, getPdfPageRotations } from "./esignature-pdf";
+import { createGeneratedInPersonContractPdf, createMappedInPersonSignedPdf, createMappedRemoteSignedPdf, createSignedPdf, getPdfPageCount, getPdfPageRotations, type InPersonPdfFieldValue, type RemotePdfSigner } from "./esignature-pdf";
 import {
   IN_PERSON_CONSENT_TEXT,
   IN_PERSON_CONSENT_VERSION,
@@ -691,6 +691,7 @@ type Bindings = {
   WAHA_API_URL?: string;
   WAHA_API_KEY?: string;
   WAHA_SESSION_NAME?: string;
+  WASENDER_API_KEY?: string;
   MAKE_TELEGRAM_BROADCAST_WEBHOOK_URL?: string;
   MAKE_TELEGRAM_CHATBOT_WEBHOOK_URL?: string;
   TELEGRAM_BOT_TOKEN?: string;
@@ -5716,6 +5717,9 @@ const parseAtsFormData = async (env: Bindings, formData: FormData) => {
     "religion",
     "educationLevel",
     "numberOfSiblings",
+    "numberOfBrothers",
+    "numberOfSisters",
+    "familyBirthOrder",
     "numberOfChildren",
     "childrenAges",
     "allergies",
@@ -5725,12 +5729,23 @@ const parseAtsFormData = async (env: Bindings, formData: FormData) => {
     "foodPreferenceOther",
     "otherIllnesses",
     "restDayPreference",
+    "offDaysPerMonth",
     "otherRemarksA3",
     "canCareInfants",
     "canCareElderly",
     "canCareDisabled",
     "canDoHousework",
     "canCook",
+    "canCareYoungChildren",
+    "canCareDogs",
+    "canWorkInLandedHouse",
+    "canWorkForIndianFamily",
+    "canWorkForVegetarianFamily",
+    "willingTwoYearContract",
+    "canWashCar",
+    "sgExperienceChildrenAgesAtJoining",
+    "sgExperienceFamilyType",
+    "sgExperienceFoodType",
     "otherSkills",
     "hasReferral",
     "referralSource",
@@ -13121,7 +13136,6 @@ const resolveSigningToken = async (
     },
   );
   if (!signer) return null;
-  if (signer.signer_role === "HELPER") return null;
   const [request, document] = await Promise.all([
     fetchSupabaseTableRows<SigningRequestRow>(
       config,
@@ -13260,37 +13274,46 @@ const uploadSignedPdf = async (
   );
 };
 
-const sendSigningLinkEmail = async (
+const sendSigningLinkWhatsApp = async (
   env: Bindings,
   signer: {
     signer_name: string;
-    signer_email: string;
+    signer_phone: string;
     signer_role: SigningRole;
   },
-  rawToken: string,
-  requestId: string,
-  documentName: string,
+  documents: Array<{ rawToken: string; documentName: string }>,
 ) => {
   const linkBase = (env.APP_PUBLIC_URL || "https://rinzinagency.com").replace(/\/$/, "");
-  const signingUrl = `${linkBase}/esign/${rawToken}`;
   const roleLabel =
     signer.signer_role === "HELPER"
       ? "helper"
       : signer.signer_role === "EMPLOYER"
         ? "employer"
         : "agency representative";
-  const escapeHtml = (value: string) =>
-    value.replace(/[&<>\"]/g, (character) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" })[character] || character,
-    );
-  return await sendEmailViaResend(
-    env,
-    signer.signer_email,
-    `Electronic signature requested for ${documentName}`,
-    `Dear ${signer.signer_name},\n\nYou have been requested to electronically sign ${documentName} as the ${roleLabel}. Open the secure signing link below:\n${signingUrl}\n\nThe link expires after the request expiry date. Do not share this link.\n\nAt The Agency`,
-    `esign-request:${requestId}:${signer.signer_role}:${signer.signer_email}`,
-    `<p>Dear ${escapeHtml(signer.signer_name)},</p><p>You have been requested to electronically sign <strong>${escapeHtml(documentName)}</strong> as the ${escapeHtml(roleLabel)}.</p><p><a href="${escapeHtml(signingUrl)}" style="background:#047857;color:#fff;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:700">Open secure signing page</a></p><p>The link expires after the request expiry date. Do not share this link.</p><p>At The Agency</p>`,
-  );
+  const apiKey = env.WASENDER_API_KEY?.trim();
+  const phone = whatsappPhone(signer.signer_phone);
+  if (!apiKey) return { ok: false, error: "WaSender API is not configured." };
+  if (!phone) return { ok: false, error: "Signer has no valid WhatsApp number." };
+  try {
+    const response = await fetch("https://www.wasenderapi.com/api/send-message", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        to: phone,
+        text: `Hello ${signer.signer_name},\n\nYou have been asked to review and electronically sign ${documents.length} document${documents.length === 1 ? "" : "s"} as the ${roleLabel}. Please complete each document below:\n\n${documents.map(({ rawToken, documentName }, index) => `${index + 1}. ${documentName}\n${linkBase}/esign/${rawToken}`).join("\n\n")}\n\nEach secure link is for one document and expires with the signing request. A one-time verification code will be sent to your email for each signing session. If you were not expecting this request, contact the agency before proceeding.\n\nAt The Agency`,
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const result = await response.json().catch(() => ({})) as { success?: boolean; data?: { msgId?: string | number }; message?: string; error?: string };
+    if (!response.ok) return { ok: false, error: String(result.message || result.error || `WhatsApp returned HTTP ${response.status}.`).slice(0, 300) };
+    const messageId = result.data?.msgId;
+    return result.success === true && messageId != null
+      ? { ok: true, messageId: String(messageId) }
+      : { ok: false, error: String(result.message || "WaSender did not confirm API acceptance.").slice(0, 300) };
+  } catch (error) {
+    console.error("E-sign WaSender send failed:", errMsg(error));
+    return { ok: false, error: "The Worker could not confirm WaSender API acceptance." };
+  }
 };
 
 const sendSigningOtpEmail = async (
@@ -13335,10 +13358,10 @@ const validateSigningIdentity = async (
   client?: ClientRecord,
   admin?: AgencyAdminRecord,
 ) => {
-  if (resolved.signer.signer_role === "HELPER") {
+  if (resolved.signer.auth_method === "EMAIL_OTP") {
     return {
-      identityProvider: "EMAIL_OTP",
-      identitySubject: await sha256Hex(normalizeEmail(resolved.signer.signer_email)),
+      identityProvider: "SECURE_SIGNING_LINK",
+      identitySubject: resolved.signer.token_hash,
       authMethod: "EMAIL_OTP" as const,
     };
   }
@@ -13375,6 +13398,25 @@ const validateSigningGrant = (
     submittedHash: grantHash,
     expiresAt: resolved.signer.grant_expires_at,
   });
+
+const issueSecureSigningLinkGrant = async (
+  config: SupabaseAppDataConfig,
+  resolved: ResolvedSigningToken,
+  rawToken: string,
+) => {
+  if (await sha256Hex(rawToken) !== resolved.tokenHash) {
+    throw new Error("SIGNING_LINK_INVALID");
+  }
+  const grantHash = await sha256Hex(`${resolved.tokenHash}:${rawToken}`);
+  const result = await callSupabaseRpc<string>(config, "grant_employer_signing_link_access", {
+    p_agency_id: resolved.signer.agency_id,
+    p_signer_id: resolved.signer.id,
+    p_token_hash: resolved.tokenHash,
+    p_grant_hash: grantHash,
+  });
+  if (result !== "granted") throw new Error("SIGNING_GRANT_INVALID");
+  return rawToken;
+};
 
 type CreateEmployerSigningRequestBody = {
   contractRefCode?: string;
@@ -13450,11 +13492,15 @@ const createEmployerSigningRequest = async (
   const pDocuments: Array<Record<string, unknown>> = [];
   const notificationSigners: Array<{
     signer_name: string;
-    signer_email: string;
+    signer_phone: string;
     signer_role: SigningRole;
     rawToken: string;
     documentName: string;
   }> = [];
+
+  if (!env.WASENDER_API_KEY?.trim()) {
+    throw new Error("WhatsApp signing delivery is not configured. Set the WASENDER_API_KEY Worker secret before creating a request.");
+  }
 
   for (const documentInput of body.documents) {
     const fileUrl = toTrimmedString(documentInput.fileUrl);
@@ -13480,6 +13526,18 @@ const createEmployerSigningRequest = async (
       throw new Error("The selected contract document could not be read");
     }
     const sourceSha256 = await sha256Bytes(sourceBytes);
+    const [template] = await fetchSupabaseTableRows<InPersonTemplateRow>(
+      config,
+      "in_person_signing_templates",
+      {
+        filters: { agency_id: admin.agencyId, source_storage_ref: fileUrl, status: "APPROVED" },
+        orderBy: "version.desc",
+        limit: 1,
+      },
+    );
+    if (!template || template.source_sha256 !== sourceSha256) {
+      throw new Error(`Approve a field mapping for ${contractDocument.fileName} before sending it for remote e-signature`);
+    }
     const seenRoles = new Set<SigningRole>();
     const signers: Array<Record<string, unknown>> = [];
 
@@ -13501,6 +13559,7 @@ const createEmployerSigningRequest = async (
 
       let signerName = "";
       let signerEmail = "";
+      let signerPhone = "";
       let authMethod:
         | "EMAIL_OTP"
         | "PORTAL_PLUS_EMAIL_OTP"
@@ -13510,12 +13569,14 @@ const createEmployerSigningRequest = async (
       if (signerInput.role === "EMPLOYER") {
         signerName = employerName;
         signerEmail = employerEmail;
-        authMethod = "PORTAL_PLUS_EMAIL_OTP";
-        identityProvider = "HELPED_PORTAL";
+        signerPhone = whatsappPhone(contract.employer.mobileNumber || contract.employer.whatsappNumber || contract.employer.residentialPhone);
+        authMethod = "EMAIL_OTP";
+        identityProvider = "EMAIL_OTP";
       } else if (signerInput.role === "HELPER") {
         signerName = toTrimmedString((contract.maid as Record<string, unknown>)?.name) ||
           toTrimmedString((contract.maid as Record<string, unknown>)?.fullName);
         signerEmail = normalizeEmail(toTrimmedString((contract.maid as Record<string, unknown>)?.email));
+        signerPhone = whatsappPhone((contract.maid as Record<string, unknown>)?.whatsappNumber || (contract.maid as Record<string, unknown>)?.contactNumber || (contract.maid as Record<string, unknown>)?.phone);
         if (!signerName) throw new Error("Add the helper's full name before sending for e-signature");
         authMethod = "EMAIL_OTP";
         identityProvider = "EMAIL_OTP";
@@ -13529,6 +13590,9 @@ const createEmployerSigningRequest = async (
 
       if (!isEmailLike(signerEmail)) {
         throw new Error(`Add a valid email for the ${signerInput.role.toLowerCase()} signer`);
+      }
+      if (!signerPhone) {
+        throw new Error(`Add a valid WhatsApp number for the ${signerInput.role.toLowerCase()} signer before sending the signing link`);
       }
 
       const rawToken = randomBase64UrlToken();
@@ -13545,11 +13609,30 @@ const createEmployerSigningRequest = async (
       });
       notificationSigners.push({
         signer_name: signerName,
-        signer_email: signerEmail,
+        signer_phone: signerPhone,
         signer_role: signerInput.role,
         rawToken,
         documentName: contractDocument.fileName,
       });
+    }
+
+    const requestRoles = signers
+      .filter((signer) => signer.required === true)
+      .map((signer) => signer.signerRole as SigningRole)
+      .sort();
+    const mappedRoles = [...template.required_signer_roles].sort();
+    if (requestRoles.length !== mappedRoles.length || requestRoles.some((role, index) => role !== mappedRoles[index])) {
+      throw new Error(`The approved mapping for ${contractDocument.fileName} requires ${mappedRoles.join(" and ")} to sign together. Select the matching remote signer set before sending.`);
+    }
+
+    const unsupportedRequiredFields = template.fields.filter(
+      (field) => field.required && !field.dataBinding && !["SIGNATURE", "PRINTED_NAME", "SIGNING_DATE"].includes(field.type),
+    );
+    if (template.fields.some((field) => field.dataBinding)) {
+      throw new Error(`The approved mapping for ${contractDocument.fileName} contains generated contract data fields. Upload and map the completed PDF used for signing so its original content matches what the employer reviews.`);
+    }
+    if (unsupportedRequiredFields.length) {
+      throw new Error(`The approved mapping for ${contractDocument.fileName} has required fields that need staff or signer input. Keep remote mappings to signature, printed name, and signing date fields.`);
     }
 
     pDocuments.push({
@@ -13558,7 +13641,7 @@ const createEmployerSigningRequest = async (
       sourceMimeType: "application/pdf",
       sourceSizeBytes: sourceBytes.byteLength,
       sourceSha256,
-      sourceVersion: 1,
+      sourceVersion: template.version,
       signingMode: documentInput.signingMode,
       signers,
     });
@@ -13582,14 +13665,30 @@ const createEmployerSigningRequest = async (
     },
   );
 
-  let failedNotificationCount = 0;
+  const notificationsBySigner = new Map<string, {
+    signer_name: string;
+    signer_phone: string;
+    signer_role: SigningRole;
+    documents: Array<{ rawToken: string; documentName: string }>;
+  }>();
   for (const signer of notificationSigners) {
-    const sent = await sendSigningLinkEmail(
+    const key = `${signer.signer_role}:${toTrimmedString(signer.signer_name).toLowerCase()}:${whatsappPhone(signer.signer_phone)}`;
+    const existing = notificationsBySigner.get(key);
+    if (existing) existing.documents.push({ rawToken: signer.rawToken, documentName: signer.documentName });
+    else notificationsBySigner.set(key, {
+      signer_name: signer.signer_name,
+      signer_phone: signer.signer_phone,
+      signer_role: signer.signer_role,
+      documents: [{ rawToken: signer.rawToken, documentName: signer.documentName }],
+    });
+  }
+
+  let failedNotificationCount = 0;
+  for (const signer of notificationsBySigner.values()) {
+    const sent = await sendSigningLinkWhatsApp(
       env,
       signer,
-      signer.rawToken,
-      rpcResult.requestId,
-      signer.documentName,
+      signer.documents,
     );
     if (!sent.ok) failedNotificationCount += 1;
   }
@@ -13597,7 +13696,7 @@ const createEmployerSigningRequest = async (
   return {
     requestId: rpcResult.requestId,
     status: rpcResult.status,
-    sentCount: notificationSigners.length - failedNotificationCount,
+    sentCount: notificationsBySigner.size - failedNotificationCount,
     failedNotificationCount,
   };
 };
@@ -13733,6 +13832,8 @@ const finalizeSigningRequest = async (
       consentVersion: string;
       identityProvider: string;
     }> = [];
+    const remotePdfSigners: RemotePdfSigner[] = [];
+    const submissionsBySigner = new Map<string, SignatureSubmissionRow>();
 
     for (const signer of signers) {
       if (signer.status !== "SIGNED" || !signer.signed_at) {
@@ -13747,6 +13848,7 @@ const finalizeSigningRequest = async (
         },
       );
       if (!submission) throw new Error("SIGNATURE_SUBMISSION_NOT_FOUND");
+      submissionsBySigner.set(signer.id, submission);
 
       let signatureImageBytes: Uint8Array<ArrayBuffer> | undefined;
       if (submission.signature_method === "DRAWN") {
@@ -13778,14 +13880,83 @@ const finalizeSigningRequest = async (
         consentVersion: submission.consent_version,
         identityProvider: submission.identity_provider,
       });
+      remotePdfSigners.push({
+        role: signer.signer_role,
+        name: signer.signer_name,
+        method: submission.signature_method,
+        typedSignature: submission.typed_signature ?? undefined,
+        signatureImageBytes,
+        signedAt: signer.signed_at,
+        consentVersion: submission.consent_version,
+        identityProvider: submission.identity_provider,
+      });
     }
 
-    const finalBytes = await createSignedPdf(
-      sourceBytes,
-      document.source_sha256,
-      document.source_name,
-      signedPdfSigners,
+    const [template] = await fetchSupabaseTableRows<InPersonTemplateRow>(
+      config,
+      "in_person_signing_templates",
+      {
+        filters: {
+          agency_id: agencyId,
+          source_storage_ref: document.source_storage_ref,
+          version: document.source_version,
+        },
+        limit: 1,
+      },
     );
+    let finalBytes: Uint8Array<ArrayBuffer>;
+    if (template && template.source_sha256 === document.source_sha256) {
+      const values: InPersonPdfFieldValue[] = [];
+      for (const field of template.fields) {
+        if (field.dataBinding) continue;
+        const signer = field.signerRole
+          ? signers.find((entry) => entry.signer_role === field.signerRole && entry.required)
+          : undefined;
+        if (!signer) {
+          if (field.required) throw new Error(`REQUIRED_SIGNER_MISSING:${field.id}`);
+          continue;
+        }
+        const submission = submissionsBySigner.get(signer.id);
+        if (field.type === "SIGNATURE") {
+          if (!submission) throw new Error("SIGNATURE_SUBMISSION_NOT_FOUND");
+          values.push({
+            fieldId: field.id,
+            value: submission.typed_signature ?? undefined,
+            signatureImageBytes: submission.signature_method === "DRAWN"
+              ? remotePdfSigners.find((entry) => entry.role === signer.signer_role)?.signatureImageBytes
+              : undefined,
+          });
+        } else if (field.type === "PRINTED_NAME") {
+          values.push({ fieldId: field.id, value: signer.signer_name });
+        } else if (field.type === "SIGNING_DATE") {
+          values.push({
+            fieldId: field.id,
+            value: new Date(signer.signed_at!).toLocaleDateString("en-SG", { timeZone: "Asia/Singapore" }),
+          });
+        } else if (field.required) {
+          throw new Error(`REQUIRED_FIELD_EMPTY:${field.id}`);
+        }
+      }
+      finalBytes = await createMappedRemoteSignedPdf({
+        sourceBytes,
+        sourceSha256: document.source_sha256,
+        documentName: document.source_name,
+        contractRefCode: state.request.contract_ref_code,
+        templateKey: template.template_key,
+        templateVersion: template.version,
+        requestId,
+        fields: template.fields,
+        values,
+        signers: remotePdfSigners,
+      });
+    } else {
+      finalBytes = await createSignedPdf(
+        sourceBytes,
+        document.source_sha256,
+        document.source_name,
+        signedPdfSigners,
+      );
+    }
     const finalSha256 = await sha256Bytes(finalBytes);
     const finalStorageRef = await uploadSignedPdf(
       storageConfig,
@@ -13840,6 +14011,7 @@ const submitSigningSignature = async (
     throw new Error("SIGNING_LINK_NOT_ACTIVE");
   }
 
+  await issueSecureSigningLinkGrant(config, resolved, payload.grant);
   const grantHash = await sha256Hex(`${resolved.tokenHash}:${payload.grant}`);
   if (!validateSigningGrant(resolved, grantHash)) {
     throw new Error("SIGNING_GRANT_INVALID");
@@ -14456,6 +14628,30 @@ app.post("/api/in-person-signing/templates/:templateId/approve", requireAgencyAd
   return c.json({ template: rows[0] });
 }));
 
+app.delete("/api/in-person-signing/templates/:templateId", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Signing storage is not configured." }, 503);
+  const templateId = toTrimmedString(c.req.param("templateId"));
+  const [template] = await fetchSupabaseTableRows<InPersonTemplateRow>(config, "in_person_signing_templates", {
+    filters: { id: templateId, agency_id: admin.agencyId }, limit: 1,
+  });
+  if (!template) return c.json({ error: "Draft mapping not found." }, 404);
+  if (!["APPROVED", "DRAFT", "PENDING_REVIEW", "REJECTED"].includes(template.status)) return c.json({ error: "This mapping cannot be deleted." }, 409);
+  const wasApproved = template.status === "APPROVED";
+  const updated = await inPersonTableMutation<InPersonTemplateRow>(config, "in_person_signing_templates", "PATCH", {
+    status: "SUPERSEDED", approved_by: null, approved_at: null,
+  }, {
+    id: template.id, agency_id: String(admin.agencyId), status: template.status,
+  });
+  if (!updated.length) return c.json({ error: "This mapping changed before it could be deleted. Refresh and try again." }, 409);
+  await inPersonTableMutation(config, "in_person_signing_audit_events", "POST", {
+    agency_id: admin.agencyId, template_id: template.id, event_type: wasApproved ? "TEMPLATE_MAPPING_ARCHIVED" : "TEMPLATE_DRAFT_DISCARDED",
+    actor_id: String(admin.id), payload: { templateId: template.id, previousStatus: template.status },
+  }).catch(() => undefined);
+  return c.json({ discarded: true, archived: wasApproved, templateId: template.id });
+}));
+
 app.post("/api/in-person-signing/templates/:templateId/generate", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const config = getSupabaseAppDataConfig(c.env);
@@ -14579,7 +14775,7 @@ app.post("/api/in-person-signing/sessions/:sessionId/signatures", requireAgencyA
   });
   if (!session) return c.json({ error: "Active in-person signing session not found." }, 404);
   const [template] = await fetchSupabaseTableRows<InPersonTemplateRow>(config, "in_person_signing_templates", {
-    filters: { id: session.template_id, agency_id: admin.agencyId, status: "APPROVED" }, limit: 1,
+    filters: { id: session.template_id, agency_id: admin.agencyId }, limit: 1,
   });
   if (!template) return c.json({ error: "The approved template is no longer available." }, 409);
   const body = await parseBody<{
@@ -14664,7 +14860,7 @@ app.post("/api/in-person-signing/sessions/:sessionId/finalize", requireAgencyAdm
   });
   if (!session || !["IN_PROGRESS", "FINALIZING"].includes(session.status)) return c.json({ error: "Active in-person signing session not found." }, 404);
   const [template] = await fetchSupabaseTableRows<InPersonTemplateRow>(config, "in_person_signing_templates", {
-    filters: { id: session.template_id, agency_id: admin.agencyId, status: "APPROVED" }, limit: 1,
+    filters: { id: session.template_id, agency_id: admin.agencyId }, limit: 1,
   });
   if (!template) return c.json({ error: "The approved template mapping is unavailable." }, 409);
   const signatures = await fetchSupabaseTableRows<InPersonSignatureRow>(config, "in_person_signature_records", {
@@ -14768,6 +14964,9 @@ app.post(
     if (!config || !storageConfig) {
       return c.json({ error: "Signing storage is not configured." }, 503);
     }
+    if (!c.env.WASENDER_API_KEY?.trim()) {
+      return c.json({ error: "WhatsApp signing delivery is not configured. Set the WASENDER_API_KEY Worker secret before creating a request." }, 503);
+    }
     try {
       const data = await loadData(c.env, { readOnly: true });
       const result = await createEmployerSigningRequest(
@@ -14779,14 +14978,15 @@ app.post(
         storageConfig,
       );
       if (result.failedNotificationCount > 0) {
-        return c.json(
+      return c.json(
           {
-            error: "The signing request was created, but one or more notifications failed.",
+            status: result.status,
+          warning: "The signing request was created, but WhatsApp delivery was not confirmed for every signer. Check delivery before creating another request.",
             requestId: result.requestId,
             sentCount: result.sentCount,
             failedNotificationCount: result.failedNotificationCount,
           },
-          502,
+          201,
         );
       }
       return c.json(result, 201);
@@ -14795,7 +14995,7 @@ app.post(
       if (/contract not found/i.test(message)) {
         return c.json({ error: "Employer contract not found." }, 404);
       }
-      if (/valid email|signer|signing mode|document|expiry|reference/i.test(message)) {
+      if (/valid email|signer|signing mode|document|expiry|reference|mapping|field|whatsapp number/i.test(message)) {
         return c.json({ error: message }, 400);
       }
       if (/could not be read|storage|notification|email/i.test(message)) {
@@ -14984,7 +15184,7 @@ const signingErrorResponse = (c: any, error: unknown) => {
   if (/SIGNATURE_ALREADY_SUBMITTED|SIGNING_ORDER_NOT_CURRENT/i.test(message)) {
     return c.json({ error: "This signature has already been submitted or is not the current signer." }, 409);
   }
-  if (/DOCUMENT_INTEGRITY_FAILED|SOURCE_DOCUMENT_INTEGRITY_FAILED|DRAWN_SIGNATURE_INTEGRITY_FAILED|SIGNING_REQUEST_NOT_READY_FOR_FINALIZATION/i.test(message)) {
+  if (/DOCUMENT_INTEGRITY_FAILED|SOURCE_DOCUMENT_INTEGRITY_FAILED|DRAWN_SIGNATURE_INTEGRITY_FAILED|SIGNING_REQUEST_NOT_READY_FOR_FINALIZATION|REQUIRED_FIELD|REQUIRED_SIGNATURE|REQUIRED_SIGNER|APPROVED_FIELD_PAGE_NOT_FOUND|ROTATED_TEMPLATE_PAGE_NOT_SUPPORTED/i.test(message)) {
     return c.json({ error: "A document integrity check failed." }, 409);
   }
   if (/OTP_EMAIL_FAILED|RESEND_NOT_CONFIGURED|EMAIL_FAILED/i.test(message)) {
@@ -15004,7 +15204,18 @@ app.get(
     if (!config) return c.json({ error: "Signing storage is not configured." }, 503);
     const resolved = await resolveSigningToken(config, c.req.param("token"));
     if (!resolved) return c.json({ error: "This signing link is invalid or expired." }, 404);
-    return c.json(getSigningLinkStatus(resolved));
+    const [template] = await fetchSupabaseTableRows<InPersonTemplateRow>(config, "in_person_signing_templates", {
+      filters: {
+        agency_id: resolved.signer.agency_id,
+        source_storage_ref: resolved.document.source_storage_ref,
+        version: String(resolved.document.source_version),
+      },
+      orderBy: "version.desc",
+      limit: 1,
+    });
+    if (!template) return c.json({ error: "The saved signature mapping for this document is unavailable. Please contact the agency." }, 409);
+    const mappedFields = template.fields.filter((field) => field.signerRole === resolved.signer.signer_role && ["SIGNATURE", "PRINTED_NAME", "SIGNING_DATE"].includes(field.type));
+    return c.json({ ...getSigningLinkStatus(resolved), mappedFields, mappingVersion: template.version });
   }),
 );
 
@@ -15069,7 +15280,6 @@ app.post(
 
 app.post(
   "/api/public/signing/:token/employer/send-code",
-  requireClientAuth,
   safeApi(async (c) => {
     if (!esignatureFeatureIsEnabled(c.env)) return c.json({ error: "E-signature legal review is pending." }, 503);
     const config = getSupabaseAppDataConfig(c.env);
@@ -15082,7 +15292,7 @@ app.post(
       if (resolved.signer.signer_role !== "EMPLOYER") {
         return c.json({ error: "This signing link is not for an employer." }, 403);
       }
-      const client = c.get("client") as ClientRecord;
+      const client = c.get("client") as ClientRecord | undefined;
       await validateSigningIdentity(resolved, client);
       const result = await sendSigningOtp(c.env, config, resolved);
       if (result === "throttled") {
@@ -15100,7 +15310,6 @@ app.post(
 
 app.post(
   "/api/public/signing/:token/employer/verify",
-  requireClientAuth,
   safeApi(async (c) => {
     if (!esignatureFeatureIsEnabled(c.env)) return c.json({ error: "E-signature legal review is pending." }, 503);
     const config = getSupabaseAppDataConfig(c.env);
@@ -15113,7 +15322,7 @@ app.post(
       if (resolved.signer.signer_role !== "EMPLOYER") {
         return c.json({ error: "This signing link is not for an employer." }, 403);
       }
-      const client = c.get("client") as ClientRecord;
+      const client = c.get("client") as ClientRecord | undefined;
       await validateSigningIdentity(resolved, client);
       const body = await parseBody<{ code?: unknown }>(c.req.raw);
       const result = await verifySigningOtp(
@@ -15206,13 +15415,15 @@ app.post(
 const signingPdfResponse = async (
   c: any,
   resolved: ResolvedSigningToken,
+  config: SupabaseAppDataConfig,
   storageConfig: SupabaseStorageConfig,
   grant: string,
 ) => {
   if (!esignatureFeatureIsEnabled(c.env)) return c.json({ error: "E-signature legal review is pending." }, 503);
+  await issueSecureSigningLinkGrant(config, resolved, grant);
   const grantHash = await sha256Hex(`${resolved.tokenHash}:${grant}`);
   if (!validateSigningGrant(resolved, grantHash)) {
-    return c.json({ error: "Verify the one-time password before viewing the document." }, 403);
+    return c.json({ error: "This private signing link is invalid or expired." }, 403);
   }
   const bytes = await fetchPrivateEmployerContractObject(
     storageConfig,
@@ -15251,6 +15462,7 @@ app.get(
     return await signingPdfResponse(
       c,
       resolved,
+      config,
       storageConfig,
       toTrimmedString(c.req.query("grant")),
     );
@@ -15259,7 +15471,6 @@ app.get(
 
 app.get(
   "/api/public/signing/:token/employer/pdf",
-  requireClientAuth,
   safeApi(async (c) => {
     if (!esignatureFeatureIsEnabled(c.env)) return c.json({ error: "E-signature legal review is pending." }, 503);
     const config = getSupabaseAppDataConfig(c.env);
@@ -15272,10 +15483,11 @@ app.get(
     if (resolved.signer.signer_role !== "EMPLOYER") {
       return c.json({ error: "This signing link is not for an employer." }, 403);
     }
-    await validateSigningIdentity(resolved, c.get("client") as ClientRecord);
+    await validateSigningIdentity(resolved, c.get("client") as ClientRecord | undefined);
     return await signingPdfResponse(
       c,
       resolved,
+      config,
       storageConfig,
       toTrimmedString(c.req.query("grant")),
     );
@@ -15305,6 +15517,7 @@ app.get(
     return await signingPdfResponse(
       c,
       resolved,
+      config,
       storageConfig,
       toTrimmedString(c.req.query("grant")),
     );
@@ -15363,9 +15576,8 @@ app.post(
 
 app.post(
   "/api/public/signing/:token/employer/submit",
-  requireClientAuth,
   safeApi(async (c) =>
-    await submitSigningRoute(c, "EMPLOYER", c.get("client") as ClientRecord),
+    await submitSigningRoute(c, "EMPLOYER", c.get("client") as ClientRecord | undefined),
   ),
 );
 
@@ -34601,7 +34813,9 @@ app.post("/api/whatsapp-broadcast/contacts", requireAgencyAdminAuth, safeApi(asy
     const consent_source = String(item.consent_source ?? item.consentSource ?? "").trim().slice(0, 240);
     if (consent_status === "subscribed" && consent_source.length < 5) return null;
     if (!phone_number) return null;
-    return { agency_id: admin.agencyId, full_name: String(item.full_name ?? item.name ?? "").trim().slice(0, 120), phone_number, email: String(item.email ?? "").trim().slice(0, 240), company: String(item.company ?? "").trim().slice(0, 160), nationality: String(item.nationality ?? "").trim().slice(0, 80), tags: Array.isArray(item.tags) ? item.tags.map(String).filter(tag => tag !== "__archived_contact__").slice(0, 30) : [], consent_status, consent_source, consent_timestamp: consent_status === "subscribed" ? item.consent_timestamp ?? item.consentTimestamp ?? now() : null, opted_out_at: consent_status === "opted_out" ? now() : null, updated_at: now() };
+    const preferredSlot = item.preferred_daily_broadcast_slot == null || item.preferred_daily_broadcast_slot === "" ? null : String(item.preferred_daily_broadcast_slot);
+    if (preferredSlot !== null && !["06:00", "08:00", "10:00", "12:00", "14:00"].includes(preferredSlot)) return null;
+    return { agency_id: admin.agencyId, full_name: String(item.full_name ?? item.name ?? "").trim().slice(0, 120), phone_number, email: String(item.email ?? "").trim().slice(0, 240), company: String(item.company ?? "").trim().slice(0, 160), nationality: String(item.nationality ?? "").trim().slice(0, 80), tags: Array.isArray(item.tags) ? item.tags.map(String).filter(tag => tag !== "__archived_contact__").slice(0, 30) : [], consent_status, consent_source, preferred_daily_broadcast_slot: preferredSlot, consent_timestamp: consent_status === "subscribed" ? item.consent_timestamp ?? item.consentTimestamp ?? now() : null, opted_out_at: consent_status === "opted_out" ? now() : null, updated_at: now() };
   }).filter(Boolean);
   if (rows.length !== incoming.length) return c.json({ error: "Every phone must be valid and every subscribed contact must include a consent source of at least five characters." }, 400);
   const saved = await (await whatsappMarketingDb(c.env, "whatsapp_marketing_contacts?on_conflict=agency_id,phone_number", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=representation" }, body: JSON.stringify(rows) })).json();
@@ -34613,6 +34827,11 @@ app.patch("/api/whatsapp-broadcast/contacts/:id", requireAgencyAdminAuth, safeAp
   const body = await parseBody<any>(c.req.raw);
   const patch: Record<string, unknown> = { updated_at: now() };
   for (const field of ["full_name", "email", "company", "nationality", "tags"] as const) if (field in (body ?? {})) patch[field] = field === "nationality" ? String(body[field] ?? "").trim().slice(0, 80) : body[field];
+  if ("preferred_daily_broadcast_slot" in (body ?? {})) {
+    const preferredSlot = body.preferred_daily_broadcast_slot == null || body.preferred_daily_broadcast_slot === "" ? null : String(body.preferred_daily_broadcast_slot);
+    if (preferredSlot !== null && !["06:00", "08:00", "10:00", "12:00", "14:00"].includes(preferredSlot)) return c.json({ error: "Choose one of the available Singapore broadcast times." }, 400);
+    patch.preferred_daily_broadcast_slot = preferredSlot;
+  }
   if (body?.phone_number) { const phone = whatsappPhone(body.phone_number); if (!phone) return c.json({ error: "Enter a valid international phone number." }, 400); patch.phone_number = phone; }
   if (body?.consent_status === "subscribed") {
     const source = String(body.consent_source ?? "").trim();
@@ -35924,7 +36143,7 @@ const runDailyWhatsAppAiAutopilot = async (env: Bindings) => {
       const englishVariants = variantsByLanguage.en;
       const draftVariantText = locales.map((locale) => `${locale.label}:\n${variantsByLanguage[locale.key].map((variant, index) => `Variant ${index + 1}:\n${variant}`).join("\n\n")}`).join("\n\n====================\n\n");
 
-      const contacts = await (await whatsappMarketingDb(env, `whatsapp_marketing_contacts?select=id,full_name,phone_number,company,nationality,tags,created_at&agency_id=eq.${agencyId}&tags=not.cs.{__archived_contact__}&consent_status=eq.subscribed&opted_out_at=is.null&order=created_at.asc&limit=2000`)).json() as Array<Record<string, any>>;
+      const contacts = await (await whatsappMarketingDb(env, `whatsapp_marketing_contacts?select=id,full_name,phone_number,company,nationality,tags,created_at,preferred_daily_broadcast_slot&agency_id=eq.${agencyId}&tags=not.cs.{__archived_contact__}&consent_status=eq.subscribed&opted_out_at=is.null&order=created_at.asc&limit=2000`)).json() as Array<Record<string, any>>;
       const recentSince = new Date(Date.now() - 7 * 86_400_000).toISOString();
       const recentRows = await (await whatsappMarketingDb(env, `whatsapp_marketing_message_logs?select=contact_id&agency_id=eq.${agencyId}&direction=eq.outgoing&created_at=gte.${encodeURIComponent(recentSince)}&limit=5000`)).json() as Array<{ contact_id?: string | null }>;
       const recentlyMessaged = new Set(recentRows.map((row) => String(row.contact_id ?? "")).filter(Boolean));
@@ -35932,7 +36151,27 @@ const runDailyWhatsAppAiAutopilot = async (env: Bindings) => {
       const reserved = new Set(reservationRows.map((row) => String(row.contact_id)));
       const eligible = contacts.filter((contact) => Array.isArray(contact.tags) && !contact.tags.includes("Referral lead") && !recentlyMessaged.has(String(contact.id)) && !reserved.has(String(contact.id)) && whatsappPhone(contact.phone_number));
       const remainingDailyCapacity = Math.max(0, 50 - reserved.size);
-      const selected = eligible.slice(0, Math.min(remainingDailyCapacity, remainingSlots.length * 10));
+      const pinned = new Map<string, Array<Record<string, any>>>();
+      for (const slot of remainingSlots) {
+        const slotKey = `${String(slot.slotHour).padStart(2, "0")}:00`;
+        pinned.set(slotKey, eligible.filter((contact) => contact.preferred_daily_broadcast_slot === slotKey).slice(0, 10));
+      }
+      const pinnedIds = new Set([...pinned.values()].flat().map((contact) => String(contact.id)));
+      const flexible = eligible.filter((contact) => !contact.preferred_daily_broadcast_slot && !pinnedIds.has(String(contact.id)));
+      const scheduledGroups: Array<{ slotHour: number; variantIndex: number; contacts: Array<Record<string, any>> }> = [];
+      let flexibleIndex = 0;
+      let allocated = 0;
+      for (const slot of remainingSlots) {
+        if (allocated >= remainingDailyCapacity) break;
+        const slotKey = `${String(slot.slotHour).padStart(2, "0")}:00`;
+        const fixed = (pinned.get(slotKey) ?? []).slice(0, Math.max(0, remainingDailyCapacity - allocated));
+        const fillCount = Math.min(10 - fixed.length, flexible.length - flexibleIndex, remainingDailyCapacity - allocated - fixed.length);
+        const group = [...fixed, ...flexible.slice(flexibleIndex, flexibleIndex + Math.max(0, fillCount))];
+        flexibleIndex += Math.max(0, fillCount);
+        allocated += group.length;
+        if (group.length) scheduledGroups.push({ ...slot, contacts: group });
+      }
+      const selected = scheduledGroups.flatMap((group) => group.contacts);
       if (!selected.length) {
         const emptyReason = remainingDailyCapacity < 1 ? "The 50-recipient daily WhatsApp limit was already used before this automated run." : "No eligible opted-in recipients were available for the remaining send times.";
         await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?id=eq.${run.id}`, { method: "PATCH", body: JSON.stringify({ status: "empty", error_category: emptyReason, updated_at: now() }) });
@@ -35947,9 +36186,8 @@ const runDailyWhatsAppAiAutopilot = async (env: Bindings) => {
       })).json() as Array<Record<string, any>>;
       if (!draftRows[0]) throw new Error("Could not save the AI campaign draft");
 
-      for (let index = 0; index < Math.ceil(selected.length / 10); index += 1) {
-        const group = selected.slice(index * 10, index * 10 + 10);
-        const slot = remainingSlots[index];
+      for (let index = 0; index < scheduledGroups.length; index += 1) {
+        const { contacts: group, ...slot } = scheduledGroups[index];
         const posterIndex = Math.min(slot.variantIndex, posterUrls.length - 1);
         const batchPoster = posters[posterIndex]!;
         const campaignId = crypto.randomUUID();

@@ -18,6 +18,17 @@ export type InPersonPdfFieldValue = {
   signatureImageBytes?: Uint8Array;
 };
 
+export type RemotePdfSigner = {
+  role: "EMPLOYER" | "HELPER" | "AGENCY";
+  name: string;
+  method: "DRAWN" | "TYPED";
+  typedSignature?: string;
+  signatureImageBytes?: Uint8Array;
+  signedAt: string;
+  consentVersion: string;
+  identityProvider: string;
+};
+
 export const getPdfPageCount = async (sourceBytes: Uint8Array<ArrayBuffer>) =>
   (await PDFDocument.load(sourceBytes)).getPageCount();
 
@@ -88,6 +99,7 @@ export const createMappedInPersonSignedPdf = async (input: {
   const pages = pdf.getPages();
   const valueById = new Map(input.values.map((entry) => [entry.fieldId, entry]));
   const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const signatureFont = await pdf.embedFont(StandardFonts.TimesRomanItalic);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   for (const field of input.fields) {
     const page = pages[field.pageIndex];
@@ -111,9 +123,9 @@ export const createMappedInPersonSignedPdf = async (input: {
         const drawHeight = image.height * scale;
         page.drawImage(image, { x: x + (width - drawWidth) / 2, y: y + (height - drawHeight) / 2, width: drawWidth, height: drawHeight });
       } else {
-        const text = value.value?.trim();
+        const text = ascii(value.value?.trim() ?? "");
         if (!text) throw new Error(`REQUIRED_SIGNATURE_EMPTY:${field.id}`);
-        page.drawText(text, { x: x + 2, y: y + Math.max(2, height * 0.2), size: Math.min(20, height * 0.58), font, color: rgb(0.03, 0.1, 0.25), maxWidth: width - 4 });
+        page.drawText(text, { x: x + 2, y: y + Math.max(2, height * 0.2), size: Math.min(22, height * 0.68), font: signatureFont, color: rgb(0.03, 0.1, 0.25), maxWidth: width - 4 });
       }
     } else if (field.type === "CHECKBOX") {
       if (value.value === "true") {
@@ -121,7 +133,7 @@ export const createMappedInPersonSignedPdf = async (input: {
         page.drawLine({ start: { x: x + width * 0.4, y: y + height * 0.2 }, end: { x: x + width * 0.88, y: y + height * 0.84 }, thickness: 1.6, color: rgb(0.02, 0.12, 0.08) });
       }
     } else {
-      page.drawText(value.value?.trim() ?? "", { x: x + 2, y: y + Math.max(2, height * 0.2), size: Math.max(6, Math.min(12, height * 0.58)), font, color: rgb(0.02, 0.08, 0.12), maxWidth: width - 4 });
+      page.drawText(ascii(value.value?.trim() ?? ""), { x: x + 2, y: y + Math.max(2, height * 0.2), size: Math.max(6, Math.min(12, height * 0.58)), font, color: rgb(0.02, 0.08, 0.12), maxWidth: width - 4 });
     }
   }
 
@@ -154,6 +166,87 @@ export const createMappedInPersonSignedPdf = async (input: {
   return new Uint8Array(await pdf.save({ useObjectStreams: true }));
 };
 
+/** Applies an approved template's saved field coordinates to a remotely signed PDF. */
+export const createMappedRemoteSignedPdf = async (input: {
+  sourceBytes: Uint8Array<ArrayBuffer>;
+  sourceSha256: string;
+  documentName: string;
+  contractRefCode: string;
+  templateKey: string;
+  templateVersion: number;
+  requestId: string;
+  fields: InPersonFieldMapping[];
+  values: InPersonPdfFieldValue[];
+  signers: RemotePdfSigner[];
+}) => {
+  const pdf = await PDFDocument.load(input.sourceBytes);
+  const pages = pdf.getPages();
+  const valueById = new Map(input.values.map((entry) => [entry.fieldId, entry]));
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const signatureFont = await pdf.embedFont(StandardFonts.TimesRomanItalic);
+  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  for (const field of input.fields) {
+    const page = pages[field.pageIndex];
+    if (!page) throw new Error("APPROVED_FIELD_PAGE_NOT_FOUND");
+    if (page.getRotation().angle % 360 !== 0) throw new Error("ROTATED_TEMPLATE_PAGE_NOT_SUPPORTED");
+    if (field.dataBinding) continue;
+    const value = valueById.get(field.id);
+    if (field.required && !value) throw new Error(`REQUIRED_FIELD_EMPTY:${field.id}`);
+    if (!value) continue;
+    const size = page.getSize();
+    const x = field.x * size.width;
+    const width = field.width * size.width;
+    const height = field.height * size.height;
+    const y = size.height - (field.y + field.height) * size.height;
+    if (field.type === "SIGNATURE") {
+      if (value.signatureImageBytes) {
+        const image = await pdf.embedPng(value.signatureImageBytes);
+        const scale = Math.min(width / image.width, height / image.height);
+        const drawWidth = image.width * scale;
+        const drawHeight = image.height * scale;
+        page.drawImage(image, { x: x + (width - drawWidth) / 2, y: y + (height - drawHeight) / 2, width: drawWidth, height: drawHeight });
+      } else {
+        const text = ascii(value.value?.trim() ?? "");
+        if (!text) throw new Error(`REQUIRED_SIGNATURE_EMPTY:${field.id}`);
+        page.drawText(text, { x: x + 2, y: y + Math.max(2, height * 0.2), size: Math.min(22, height * 0.68), font: signatureFont, color: rgb(0.03, 0.1, 0.25), maxWidth: width - 4 });
+      }
+    } else if (field.type === "CHECKBOX") {
+      if (value.value === "true") {
+        page.drawLine({ start: { x: x + width * 0.15, y: y + height * 0.5 }, end: { x: x + width * 0.4, y: y + height * 0.2 }, thickness: 1.6, color: rgb(0.02, 0.12, 0.08) });
+        page.drawLine({ start: { x: x + width * 0.4, y: y + height * 0.2 }, end: { x: x + width * 0.88, y: y + height * 0.84 }, thickness: 1.6, color: rgb(0.02, 0.12, 0.08) });
+      }
+    } else {
+      page.drawText(ascii(value.value?.trim() ?? ""), { x: x + 2, y: y + Math.max(2, height * 0.2), size: Math.max(6, Math.min(12, height * 0.58)), font, color: rgb(0.02, 0.08, 0.12), maxWidth: width - 4 });
+    }
+  }
+
+  const audit = pdf.addPage();
+  const { width, height } = audit.getSize();
+  const margin = 42;
+  let y = height - 55;
+  const line = (text: string, size = 9, isBold = false) => {
+    audit.drawText(ascii(text), { x: margin, y, size, font: isBold ? bold : font, color: rgb(0.1, 0.12, 0.12), maxWidth: width - margin * 2 });
+    y -= size + 12;
+  };
+  line("Remote Electronic Signature Record", 18, true);
+  line(`Signing request: ${input.requestId}`, 8);
+  line(`Contract reference: ${input.contractRefCode}`);
+  line(`Document: ${input.documentName}`);
+  line(`Template: ${input.templateKey} version ${input.templateVersion}`);
+  line(`Original PDF SHA-256: ${input.sourceSha256}`, 8);
+  line(`Completed at: ${new Date().toISOString()}`);
+  line("Signing method: Remote electronic signing with email one-time password");
+  y -= 8;
+  for (const signer of input.signers) {
+    line(`${signer.role}: ${signer.name}`, 11, true);
+    line(`Signed at ${signer.signedAt}; method ${signer.method}`);
+    line(`Authentication: ${signer.identityProvider}; consent version: ${signer.consentVersion}`, 8);
+    y -= 4;
+  }
+  line("This certificate records the electronic signature event and original document hash. Legal effect depends on applicable law and the agency's review.", 8);
+  return new Uint8Array(await pdf.save({ useObjectStreams: true }));
+};
+
 const ascii = (value: string) =>
   value.replace(/[^\x20-\x7E]/g, "?").replace(/\s+/g, " ").trim();
 
@@ -182,6 +275,7 @@ export const createSignedPdf = async (
 ) => {
   const pdf = await PDFDocument.load(sourceBytes);
   const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const signatureFont = await pdf.embedFont(StandardFonts.TimesRomanItalic);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const pageWidth = 595.28;
   const pageHeight = 841.89;
@@ -261,8 +355,8 @@ export const createSignedPdf = async (
       page.drawText(typed || "[Typed signature]", {
         x: margin,
         y,
-        size: 18,
-        font,
+        size: 22,
+        font: signatureFont,
         color: rgb(0.05, 0.05, 0.05),
       });
       y -= 45;

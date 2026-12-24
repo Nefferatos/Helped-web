@@ -70,6 +70,7 @@ const WorkPermitApplicationsPage = lazyRoute(() => import("@/pages/WorkPermitApp
 const AgencyFinancePage = lazyRoute(() => import("@/pages/AgencyFinancePage"));
 const AddEmployment = lazyRoute(() => import("@/pages/AddEmployment"));
 const EmploymentContractView = lazyRoute(() => import("@/pages/EmploymentContractView"));
+const ContractESignSetupPage = lazyRoute(() => import("@/pages/ContractESignSetupPage"));
 const EditEmployer = lazyRoute(() => import("@/pages/EditEmployer"));
 const AdminSupportChat = lazyRoute(() => import("@/pages/AdminSupportChat"));
 const RequestsPage = lazyRoute(() => import("@/pages/RequestsPage"));
@@ -425,6 +426,7 @@ const App = () => {
               <Route path="work-permit-applications" element={<WorkPermitApplicationsPage />} />
               <Route path="finance" element={<AgencyFinancePage />} />
               <Route path="employment-contracts/new" element={<AddEmployment />} />
+              <Route path="employment-contracts/:refCode/esign" element={<ContractESignSetupPage />} />
               <Route path="employment-contracts/:refCode" element={<EmploymentContractView />} />
               <Route path="employment-contracts/:refCode/edit" element={<EditEmployer />} />
               <Route path="tiktok" element={<AiAutomationPage />} />

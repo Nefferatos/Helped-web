@@ -1,3 +1,5 @@
+import type { InPersonFieldMapping } from "./in-person-esignature";
+
 export type SigningRole = "EMPLOYER" | "HELPER" | "AGENCY";
 export type SigningMode = "PARALLEL" | "SEQUENTIAL";
 export type SignatureMethod = "DRAWN" | "TYPED";
@@ -71,6 +73,9 @@ export type SigningLinkStatus = {
   signerStatus: SigningSignerStatus;
   legalReviewStatus: "PENDING" | "APPROVED";
   expiresAt: string;
+  /** Approved PDF positions assigned to this signer for the exact document version. */
+  mappedFields?: InPersonFieldMapping[];
+  mappingVersion?: number;
 };
 
 export const ESIGN_CONSENT_VERSION = "esign-consent-v1";

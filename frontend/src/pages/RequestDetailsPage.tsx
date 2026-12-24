@@ -87,6 +87,12 @@ const RequestDetailsPage = () => {
     if (container) container.scrollTop = container.scrollHeight;
   }, [messagesQuery.data]);
 
+  useEffect(() => {
+    if (!requestQuery.isLoading && (requestQuery.isError || !requestQuery.data)) {
+      document.title = "Request not found | AT The Agency Singapore";
+    }
+  }, [requestQuery.data, requestQuery.isError, requestQuery.isLoading]);
+
   if (requestQuery.isLoading) {
     return <div className="flex min-h-[50vh] items-center justify-center text-slate-500"><Loader2 className="mr-2 h-5 w-5 animate-spin" /> Loading request…</div>;
   }

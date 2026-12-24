@@ -10,10 +10,31 @@ const createPdfWorker = () => new pdfjsLib.PDFWorker({
 } as unknown as ConstructorParameters<typeof pdfjsLib.PDFWorker>[0]);
 
 type ContractFile = { name: string; url: string; category: string };
-type Props = { contractRefCode: string; file: ContractFile };
+type Props = { contractRefCode: string; file: ContractFile; onActivated?: () => void };
+
+const restoreSavedFields = (value: unknown): InPersonFieldMapping[] => {
+  let entries = value;
+  if (typeof entries === "string") {
+    try { entries = JSON.parse(entries) as unknown; } catch { return []; }
+  }
+  if (!Array.isArray(entries)) return [];
+  return entries.filter((entry): entry is Record<string, unknown> => !!entry && typeof entry === "object").map((entry) => ({
+    id: String(entry.id ?? crypto.randomUUID()),
+    pageIndex: Number(entry.pageIndex ?? entry.page_index ?? 0),
+    x: Number(entry.x),
+    y: Number(entry.y),
+    width: Number(entry.width),
+    height: Number(entry.height),
+    type: String(entry.type ?? "SIGNATURE").toUpperCase() as InPersonFieldType,
+    signerRole: (entry.signerRole ?? entry.signer_role) as InPersonSignerRole | undefined,
+    label: String(entry.label ?? "Signature"),
+    required: entry.required !== false,
+    dataBinding: (entry.dataBinding ?? entry.data_binding) as InPersonFieldMapping["dataBinding"],
+  }));
+};
 
 /** Staff-authenticated editor: coordinates are stored as normalized page fractions. */
-export const InPersonTemplateEditor = ({ contractRefCode, file }: Props) => {
+export const InPersonTemplateEditor = ({ contractRefCode, file, onActivated }: Props) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [pageCount, setPageCount] = useState(0);
@@ -24,8 +45,8 @@ export const InPersonTemplateEditor = ({ contractRefCode, file }: Props) => {
   const [templateKey, setTemplateKey] = useState(file.name.replace(/\.pdf$/i, "").slice(0, 100));
   const [templateId, setTemplateId] = useState("");
   const [templateStatus, setTemplateStatus] = useState<"NEW" | "PENDING_REVIEW" | "APPROVED">("NEW");
-  const [pendingTemplates, setPendingTemplates] = useState<Array<{ id: string; template_key: string; version: number; fields: InPersonFieldMapping[] }>>([]);
-  const [approvedTemplates, setApprovedTemplates] = useState<Array<{ id: string; template_key: string; version: number; fields: InPersonFieldMapping[] }>>([]);
+  const [pendingTemplates, setPendingTemplates] = useState<Array<{ id: string; template_key: string; version: number; fields?: InPersonFieldMapping[]; field_mappings?: InPersonFieldMapping[] }>>([]);
+  const [approvedTemplates, setApprovedTemplates] = useState<Array<{ id: string; template_key: string; version: number; fields?: InPersonFieldMapping[]; field_mappings?: InPersonFieldMapping[] }>>([]);
   const [requireContentReview, setRequireContentReview] = useState(true);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -67,9 +88,25 @@ export const InPersonTemplateEditor = ({ contractRefCode, file }: Props) => {
           pendingResponse.json().catch(() => ({})) as Promise<{ templates?: typeof pendingTemplates }>,
           approvedResponse.json().catch(() => ({})) as Promise<{ templates?: typeof approvedTemplates }>,
         ]);
-        if (live && pendingResponse.ok) setPendingTemplates(pendingBody.templates ?? []);
-        if (live && approvedResponse.ok) setApprovedTemplates(approvedBody.templates ?? []);
-      }).catch(() => undefined);
+        if (!live) return;
+        const drafts = pendingResponse.ok ? pendingBody.templates ?? [] : [];
+        const approved = approvedResponse.ok ? approvedBody.templates ?? [] : [];
+        setPendingTemplates(drafts);
+        setApprovedTemplates(approved);
+        const saved = drafts.slice().sort((left, right) => right.version - left.version)[0];
+        const active = approved.slice().sort((left, right) => right.version - left.version)[0];
+        if (saved) {
+          setTemplateId(saved.id);
+          setTemplateStatus("PENDING_REVIEW");
+          setTemplateKey(saved.template_key);
+          setFields(restoreSavedFields(saved.fields ?? saved.field_mappings));
+        } else if (active) {
+          setTemplateId("");
+          setTemplateStatus("NEW");
+          setTemplateKey(active.template_key);
+          setFields(restoreSavedFields(active.fields ?? active.field_mappings));
+        }
+      }).catch((error) => { if (live) toast.error(error instanceof Error ? error.message : "Could not load saved signature mappings."); });
     return () => { live = false; };
   }, [file.url]);
 
@@ -141,6 +178,7 @@ export const InPersonTemplateEditor = ({ contractRefCode, file }: Props) => {
       setTemplateId(body.template.id);
       setTemplateStatus("APPROVED");
       toast.success("Mapping saved and ready to use.");
+      onActivated?.();
     } catch (error) { toast.error(error instanceof Error ? error.message : "Could not save the mapping."); }
     finally { setBusy(false); }
   };
@@ -154,12 +192,40 @@ export const InPersonTemplateEditor = ({ contractRefCode, file }: Props) => {
       setTemplateStatus("APPROVED");
       setPendingTemplates((current) => current.filter((template) => template.id !== templateId));
       toast.success("Saved mapping activated and locked as an immutable version.");
+      onActivated?.();
     } catch (error) { toast.error(error instanceof Error ? error.message : "Could not approve the mapping."); }
     finally { setBusy(false); }
   };
 
+  const resetDraft = () => {
+    setFields([]);
+    setSelected(null);
+    setTemplateId("");
+    setTemplateStatus("NEW");
+    setTemplateKey(file.name.replace(/\.pdf$/i, "").slice(0, 100));
+    setRequireContentReview(true);
+  };
+
+  const deleteSavedMapping = async (template: (typeof pendingTemplates)[number], approved = false) => {
+    const actionLabel = approved ? "Remove approved mapping" : "Discard draft mapping";
+    if (!window.confirm(`${actionLabel} ${template.template_key} v${template.version}? Existing signing records will be preserved.`)) return;
+    setBusy(true);
+    try {
+      const response = await fetch(`/api/in-person-signing/templates/${encodeURIComponent(template.id)}`, {
+        method: "DELETE", headers: getAgencyAdminAuthHeaders(),
+      });
+      const body = await response.json().catch(() => ({})) as { error?: string };
+      if (!response.ok) throw new Error(body.error || "Could not discard the draft mapping.");
+      setPendingTemplates((current) => current.filter((item) => item.id !== template.id));
+      setApprovedTemplates((current) => current.filter((item) => item.id !== template.id));
+      if (templateId === template.id) resetDraft();
+      toast.success(approved ? "Mapping removed from future choices. Existing signing records are preserved." : "Draft mapping discarded.");
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Could not discard the draft mapping."); }
+    finally { setBusy(false); }
+  };
+
   return <section className="mt-4 rounded-xl border border-slate-300 bg-white p-4" aria-label="PDF signature field placement editor">
-    <h3 className="font-bold text-slate-950">In-person signing template editor</h3>
+    <h3 className="font-bold text-slate-950">Signature mapping for this document</h3>
     <p className="mt-1 text-sm text-slate-700">Place fields on the original PDF. Coordinates are saved relative to each page, so zoom and screen size do not change placement.</p>
     <div className="mt-3 flex flex-wrap items-center gap-2">
       <input aria-label="Template name" value={templateKey} onChange={(event) => setTemplateKey(event.target.value)} className="min-w-48 rounded border px-2 py-1.5 text-sm" />
@@ -197,9 +263,17 @@ export const InPersonTemplateEditor = ({ contractRefCode, file }: Props) => {
             <button type="button" onClick={() => setFields((current) => current.filter((row) => row.id !== field.id))} className="text-red-700">Remove</button>
           </div>
         </div>)}
-        {pendingTemplates.map((template) => <button key={template.id} type="button" onClick={() => { setTemplateId(template.id); setTemplateStatus("PENDING_REVIEW"); setTemplateKey(template.template_key); setFields(template.fields); }} className="w-full rounded border border-amber-400 bg-amber-50 px-2 py-2 text-left text-xs font-semibold">Open saved mapping {template.template_key} v{template.version}</button>)}
-        {approvedTemplates.map((template) => <button key={template.id} type="button" onClick={() => { setTemplateId(""); setTemplateStatus("NEW"); setTemplateKey(template.template_key); setFields(template.fields); toast.message(`Copied active version ${template.version}. Saving creates a new active version.`); }} className="w-full rounded border border-emerald-300 bg-emerald-50 px-2 py-2 text-left text-xs font-semibold">Copy active {template.template_key} v{template.version} to new version</button>)}
+        {pendingTemplates.map((template) => <div key={template.id} className="flex items-center gap-2 rounded border border-amber-300 bg-amber-50 p-2">
+          <button type="button" disabled={busy} onClick={() => { setTemplateId(template.id); setTemplateStatus("PENDING_REVIEW"); setTemplateKey(template.template_key); setFields(restoreSavedFields(template.fields ?? template.field_mappings)); }} className="min-w-0 flex-1 text-left text-xs font-semibold text-amber-950">Open saved draft {template.template_key} v{template.version}</button>
+          <button type="button" disabled={busy} onClick={() => void deleteSavedMapping(template)} className="shrink-0 rounded border border-rose-300 bg-white px-2 py-1 text-xs font-bold text-rose-800 disabled:opacity-50">Delete draft</button>
+        </div>)}
+        {approvedTemplates.map((template) => <div key={template.id} className="flex items-center gap-2 rounded border border-emerald-300 bg-emerald-50 p-2">
+          <button type="button" disabled={busy} onClick={() => { setTemplateId(""); setTemplateStatus("NEW"); setTemplateKey(template.template_key); setFields(restoreSavedFields(template.fields ?? template.field_mappings)); toast.message(`Copied active version ${template.version}. Saving creates a new active version.`); }} className="min-w-0 flex-1 text-left text-xs font-semibold text-emerald-950">Copy active {template.template_key} v{template.version} to new version</button>
+          <button type="button" disabled={busy} onClick={() => void deleteSavedMapping(template, true)} className="shrink-0 rounded border border-rose-300 bg-white px-2 py-1 text-xs font-bold text-rose-800 disabled:opacity-50">Delete mapping</button>
+        </div>)}
+        <p className="text-[11px] leading-4 text-slate-600">{templateStatus === "NEW" && fields.length > 0 ? "Saved mapping fields are loaded below. Saving creates a new immutable version." : "This mapping belongs to this exact PDF. Remote e-sign applies the signature, printed name, and signing date to the saved positions in the document the employer reviews."}</p>
         <label className="block text-xs"><input type="checkbox" checked={requireContentReview} onChange={(event) => setRequireContentReview(event.target.checked)} /> Require staff to confirm content review</label>
+        {templateStatus === "NEW" && fields.length > 0 && <button type="button" disabled={busy} onClick={() => { if (window.confirm("Discard the unsaved draft mapping?")) resetDraft(); }} className="w-full rounded border border-rose-300 px-3 py-2 text-sm font-bold text-rose-800 disabled:opacity-50">Discard current draft</button>}
         <button type="button" disabled={busy || fields.length === 0} onClick={() => void saveTemplate()} className="w-full rounded bg-violet-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-40">Save and activate mapping</button>
         {templateId && templateStatus === "PENDING_REVIEW" && <button type="button" disabled={busy} onClick={() => void approveTemplate()} className="w-full rounded border border-emerald-700 px-3 py-2 text-sm font-bold text-emerald-900 disabled:opacity-40">Activate saved mapping</button>}
       </div>

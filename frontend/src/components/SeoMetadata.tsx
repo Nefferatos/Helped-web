@@ -237,6 +237,10 @@ const SeoMetadata = () => {
     const hiringProcess = normalizedPath.match(/^\/hire\/([^/]+)$/);
     const maidApplicationStatus = normalizedPath.match(/^\/apply-as-maid\/status\/([^/]+)$/);
     const employerRoute = normalizedPath.match(/^\/employer\/(.+)$/);
+    const signingLink = normalizedPath.match(/^\/esign\/[^/]+$/);
+    const employerDocuments = normalizedPath.match(/^\/employer-documents\/[^/]+$/);
+    const employerDocumentApproval = normalizedPath.match(/^\/employer-document-approval\/[^/]+$/);
+    const referralOptIn = normalizedPath.match(/^\/referral-whatsapp-opt-in\/[^/]+$/);
     const metadata = pageMetadata[normalizedPath] ?? (maidProfile
       ? {
           title: `Domestic Helper Profile ${maidProfile[1]} | AT The Agency`,
@@ -262,6 +266,26 @@ const SeoMetadata = () => {
                   title: "Employer Portal | AT The Agency Singapore",
                   description: "Access employer services through AT The Agency.",
                 }
+              : signingLink
+                ? {
+                    title: "Electronic signature | AT The Agency Singapore",
+                    description: "Review and sign an agency document electronically.",
+                  }
+                : employerDocuments
+                  ? {
+                      title: "Placement documents | AT The Agency Singapore",
+                      description: "Review documents shared by AT The Agency.",
+                    }
+                  : employerDocumentApproval
+                    ? {
+                        title: "Document access approval | AT The Agency Singapore",
+                        description: "Review a document access request from AT The Agency.",
+                      }
+                    : referralOptIn
+                      ? {
+                          title: "WhatsApp referral opt-in | AT The Agency Singapore",
+                          description: "Confirm WhatsApp updates about your referral.",
+                        }
               : null);
     const isAgencyAdminPath =
       normalizedPath === "/agencyadmin" || normalizedPath.startsWith("/agencyadmin/");
@@ -273,7 +297,7 @@ const SeoMetadata = () => {
           description: "Secure agency administration portal for AT The Agency.",
         }
       : {
-          title: `Page not found | ${SITE_NAME}`,
+          title: "Page not found | AT The Agency Singapore",
           description: "This page could not be found on the AT The Agency website.",
         });
     const canonicalUrl = `${SITE_URL}${normalizedPath === "/" ? "/" : `${normalizedPath}/`}`;

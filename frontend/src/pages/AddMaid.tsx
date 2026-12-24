@@ -281,8 +281,23 @@ const buildAtsPrefill = ({
       pastIllnesses: buildPastIllnessesFromText(fdw.medicalConditions),
     },
     skillsPreferences: {
-      offDaysPerMonth: firstNonEmptyString(queryValue("restDayPreference"), fdw.restDayPreference),
+      offDaysPerMonth: firstNonEmptyString(queryValue("offDaysPerMonth"), fdw.offDaysPerMonth, fdw.restDayPreference),
       sgExperience: fdw.workedInSingapore === true || asTrimmedString(fdw.workedInSingapore).toLowerCase() === "yes",
+      fdwIntake: {
+        numberOfBrothers: firstNonEmptyString(fdw.numberOfBrothers),
+        numberOfSisters: firstNonEmptyString(fdw.numberOfSisters),
+        familyBirthOrder: firstNonEmptyString(fdw.familyBirthOrder),
+        canCareYoungChildren: firstNonEmptyString(fdw.canCareYoungChildren),
+        canCareDogs: firstNonEmptyString(fdw.canCareDogs),
+        canWorkInLandedHouse: firstNonEmptyString(fdw.canWorkInLandedHouse),
+        canWorkForIndianFamily: firstNonEmptyString(fdw.canWorkForIndianFamily),
+        canWorkForVegetarianFamily: firstNonEmptyString(fdw.canWorkForVegetarianFamily),
+        willingTwoYearContract: firstNonEmptyString(fdw.willingTwoYearContract),
+        canWashCar: firstNonEmptyString(fdw.canWashCar),
+        sgExperienceChildrenAgesAtJoining: firstNonEmptyString(fdw.sgExperienceChildrenAgesAtJoining),
+        sgExperienceFamilyType: firstNonEmptyString(fdw.sgExperienceFamilyType),
+        sgExperienceFoodType: firstNonEmptyString(fdw.sgExperienceFoodType),
+      },
       workAreaNotes,
       privateInfo: [...privateInfoLines, ...[
         firstNonEmptyString(profile.address) ? `Applicant address: ${asTrimmedString(profile.address)}` : "",
@@ -715,6 +730,7 @@ const PASSPORT_BACKGROUNDS = [
   { id: "arunachal-new", label: "ARUNACHAL - New", color: "#17263A" },
   { id: "filipino-new", label: "FILIPINO-NEW", color: "#000000" },
   { id: "ex-kuwait", label: "EX-KUWAIT", color: "#58439D" },
+  { id: "ex-taiwan", label: "EX-TAIWAN", color: "#3A3A70" },
 ] as const;
 
 type PassportBgId = typeof PASSPORT_BACKGROUNDS[number]["id"];
@@ -2449,6 +2465,7 @@ const ProfileTab = memo(({ formData, setFormData, onSave, isSaving, onUploadPhot
   const dobRef = useRef<HTMLDivElement>(null);
 
   const [newLanguageName, setNewLanguageName] = useState("");
+  const fdwIntake = (((formData.skillsPreferences as Record<string, unknown>) || {}).fdwIntake as Record<string, unknown>) || {};
 
   // Keep the core languages visible and let recruiters add the remaining
   // FDW form choices from the shared canonical list below.
@@ -2767,6 +2784,12 @@ const ProfileTab = memo(({ formData, setFormData, onSave, isSaving, onUploadPhot
           />
 
           <FormRow2Col
+            left={<Field label="Number of Brothers"><StyledInput type="number" min="0" value={String(((formData.skillsPreferences as Record<string, unknown>)?.fdwIntake as Record<string, unknown>)?.numberOfBrothers || "")} onChange={(e) => setFormData((p) => { const ps = (p.skillsPreferences as Record<string, unknown>) || {}; const intake = (ps.fdwIntake as Record<string, unknown>) || {}; return { ...p, skillsPreferences: { ...ps, fdwIntake: { ...intake, numberOfBrothers: e.target.value } } }; })} /></Field>}
+            right={<Field label="Number of Sisters"><StyledInput type="number" min="0" value={String(((formData.skillsPreferences as Record<string, unknown>)?.fdwIntake as Record<string, unknown>)?.numberOfSisters || "")} onChange={(e) => setFormData((p) => { const ps = (p.skillsPreferences as Record<string, unknown>) || {}; const intake = (ps.fdwIntake as Record<string, unknown>) || {}; return { ...p, skillsPreferences: { ...ps, fdwIntake: { ...intake, numberOfSisters: e.target.value } } }; })} /></Field>}
+          />
+          <Field label="Rank in the family"><StyledInput value={String(((formData.skillsPreferences as Record<string, unknown>)?.fdwIntake as Record<string, unknown>)?.familyBirthOrder || "")} onChange={(e) => setFormData((p) => { const ps = (p.skillsPreferences as Record<string, unknown>) || {}; const intake = (ps.fdwIntake as Record<string, unknown>) || {}; return { ...p, skillsPreferences: { ...ps, fdwIntake: { ...intake, familyBirthOrder: e.target.value } } }; })} placeholder="e.g. 2nd of 5" /></Field>
+
+          <FormRow2Col
             left={
               <Field label="Number of Children">
                 <StyledSelect
@@ -2891,6 +2914,28 @@ const ProfileTab = memo(({ formData, setFormData, onSave, isSaving, onUploadPhot
             </select>
             <Button type="button" variant="outline" onClick={addLanguage} disabled={!newLanguageName} className="rounded-xl">Add</Button>
           </div>
+        </div>
+      </section>
+
+      <section>
+        <SectionHeader>Additional FDW Intake Details</SectionHeader>
+        <div className="grid gap-4 rounded-xl border border-slate-100 bg-slate-50 p-4 sm:grid-cols-2">
+          {([
+            ["canCareYoungChildren", "Can care for young children?"],
+            ["canCareDogs", "Can care for dogs?"],
+            ["canWorkInLandedHouse", "Can work in a landed house?"],
+            ["canWorkForIndianFamily", "Can work for an Indian family?"],
+            ["canWorkForVegetarianFamily", "Can work for a vegetarian family?"],
+            ["willingTwoYearContract", "Willing to work for a two-year contract?"],
+            ["canWashCar", "Can wash a car?"],
+          ] as const).map(([key, label]) => (
+            <Field key={key} label={label}>
+              <StyledSelect options={[{ value: "", label: "Select" }, "Yes", "No"]} value={String(fdwIntake[key] || "")} onChange={(event) => setSkillsPreferencesField("fdwIntake", { ...fdwIntake, [key]: event.target.value })} />
+            </Field>
+          ))}
+          <Field label="Children's ages when joining a Singapore household"><StyledInput value={String(fdwIntake.sgExperienceChildrenAgesAtJoining || "")} onChange={(event) => setSkillsPreferencesField("fdwIntake", { ...fdwIntake, sgExperienceChildrenAgesAtJoining: event.target.value })} /></Field>
+          <Field label="Singapore household background"><StyledInput value={String(fdwIntake.sgExperienceFamilyType || "")} onChange={(event) => setSkillsPreferencesField("fdwIntake", { ...fdwIntake, sgExperienceFamilyType: event.target.value })} placeholder="e.g. Indian or other" /></Field>
+          <Field label="Singapore household food preference"><StyledInput value={String(fdwIntake.sgExperienceFoodType || "")} onChange={(event) => setSkillsPreferencesField("fdwIntake", { ...fdwIntake, sgExperienceFoodType: event.target.value })} placeholder="e.g. Vegetarian or non-vegetarian" /></Field>
         </div>
       </section>
 
@@ -3148,6 +3193,7 @@ const SkillsTab = memo(
     const workAreas = (formData.workAreas as Record<string, unknown>) || {};
     const skillsPreferences =
       (formData.skillsPreferences as Record<string, unknown>) || {};
+    const fdwIntake = (skillsPreferences.fdwIntake as Record<string, unknown>) || {};
     const workAreaNotes =
       (skillsPreferences.workAreaNotes as Record<string, string>) || {};
 

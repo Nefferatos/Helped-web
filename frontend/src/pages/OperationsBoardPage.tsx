@@ -166,6 +166,12 @@ function OperationsBoardPageContent() {
   useEffect(() => { void loadPlacements(); }, [loadPlacements]);
 
   useEffect(() => {
+    if (!loading && !error && placementId && !placements.some((placement) => placement.id === placementId)) {
+      document.title = "Placement not found | AT The Agency Singapore";
+    }
+  }, [error, loading, placementId, placements]);
+
+  useEffect(() => {
     void api<{ employers: EmployerOption[] }>("/api/operations-board/employers")
       .then((result) => setEmployers(result.employers ?? []))
       .catch((loadError) => setNotice(loadError instanceof Error ? loadError.message : "Unable to load employers"));

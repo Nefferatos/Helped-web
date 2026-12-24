@@ -5,6 +5,7 @@ import {
   Copy,
   Search,
   Trash2,
+  PenLine,
   Plus,
   Upload,
   Loader2,
@@ -50,8 +51,8 @@ type EmployerCounts = { total: number; employers: number | null; spouses: number
 
 // ─── Shared grid layout ────────────────────────────────────────────────────────
 // Must be identical in the header row and every data row.
-// Columns: Ref | Date | Employer | Spouse | Maid | Checkbox
-const GRID_COLS = "80px 120px minmax(0,1.4fr) minmax(0,1fr) minmax(0,1.2fr) 44px";
+// Columns: Select | Ref | Date | Employer | Spouse | Maid | Photo | Actions
+const GRID_COLS = "36px 68px 100px minmax(0,1.15fr) minmax(0,1fr) minmax(0,1.15fr) 42px minmax(235px,1.5fr)";
 // Both the sticky header row and every data row MUST use this same padding.
 // Any difference here is what causes the columns to look misaligned.
 const ROW_PX = "px-3";
@@ -600,9 +601,9 @@ const EmploymentContracts = () => {
   }, [loadEmployers, searchTerm]);
 
   /* ── Duplicate ── */
-  const handleDuplicate = async () => {
+  const handleDuplicate = async (targetRefs?: string[]) => {
     if (isMutating) return;
-    const refs = Array.from(selected);
+    const refs = targetRefs ?? Array.from(selected);
     if (refs.length === 0) return;
     try {
       setIsMutating(true);
@@ -885,21 +886,6 @@ const EmploymentContracts = () => {
           </div>
         </div>
 
-        {selected.size > 0 && (
-          <div className="sticky top-0 z-40 -my-2 flex justify-end py-2 pointer-events-none">
-            <button
-              type="button"
-              disabled={isMutating}
-              onClick={() => void handleDuplicate()}
-              className="pointer-events-auto inline-flex items-center gap-2 rounded-xl border border-sky-200 bg-white px-4 py-2.5 text-[14px] font-bold text-sky-700 shadow-lg hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-50 transition-colors"
-            >
-              {isMutating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Copy className="h-4 w-4" />}
-              {isMutating ? "Duplicating…" : "Duplicate selected"}
-              <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[12px] font-bold">{selected.size}</span>
-            </button>
-          </div>
-        )}
-
         {/* ── Stat strip ── */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {[
@@ -1042,33 +1028,25 @@ const EmploymentContracts = () => {
               className={`grid items-center gap-3 border-b border-gray-100 bg-gray-50 ${ROW_PX} py-2.5`}
               style={{ gridTemplateColumns: GRID_COLS }}
             >
-              <p className="text-[16px] font-bold uppercase tracking-wider text-gray-700">
-                Ref #
-              </p>
-              <p className="text-[16px] font-bold uppercase tracking-wider text-gray-700">
+              <button onClick={toggleAll} className="flex items-center justify-center text-black hover:text-emerald-700 transition-colors" title={allSelected ? "Deselect all" : "Select all on this page"}>
+                {allSelected ? <CheckSquare className="h-5 w-5 text-emerald-700" /> : <Square className="h-5 w-5" />}
+              </button>
+              <p className="text-[16px] font-bold uppercase tracking-wider text-black">Ref #</p>
+              <p className="text-[16px] font-bold uppercase tracking-wider text-black">
                 Date
               </p>
-              <p className="text-[16px] font-bold uppercase tracking-wider text-gray-700">
+              <p className="text-[16px] font-bold uppercase tracking-wider text-black">
                 Employer
               </p>
-              <p className="text-[16px] font-bold uppercase tracking-wider text-gray-700">
+              <p className="text-[16px] font-bold uppercase tracking-wider text-black">
                 Spouse
               </p>
-              <p className="text-[16px] font-bold uppercase tracking-wider text-gray-700">
+              <p className="text-[16px] font-bold uppercase tracking-wider text-black">
                 Maid
               </p>
               {/* Checkbox toggle-all — aligned with data-row checkboxes */}
-              <button
-                onClick={toggleAll}
-                className="flex items-center justify-center text-gray-400 hover:text-emerald-600 transition-colors"
-                title={allSelected ? "Deselect all" : "Select all on this page"}
-              >
-                {allSelected ? (
-                  <CheckSquare className="h-5 w-5 text-emerald-600" />
-                ) : (
-                  <Square className="h-5 w-5" />
-                )}
-              </button>
+              <span />
+              <span className="text-[13px] font-bold uppercase tracking-wide text-black">Actions</span>
             </div>
           )}
 
@@ -1139,88 +1117,34 @@ const EmploymentContracts = () => {
                       )
                     }
                   >
-                    {/* Col 1 — Ref */}
-                    <div>
-                      <span className="inline-block rounded-lg bg-gray-100 px-2.5 py-1 text-[16px] font-bold text-gray-800 font-mono">
-                        {emp.ref || "—"}
-                      </span>
-                    </div>
-
-                    {/* Col 2 — Date */}
-                    <p className="text-[16px] font-semibold text-gray-700 truncate">
-                      {emp.date || "—"}
-                    </p>
-
-                    {/* Col 3 — Employer */}
-                    <div className="min-w-0 flex items-center gap-2.5">
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sky-100 text-sky-700 font-bold text-[12px]">
-                        {emp.employer
-                          .split(" ")
-                          .slice(0, 2)
-                          .map((w) => w[0])
-                          .join("")
-                          .toUpperCase() || "?"}
-                      </div>
-                      <p className="text-[16px] font-bold text-gray-900 truncate leading-snug">
-                        {emp.employer || "—"}
-                      </p>
-                    </div>
-
-                    {/* Col 4 — Spouse */}
-                    <div className="min-w-0 flex items-center gap-2">
-                      {emp.spouse ? (
-                        <>
-                          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-violet-100 text-violet-700 font-bold text-[11px]">
-                            {emp.spouse
-                              .split(" ")
-                              .slice(0, 2)
-                              .map((w) => w[0])
-                              .join("")
-                              .toUpperCase()}
-                          </div>
-                          <p className="text-[16px] font-semibold text-gray-900 truncate">
-                            {emp.spouse}
-                          </p>
-                        </>
-                      ) : (
-                        <p className="text-[16px] text-gray-500 font-medium">—</p>
-                      )}
-                    </div>
-
-                    {/* Col 5 — Maid */}
-                    <div className="min-w-0 flex items-center gap-2">
-                      {emp.maid ? (
-                        <>
-                          <MaidAvatar name={emp.maid} photo={emp.maidPhoto} />
-                          <div className="min-w-0 flex-1">
-                            <p className="text-[16px] font-bold text-emerald-900 truncate leading-snug">
-                              {emp.maid}
-                            </p>
-                            {emp.maidNationality && (
-                              <p className="text-[16px] text-gray-700 font-medium truncate">
-                                {emp.maidNationality}
-                              </p>
-                            )}
-                          </div>
-                        </>
-                      ) : (
-                        <p className="text-[16px] text-gray-500 font-medium">—</p>
-                      )}
-                    </div>
-
-                    {/* Col 6 — Checkbox */}
-                    <div
-                      className="flex justify-center"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleSelect(emp.recordRef);
-                      }}
+                    <button
+                      type="button"
+                      aria-label={`${isSelected ? "Deselect" : "Select"} contract ${emp.ref}`}
+                      aria-pressed={isSelected}
+                      className="flex justify-center text-black"
+                      onClick={(event) => { event.stopPropagation(); toggleSelect(emp.recordRef); }}
                     >
-                      {isSelected ? (
-                        <CheckSquare className="h-5 w-5 text-emerald-600" />
-                      ) : (
-                        <Square className="h-5 w-5 text-gray-300 group-hover:text-gray-400 transition-colors" />
-                      )}
+                      {isSelected ? <CheckSquare className="h-5 w-5 text-emerald-700" /> : <Square className="h-5 w-5 text-black" />}
+                    </button>
+                    <p className="truncate font-mono text-[15px] font-semibold text-black">{emp.ref || "—"}</p>
+                    <p className="truncate text-[15px] font-medium text-black">{emp.date || "—"}</p>
+                    <p className="min-w-0 truncate text-[15px] font-semibold text-black" title={emp.employer}>{emp.employer || "—"}</p>
+                    <p className="min-w-0 truncate text-[15px] font-medium text-black" title={emp.spouse}>{emp.spouse || "—"}</p>
+                    <div className="min-w-0">
+                      <p className="truncate text-[15px] font-semibold text-black" title={emp.maid}>{emp.maid || "—"}</p>
+                      {emp.maidNationality && <p className="truncate text-xs font-medium text-black">{emp.maidNationality}</p>}
+                    </div>
+                    <div className="flex justify-center"><MaidAvatar name={emp.maid} photo={emp.maidPhoto} /></div>
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5" onClick={(event) => event.stopPropagation()}>
+                      <button type="button" title="Send selected contract documents for e-sign" onClick={() => navigate(adminPath(`/employment-contracts/${encodeURIComponent(emp.recordRef)}/esign`))} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700">
+                        <PenLine className="h-3.5 w-3.5" /> E-Sign
+                      </button>
+                      <button type="button" disabled={isMutating} title="Delete contract" onClick={() => { setSelected(new Set([emp.recordRef])); setShowDeleteModal(true); }} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50">
+                        Delete
+                      </button>
+                      <button type="button" disabled={isMutating} title="Duplicate contract" onClick={() => void handleDuplicate([emp.recordRef])} className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50">
+                        <Copy className="h-3.5 w-3.5" /> Duplicate
+                      </button>
                     </div>
                   </div>
                 );

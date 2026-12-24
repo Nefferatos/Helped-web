@@ -46,11 +46,16 @@ const AgencyDetailsPage = () => {
 
     if (!Number.isFinite(agencyId)) {
       toast.error("Agency not found");
+      setIsLoading(false);
       return;
     }
 
     void loadData();
   }, [agencyId]);
+
+  useEffect(() => {
+    if (!isLoading && !agency) document.title = "Agency not found | AT The Agency Singapore";
+  }, [agency, isLoading]);
 
   const filteredMaids = useMemo(() => {
     const term = keyword.trim().toLowerCase();

@@ -13,6 +13,7 @@ export const PASSPORT_BACKGROUNDS = [
   { id: "arunachal-new", label: "ARUNACHAL - New", color: "#17263A" },
   { id: "filipino-new", label: "FILIPINO-NEW", color: "#000000" },
   { id: "ex-kuwait", label: "EX-KUWAIT", color: "#58439D" },
+  { id: "ex-taiwan", label: "EX-TAIWAN", color: "#3A3A70" },
 ] as const;
 
 export type PassportBgId = typeof PASSPORT_BACKGROUNDS[number]["id"];
