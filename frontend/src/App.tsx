@@ -78,6 +78,7 @@ const RequestDetailsPage = lazyRoute(() => import("@/pages/RequestDetailsPage"))
 const AtsRecruitmentPage = lazyRoute(() => import("@/pages/AtsRecruitmentPage"));
 const OperationsBoardPage = lazyRoute(() => import("@/pages/OperationsBoardPage"));
 const MaidInterviewsPage = lazyRoute(() => import("@/pages/MaidInterviewsPage"));
+const CalendarPage = lazyRoute(() => import("@/pages/CalendarPage"));
 const AgencyOperationsCenterPage = lazyRoute(() => import("@/pages/AgencyOperationsCenterPage"));
 const ContractorTasksPage = lazyRoute(() => import("@/pages/ContractorTasksPage"));
 const AgencyReportsPage = lazyRoute(() => import("@/pages/AgencyReportsPage"));
@@ -417,6 +418,7 @@ const App = () => {
               <Route path="recruitment/applicant/:applicantId" element={<AtsRecruitmentPage />} />
               <Route path="operations" element={<OperationsBoardPage />} />
               <Route path="maid-interviews" element={<MaidInterviewsPage />} />
+              <Route path="calendar" element={<CalendarPage />} />
               <Route path="operations/placements/:placementId" element={<OperationsBoardPage />} />
               <Route path="operations-center" element={<AgencyOperationsCenterPage />} />
               <Route path="contractor-tasks" element={<ContractorTasksPage />} />

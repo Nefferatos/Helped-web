@@ -45,6 +45,7 @@ interface CalendarEvent {
 interface RecruiterCalendarProps {
   /** Optional: link events to specific applicants */
   selectedApplicantName?: string;
+  size?: "default" | "large";
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -58,7 +59,7 @@ const EVENT_TYPE_META: Record<EventType, { label: string; color: string; bg: str
 
 const STORAGE_KEY = "recruiter-calendar-events";
 
-const DAYS_OF_WEEK = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DAYS_OF_WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const MONTH_NAMES = [
   "January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December",
@@ -73,7 +74,7 @@ const getDaysInMonth = (year: number, month: number) =>
   new Date(year, month + 1, 0).getDate();
 
 const getFirstDayOfMonth = (year: number, month: number) =>
-  new Date(year, month, 1).getDay();
+  (new Date(year, month, 1).getDay() + 6) % 7;
 
 const isToday = (year: number, month: number, day: number) => {
   const today = new Date();
@@ -117,7 +118,8 @@ const getSafeMeetingLink = (value: string) => {
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-const RecruiterCalendar = ({ selectedApplicantName }: RecruiterCalendarProps) => {
+const RecruiterCalendar = ({ selectedApplicantName, size = "default" }: RecruiterCalendarProps) => {
+  const isLarge = size === "large";
   const today = useMemo(() => new Date(), []);
   const [currentYear, setCurrentYear] = useState(today.getFullYear());
   const [currentMonth, setCurrentMonth] = useState(today.getMonth());
@@ -426,7 +428,7 @@ const RecruiterCalendar = ({ selectedApplicantName }: RecruiterCalendarProps) =>
   // ─── Render ─────────────────────────────────────────────────────────────
 
   return (
-    <div className={`recruiter-calendar overflow-hidden rounded-[28px] border border-violet-100 bg-white text-base text-slate-950 shadow-[0_24px_70px_-35px_rgba(76,29,149,0.38)] ${isExpanded ? "col-span-full" : ""}`}>
+    <div className={`recruiter-calendar overflow-hidden border bg-white text-base text-slate-950 ${isLarge ? "rounded-xl border-slate-200 shadow-sm" : "rounded-[28px] border-violet-100 shadow-[0_24px_70px_-35px_rgba(76,29,149,0.38)]"} ${isExpanded ? "col-span-full" : ""}`}>
       <style>{`
         .recruiter-calendar :is(p, span, label, button, input, textarea, a) {
           font-size: max(1rem, 1em) !important;
@@ -477,18 +479,18 @@ const RecruiterCalendar = ({ selectedApplicantName }: RecruiterCalendarProps) =>
       </div>
 
       {/* Calendar Grid */}
-      <div className="p-3 sm:p-4">
+      <div className={isLarge ? "p-4 sm:p-6" : "p-3 sm:p-4"}>
         {/* Day headers */}
-        <div className="mb-1 grid grid-cols-7 gap-1">
+        <div className={`mb-1 grid grid-cols-7 ${isLarge ? "gap-0 border-l border-t border-slate-200 bg-slate-50" : "gap-1"}`}>
           {DAYS_OF_WEEK.map((day) => (
-            <div key={day} className="py-1 text-center text-base font-bold uppercase tracking-wide text-slate-500">
+            <div key={day} className={`py-1 text-base font-bold tracking-wide text-slate-500 ${isLarge ? "border-b border-r border-slate-200 px-2 text-left uppercase sm:px-3" : "text-center uppercase"}`}>
               {day}
             </div>
           ))}
         </div>
 
         {/* Days */}
-        <div className="grid grid-cols-7 gap-1">
+        <div className={`grid grid-cols-7 ${isLarge ? "gap-0 border-l border-t border-slate-200" : "gap-1"}`}>
           {calendarDays.map(({ day, dateKey, isCurrentMonth }) => {
             const count = eventCounts.get(dateKey) ?? 0;
             const isSelected = selectedDate === dateKey;
@@ -500,21 +502,27 @@ const RecruiterCalendar = ({ selectedApplicantName }: RecruiterCalendarProps) =>
                 key={dateKey}
                 type="button"
                 onClick={() => setSelectedDate(dateKey)}
-                className={`relative flex h-11 flex-col items-start justify-between rounded-lg border p-1.5 text-left text-base transition-all sm:h-12 sm:p-2 ${
+                className={`relative flex flex-col items-start justify-start text-left text-base transition-all ${isLarge ? "h-24 border-0 border-b border-r border-slate-200 p-2 sm:h-28 sm:p-3 xl:h-[132px]" : "h-11 justify-between rounded-lg border p-1.5 sm:h-12 sm:p-2"} ${
                   isSelected
-                    ? "border-violet-600 bg-violet-600 text-white shadow-md shadow-violet-200"
+                    ? isLarge ? "bg-blue-50 text-blue-800" : "border-violet-600 bg-violet-600 text-white shadow-md shadow-violet-200"
                   : isTodayDate
-                    ? "border-violet-300 bg-violet-50 text-violet-800 shadow-sm"
+                    ? isLarge ? "bg-white text-slate-900" : "border-violet-300 bg-violet-50 text-violet-800 shadow-sm"
                   : isCurrentMonth
-                    ? "border-slate-100 bg-white text-slate-800 hover:-translate-y-0.5 hover:border-violet-200 hover:bg-violet-50/60 hover:shadow-sm"
-                    : "border-transparent bg-slate-50/60 text-slate-300"
+                    ? isLarge ? "bg-white text-slate-800 hover:bg-blue-50/40" : "border-slate-100 bg-white text-slate-800 hover:-translate-y-0.5 hover:border-violet-200 hover:bg-violet-50/60 hover:shadow-sm"
+                    : isLarge ? "bg-slate-50 text-slate-300" : "border-transparent bg-slate-50/60 text-slate-300"
                 }`}
               >
-                <span className={`font-bold ${isSelected ? "text-white" : ""}`}>
+                <span className={`font-bold ${isLarge ? "text-base" : ""} ${isSelected && !isLarge ? "text-white" : ""} ${isLarge && isTodayDate ? "rounded-full bg-blue-500 px-2 py-0.5 text-white" : ""}`}>
                   {day}
                 </span>
+                {isLarge && allEvents.filter((event) => event.date === dateKey).slice(0, 2).map((event) => (
+                  <span key={event.id} className={`mt-1 w-full truncate rounded px-1.5 py-0.5 text-left text-xs font-semibold ${EVENT_TYPE_META[event.type].bg} ${EVENT_TYPE_META[event.type].color}`}>
+                    {event.time ? `${event.time} ` : ""}{event.title}
+                  </span>
+                ))}
+                {isLarge && count > 2 && <span className="mt-1 text-xs font-semibold text-slate-500">+{count - 2} more</span>}
                 {hasEvents && (
-                  <span className={`h-2 w-2 rounded-full ${isSelected ? "bg-white" : "bg-violet-500"}`} />
+                  !isLarge && <span className={`h-2 w-2 rounded-full ${isSelected ? "bg-white" : "bg-violet-500"}`} />
                 )}
               </button>
             );

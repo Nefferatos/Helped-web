@@ -155,6 +155,15 @@ export const getMaidPhotoPreviewUrl = (maid: Pick<MaidProfile, "referenceCode" |
   return `/api/maids/${encodeURIComponent(maid.referenceCode)}/photo-preview${query}`;
 };
 
+export const getMaidPhotoCardUrl = (maid: Pick<MaidProfile, "referenceCode" | "agencyId" | "updatedAt">) => {
+  if (!maid.referenceCode) return "";
+  const params = new URLSearchParams();
+  if (maid.agencyId != null) params.set("agencyId", String(maid.agencyId));
+  if (maid.updatedAt) params.set("v", maid.updatedAt);
+  const queryString = params.toString();
+  return `/api/maids/${encodeURIComponent(maid.referenceCode)}/photo-card${queryString ? `?${queryString}` : ""}`;
+};
+
 export const getPortraitPhoto = (maid: MaidProfile) =>
   maid.photoPortraitDataUrls?.[0] || getPrimaryPhoto(maid);
 

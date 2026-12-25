@@ -6085,7 +6085,7 @@ const sendEmailViaResend = async (
 };
 
 const createInterviewCalendarAttachment = (interview: {
-  id: string; scheduledAt: string; durationMinutes: number; mode: string; meetingUrl: string | null;
+  id: string; scheduledAt: string; durationMinutes: number; mode: string; meetingUrl: string | null; interviewDetails?: string;
 }): ResendEmailAttachment => {
   const startMs = Date.parse(interview.scheduledAt);
   const safeDuration = Number.isFinite(interview.durationMinutes) && interview.durationMinutes > 0
@@ -6096,6 +6096,7 @@ const createInterviewCalendarAttachment = (interview: {
   const description = [
     `Interview format: ${interview.mode.replace(/_/g, " ")}`,
     interview.meetingUrl ? `Meeting link: ${interview.meetingUrl}` : "Contact At The Agency for joining details.",
+    interview.interviewDetails?.trim() ? `Interview details: ${interview.interviewDetails.trim()}` : "",
   ].join("\\n");
   const stamp = new Date().toISOString();
   const ics = [
@@ -6105,6 +6106,7 @@ const createInterviewCalendarAttachment = (interview: {
     `DTSTART:${toIcsDate(startMs)}`, `DTEND:${toIcsDate(startMs + safeDuration * 60_000)}`,
     `SEQUENCE:${Math.floor(Date.now() / 1000)}`,
     "SUMMARY:Interview with At The Agency", `DESCRIPTION:${escapeIcsText(description)}`,
+    ...(interview.mode === "in_person" && interview.interviewDetails?.trim() ? [`LOCATION:${escapeIcsText(interview.interviewDetails.trim())}`] : []),
     ...(interview.meetingUrl ? [`URL:${interview.meetingUrl}`] : []),
     "STATUS:CONFIRMED", "END:VEVENT", "END:VCALENDAR", "",
   ].join("\r\n");
@@ -10229,6 +10231,48 @@ app.get(
       headers: {
         "content-type": "image/webp",
         "cache-control": "public, max-age=3600, stale-while-revalidate=86400",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  }),
+);
+
+// Agency interview cards need a clear portrait. Keep the sharper image behind
+// agency authentication; the public catalogue endpoint above remains blurred.
+app.get(
+  "/api/maids/:referenceCode/photo-card",
+  requireAgencyAdminAuth,
+  safeApi(async (c) => {
+    const referenceCode = normalizeReferenceCode(c.req.param("referenceCode"));
+    const agencyId = Number(c.req.query("agencyId"));
+    const admin = c.get("agencyAdmin") as { agencyId?: number; role?: string } | undefined;
+    if (!admin || (admin.role !== "SUPER_ADMIN" && Number(admin.agencyId) !== agencyId)) {
+      return c.json({ error: "Forbidden" }, 403);
+    }
+
+    const config = getSupabaseAppDataConfig(c.env);
+    let maid: MaidRecord | null = null;
+    if (config) {
+      maid = isNormalizedSupabaseEnabled(c.env)
+        ? await getMaidFromSupabaseNormalized(config, referenceCode, { agencyId, isPublic: true })
+        : await getPublicMaidWithPhotoFromSupabaseAppView(config, referenceCode, agencyId);
+    }
+    if (!maid) {
+      const data = await loadData(c.env, { readOnly: true });
+      maid = data.maids.find((item) => item.referenceCode === referenceCode && item.isPublic && item.agencyId === agencyId) ?? null;
+    }
+    if (!maid?.isPublic || maid.agencyId !== agencyId) return c.json({ error: "Maid photo unavailable" }, 404);
+
+    const source = getMaidPreviewSource(maid, 0);
+    if (!source) return c.json({ error: "Maid photo unavailable" }, 404);
+    const photo = await fetch(source, {
+      cf: { image: { width: 240, height: 300, quality: 82, format: "webp", fit: "cover" } },
+    } as RequestInit);
+    if (!photo.ok || !photo.body) return c.json({ error: "Maid photo unavailable" }, 404);
+    return new Response(photo.body, {
+      headers: {
+        "content-type": "image/webp",
+        "cache-control": "private, max-age=300",
         "x-content-type-options": "nosniff",
       },
     });
@@ -24288,13 +24332,13 @@ const sendEmployerInterviewInvitation = safeApi(async (c) => {
   const interviewId = toTrimmedString(c.req.param("interviewId"));
   const maidInterview = c.req.path.startsWith("/api/operations-board/maid-interviews/");
   const params = new URLSearchParams({
-    select: "id,application_id,maid_reference_code,agency_id,scheduled_at,duration_minutes,mode,meeting_url,status,employer_name,employer_email,employer_contact_verified_at,employer_invitation_sent_at",
+    select: "id,application_id,maid_reference_code,agency_id,scheduled_at,duration_minutes,mode,meeting_url,interview_details,status,employer_name,employer_email,employer_contact_verified_at,employer_invitation_sent_at",
     id: "eq." + interviewId, agency_id: "eq." + admin.agencyId, limit: "1",
   });
   const readResponse = await fetch(config.baseUrl + "/rest/v1/interviews?" + params, { headers: supabaseHeaders(config, { accept: "application/json" }) });
   if (!readResponse.ok) throw new Error("Unable to load interview (" + readResponse.status + "): " + await readSupabaseError(readResponse));
   const [interview] = await readResponse.json() as Array<{
-    id: string; application_id: string | null; maid_reference_code: string | null; agency_id: number; scheduled_at: string; duration_minutes: number; mode: string; meeting_url: string | null; status: string;
+    id: string; application_id: string | null; maid_reference_code: string | null; agency_id: number; scheduled_at: string; duration_minutes: number; mode: string; meeting_url: string | null; interview_details: string; status: string;
     employer_name: string; employer_email: string; employer_contact_verified_at: string | null; employer_invitation_sent_at: string | null;
   }>;
   if (!interview) return c.json({ error: "Interview was not found" }, 404);
@@ -24325,14 +24369,15 @@ const sendEmployerInterviewInvitation = safeApi(async (c) => {
   if (!tokenSaveResponse.ok) throw new Error("Unable to prepare employer confirmation link (" + tokenSaveResponse.status + "): " + await readSupabaseError(tokenSaveResponse));
   const when = new Intl.DateTimeFormat("en-SG", { timeZone: "Asia/Singapore", dateStyle: "full", timeStyle: "short" }).format(new Date(interview.scheduled_at));
   const greeting = interview.employer_name ? "Hello " + interview.employer_name : "Hello";
-  const meeting = interview.meeting_url ? "\nMeeting link: " + interview.meeting_url : "\nThe agency will share joining details separately.";
+  const meeting = interview.meeting_url ? "\nMeeting link: " + interview.meeting_url : "";
+  const modeDetails = interview.interview_details ? "\nInterview details: " + interview.interview_details : "";
   const confirmationUrl = new URL("/api/ats/public/employer-interview-confirmation", c.req.url);
   confirmationUrl.searchParams.set("token", confirmationToken);
-  const text = greeting + ",\n\nYou are invited to an interview scheduled for " + when + " (Singapore time).\nFormat: " + interview.mode.replace(/_/g, " ") + meeting + "\n\nConfirm attendance securely: " + confirmationUrl.toString() + "\nThis link expires seven days after the scheduled interview time. Contact the agency if you need to change the time.\n\nAt The Agency";
+  const text = greeting + ",\n\nYou are invited to an interview scheduled for " + when + " (Singapore time).\nFormat: " + interview.mode.replace(/_/g, " ") + meeting + modeDetails + "\n\nConfirm attendance securely: " + confirmationUrl.toString() + "\nThis link expires seven days after the scheduled interview time. Contact the agency if you need to change the time.\n\nAt The Agency";
   const idempotencyKey = "interview:" + interview.id + ":employer-invitation:" + confirmationTokenHash;
   const calendarAttachment = createInterviewCalendarAttachment({
     id: interview.id, scheduledAt: interview.scheduled_at, durationMinutes: interview.duration_minutes,
-    mode: interview.mode, meetingUrl: interview.meeting_url,
+    mode: interview.mode, meetingUrl: interview.meeting_url, interviewDetails: interview.interview_details,
   });
   const result = await sendEmailViaResend(c.env, interview.employer_email, "Interview invitation", text, idempotencyKey, undefined, [calendarAttachment]);
   if (!result.ok) {
@@ -24403,7 +24448,7 @@ app.get("/api/operations-board/maid-interviews", requireAgencyAdminAuth, canRevi
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   try {
     const interviews = await fetchSupabaseTableRows<Record<string, unknown>>(config, "interviews", {
-      select: "id,maid_reference_code,scheduled_at,duration_minutes,mode,meeting_url,status,notes,candidate_name,candidate_email,candidate_whatsapp,candidate_invitation_sent_at,outcome,employer_name,employer_email,employer_contact_verified_at,employer_invitation_sent_at,employer_confirmed_at,applicant_confirmed_at,created_at,updated_at",
+      select: "id,maid_reference_code,scheduled_at,duration_minutes,mode,meeting_url,interview_details,status,notes,candidate_name,candidate_email,candidate_whatsapp,candidate_invitation_sent_at,outcome,employer_name,employer_phone,employer_email,employer_contact_verified_at,employer_invitation_sent_at,employer_confirmed_at,applicant_confirmed_at,created_at,updated_at",
       filters: { agency_id: admin.agencyId },
       orderBy: "scheduled_at.desc",
       limit: 500,
@@ -24483,16 +24528,18 @@ app.post("/api/operations-board/maid-interviews", requireAgencyAdminAuth, canMan
   if (!config) return c.json({ error: "Maid interview scheduling requires Supabase storage" }, 503);
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const body = await parseBody<{
-    maidReferenceCode?: unknown; scheduledAt?: unknown; mode?: unknown; meetingUrl?: unknown; candidateEmail?: unknown; candidateWhatsApp?: unknown; notes?: unknown;
-    employerName?: unknown; employerEmail?: unknown; employerContactVerified?: unknown;
+    maidReferenceCode?: unknown; scheduledAt?: unknown; mode?: unknown; meetingUrl?: unknown; interviewDetails?: unknown; candidateEmail?: unknown; candidateWhatsApp?: unknown; notes?: unknown;
+    employerName?: unknown; employerPhone?: unknown; employerEmail?: unknown; employerContactVerified?: unknown;
   }>(c.req.raw);
   const maidReferenceCode = toTrimmedString(body?.maidReferenceCode);
   const scheduledAt = toTrimmedString(body?.scheduledAt);
   const mode = toTrimmedString(body?.mode) || "video";
   const meetingUrl = toTrimmedString(body?.meetingUrl);
+  const interviewDetails = toTrimmedString(body?.interviewDetails).slice(0, 500);
   const candidateEmail = normalizeEmail(toTrimmedString(body?.candidateEmail));
   const candidateWhatsApp = toTrimmedString(body?.candidateWhatsApp).slice(0, 40);
   const employerName = toTrimmedString(body?.employerName).slice(0, 120);
+  const employerPhone = toTrimmedString(body?.employerPhone).slice(0, 40);
   const employerEmail = normalizeEmail(toTrimmedString(body?.employerEmail));
   const employerContactVerified = body?.employerContactVerified === true;
   if (!maidReferenceCode) return c.json({ error: "Select a maid profile" }, 400);
@@ -24500,9 +24547,11 @@ app.post("/api/operations-board/maid-interviews", requireAgencyAdminAuth, canMan
   if (Date.parse(scheduledAt) <= Date.now()) return c.json({ error: "Choose an interview time in the future" }, 400);
   if (!["video", "phone", "in_person"].includes(mode)) return c.json({ error: "Interview mode must be video, phone, or in_person" }, 400);
   if (meetingUrl && !/^https:\/\/\S+$/i.test(meetingUrl)) return c.json({ error: "Meeting link must use HTTPS" }, 400);
+  if (mode !== "video" && !interviewDetails) return c.json({ error: mode === "phone" ? "Add the phone call instructions" : "Add the office address" }, 400);
   if (candidateEmail && !isEmailLike(candidateEmail)) return c.json({ error: "Enter a valid maid email address" }, 400);
   if (candidateWhatsApp && !/^\+?[\d\s().-]{8,24}$/.test(candidateWhatsApp)) return c.json({ error: "Enter a valid WhatsApp number with country code" }, 400);
-  if ((employerName || employerEmail) && (!isEmailLike(employerEmail) || !employerContactVerified)) {
+  if (employerPhone && !/^\+?[\d\s().-]{8,24}$/.test(employerPhone)) return c.json({ error: "Enter a valid employer phone number" }, 400);
+  if (employerEmail && (!isEmailLike(employerEmail) || !employerContactVerified)) {
     return c.json({ error: "Verify the employer participant email before saving it" }, 400);
   }
 
@@ -24511,7 +24560,7 @@ app.post("/api/operations-board/maid-interviews", requireAgencyAdminAuth, canMan
   if (!maid) return c.json({ error: "Maid profile was not found for this agency" }, 404);
   if (maid.isPublic !== true) return c.json({ error: "Only maid profiles on the public list can be scheduled for an interview" }, 409);
 
-  const response = await fetch(`${config.baseUrl}/rest/v1/interviews?select=id,maid_reference_code,scheduled_at,duration_minutes,mode,meeting_url,status,notes,candidate_name,candidate_email,candidate_whatsapp,candidate_invitation_sent_at,outcome,employer_name,employer_email,employer_contact_verified_at,employer_invitation_sent_at,employer_confirmed_at,applicant_confirmed_at,created_at,updated_at`, {
+  const response = await fetch(`${config.baseUrl}/rest/v1/interviews?select=id,maid_reference_code,scheduled_at,duration_minutes,mode,meeting_url,interview_details,status,notes,candidate_name,candidate_email,candidate_whatsapp,candidate_invitation_sent_at,outcome,employer_name,employer_phone,employer_email,employer_contact_verified_at,employer_invitation_sent_at,employer_confirmed_at,applicant_confirmed_at,created_at,updated_at`, {
     method: "POST",
     headers: supabaseHeaders(config, { "content-type": "application/json", prefer: "return=representation" }),
     body: JSON.stringify({
@@ -24523,12 +24572,14 @@ app.post("/api/operations-board/maid-interviews", requireAgencyAdminAuth, canMan
       duration_minutes: 30,
       mode,
       meeting_url: meetingUrl || null,
+      interview_details: interviewDetails,
       status: "SCHEDULED",
       notes: toTrimmedString(body?.notes).slice(0, 4000),
       candidate_name: maid.fullName,
       candidate_email: candidateEmail,
       candidate_whatsapp: candidateWhatsApp,
       employer_name: employerName,
+      employer_phone: employerPhone,
       employer_email: employerEmail,
       employer_contact_verified_at: employerContactVerified ? now() : null,
       reminders_enabled: false,
@@ -24579,13 +24630,13 @@ app.patch("/api/operations-board/maid-interviews/:interviewId", requireAgencyAdm
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const interviewId = toTrimmedString(c.req.param("interviewId"));
   const body = await parseBody<{
-    scheduledAt?: unknown; mode?: unknown; status?: unknown; notes?: unknown; outcome?: unknown; candidateEmail?: unknown; candidateWhatsApp?: unknown; meetingUrl?: unknown;
-    employerName?: unknown; employerEmail?: unknown; employerContactVerified?: unknown;
+    scheduledAt?: unknown; mode?: unknown; status?: unknown; notes?: unknown; outcome?: unknown; candidateEmail?: unknown; candidateWhatsApp?: unknown; meetingUrl?: unknown; interviewDetails?: unknown;
+    employerName?: unknown; employerPhone?: unknown; employerEmail?: unknown; employerContactVerified?: unknown;
   }>(c.req.raw);
   const filters = new URLSearchParams({
     id: `eq.${interviewId}`,
     agency_id: `eq.${admin.agencyId}`,
-    select: "id,maid_reference_code,candidate_email,candidate_whatsapp,employer_name,employer_email,employer_contact_verified_at",
+    select: "id,maid_reference_code,mode,interview_details,candidate_email,candidate_whatsapp,employer_name,employer_phone,employer_email,employer_contact_verified_at",
     limit: "1",
   });
   const readResponse = await fetch(`${config.baseUrl}/rest/v1/interviews?${filters}`, {
@@ -24593,7 +24644,7 @@ app.patch("/api/operations-board/maid-interviews/:interviewId", requireAgencyAdm
   });
   if (!readResponse.ok) throw new Error(`Unable to load maid interview (${readResponse.status}): ${await readSupabaseError(readResponse)}`);
   const [existing] = await readResponse.json() as Array<{
-    id: string; maid_reference_code: string | null; candidate_email: string | null; candidate_whatsapp: string | null; employer_name: string; employer_email: string;
+    id: string; maid_reference_code: string | null; mode: string; interview_details: string; candidate_email: string | null; candidate_whatsapp: string | null; employer_name: string; employer_phone: string; employer_email: string;
     employer_contact_verified_at: string | null;
   }>;
   if (!existing?.maid_reference_code) return c.json({ error: "Maid interview was not found" }, 404);
@@ -24628,6 +24679,10 @@ app.patch("/api/operations-board/maid-interviews/:interviewId", requireAgencyAdm
     if (!["video", "phone", "in_person"].includes(mode)) return c.json({ error: "Interview mode must be video, phone, or in_person" }, 400);
     patch.mode = mode;
   }
+  const effectiveMode = body?.mode === undefined ? existing.mode : toTrimmedString(body.mode);
+  const interviewDetails = body?.interviewDetails === undefined ? toTrimmedString(existing.interview_details) : toTrimmedString(body.interviewDetails).slice(0, 500);
+  if (effectiveMode !== "video" && !interviewDetails) return c.json({ error: effectiveMode === "phone" ? "Add the phone call instructions" : "Add the office address" }, 400);
+  if (body?.interviewDetails !== undefined) patch.interview_details = interviewDetails;
   if (body?.status !== undefined) {
     const status = toTrimmedString(body.status).toUpperCase();
     if (!interviewLifecycleStatuses.has(status)) return c.json({ error: "Choose a valid interview status" }, 400);
@@ -24653,30 +24708,37 @@ app.patch("/api/operations-board/maid-interviews/:interviewId", requireAgencyAdm
     }
     patch.candidate_email = candidateEmail;
   }
-  if (body?.employerName !== undefined || body?.employerEmail !== undefined || body?.employerContactVerified !== undefined) {
+  if (body?.employerName !== undefined || body?.employerPhone !== undefined || body?.employerEmail !== undefined || body?.employerContactVerified !== undefined) {
     const employerName = body?.employerName === undefined ? toTrimmedString(existing.employer_name) : toTrimmedString(body.employerName).slice(0, 120);
+    const employerPhone = body?.employerPhone === undefined ? toTrimmedString(existing.employer_phone) : toTrimmedString(body.employerPhone).slice(0, 40);
     const employerEmail = body?.employerEmail === undefined ? normalizeEmail(toTrimmedString(existing.employer_email)) : normalizeEmail(toTrimmedString(body.employerEmail));
     const employerContactVerified = body?.employerContactVerified === undefined
       ? Boolean(existing.employer_contact_verified_at)
       : body.employerContactVerified === true;
-    if ((employerName || employerEmail) && (!isEmailLike(employerEmail) || !employerContactVerified)) {
-      return c.json({ error: "Verify the employer participant email before saving it" }, 400);
+    const employerEmailChanged = employerEmail !== normalizeEmail(toTrimmedString(existing.employer_email));
+    if (employerEmail && !isEmailLike(employerEmail)) {
+      return c.json({ error: "Enter a valid employer email address" }, 400);
     }
-    if (employerEmail !== normalizeEmail(toTrimmedString(existing.employer_email))) {
+    if (employerEmailChanged && employerEmail && !employerContactVerified) {
+      return c.json({ error: "Verify the employer participant email before saving a new email address" }, 400);
+    }
+    if (employerPhone && !/^\+?[\d\s().-]{8,24}$/.test(employerPhone)) return c.json({ error: "Enter a valid employer phone number" }, 400);
+    if (employerEmailChanged) {
       patch.employer_invitation_sent_at = null;
       patch.employer_confirmation_token_hash = null;
       patch.employer_confirmation_expires_at = null;
       patch.employer_confirmed_at = null;
     }
     patch.employer_name = employerName;
+    patch.employer_phone = employerPhone;
     patch.employer_email = employerEmail;
-    patch.employer_contact_verified_at = employerContactVerified ? existing.employer_contact_verified_at || now() : null;
+    patch.employer_contact_verified_at = employerContactVerified ? existing.employer_contact_verified_at || now() : employerEmailChanged ? null : existing.employer_contact_verified_at;
   }
   const updateParams = new URLSearchParams({
     id: `eq.${interviewId}`,
     agency_id: `eq.${admin.agencyId}`,
     maid_reference_code: `eq.${existing.maid_reference_code}`,
-    select: "id,maid_reference_code,scheduled_at,duration_minutes,mode,meeting_url,status,notes,candidate_name,candidate_email,candidate_invitation_sent_at,outcome,employer_name,employer_email,employer_contact_verified_at,employer_invitation_sent_at,employer_confirmed_at,applicant_confirmed_at,created_at,updated_at",
+    select: "id,maid_reference_code,scheduled_at,duration_minutes,mode,meeting_url,interview_details,status,notes,candidate_name,candidate_email,candidate_invitation_sent_at,outcome,employer_name,employer_phone,employer_email,employer_contact_verified_at,employer_invitation_sent_at,employer_confirmed_at,applicant_confirmed_at,created_at,updated_at",
   });
   const response = await fetch(`${config.baseUrl}/rest/v1/interviews?${updateParams}`, {
     method: "PATCH",
@@ -24713,7 +24775,7 @@ app.post("/api/operations-board/maid-interviews/:interviewId/invitation", requir
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const interviewId = toTrimmedString(c.req.param("interviewId"));
   const params = new URLSearchParams({
-    select: "id,maid_reference_code,scheduled_at,duration_minutes,mode,status,meeting_url,candidate_name,candidate_email,candidate_invitation_sent_at,calendar_event_id,calendar_event_url,calendar_sheet_row_number",
+    select: "id,maid_reference_code,scheduled_at,duration_minutes,mode,status,meeting_url,interview_details,candidate_name,candidate_email,candidate_invitation_sent_at,calendar_event_id,calendar_event_url,calendar_sheet_row_number",
     id: `eq.${interviewId}`,
     agency_id: `eq.${admin.agencyId}`,
     limit: "1",
@@ -24725,7 +24787,7 @@ app.post("/api/operations-board/maid-interviews/:interviewId/invitation", requir
     throw new Error(`Unable to load maid interview (${readResponse.status}): ${details}`);
   }
   const [interview] = await readResponse.json() as Array<{
-    id: string; maid_reference_code: string | null; scheduled_at: string; duration_minutes: number; mode: string; status: string; meeting_url: string | null;
+    id: string; maid_reference_code: string | null; scheduled_at: string; duration_minutes: number; mode: string; status: string; meeting_url: string | null; interview_details: string;
     candidate_name: string; candidate_email: string; candidate_invitation_sent_at: string | null; calendar_event_id: string | null; calendar_event_url: string | null; calendar_sheet_row_number: number | null;
   }>;
   if (!interview?.maid_reference_code) return c.json({ error: "Maid interview was not found" }, 404);
@@ -24762,13 +24824,14 @@ app.post("/api/operations-board/maid-interviews/:interviewId/invitation", requir
           position: "Domestic helper recruitment",
           type: "interview_invitation",
           subject: "Interview invitation",
-          body: `Dear ${interview.candidate_name},\n\nWe would like to invite you to an interview on ${scheduledDate} at ${scheduledTime} Singapore time. Interview format: ${interview.mode.replace(/_/g, " ")}.${interview.meeting_url ? `\nMeeting link: ${interview.meeting_url}` : ""}\n\nBest regards,\nAt The Agency`,
+          body: `Dear ${interview.candidate_name},\n\nWe would like to invite you to an interview on ${scheduledDate} at ${scheduledTime} Singapore time. Interview format: ${interview.mode.replace(/_/g, " ")}.${interview.meeting_url ? `\nMeeting link: ${interview.meeting_url}` : ""}${interview.interview_details ? `\nInterview details: ${interview.interview_details}` : ""}\n\nBest regards,\nAt The Agency`,
           scheduledAt: interview.scheduled_at,
           scheduledDate,
           scheduledTime,
           scheduledTime24,
           meetingUrl: interview.meeting_url || undefined,
           interviewMode: interview.mode,
+          interviewDetails: interview.interview_details || undefined,
           interviewId: interview.id,
           durationMinutes: interview.duration_minutes,
           calendarEventId: interview.calendar_event_id || undefined,
@@ -24810,10 +24873,10 @@ app.post("/api/operations-board/maid-interviews/:interviewId/invitation", requir
       return c.json({ error: "Configure MAKE_WEBHOOK_URL_INTERVIEW_PIPELINE or the agency email service to send maid invitations" }, 503);
     }
     deliveryPath = "resend_with_calendar_file";
-    const text = `Dear ${interview.candidate_name},\n\nYou are invited to an interview on ${scheduledDate} at ${scheduledTime} Singapore time. Interview format: ${interview.mode.replace(/_/g, " ")}.${meetingUrl ? `\nMeeting link: ${meetingUrl}` : "\nThe agency will share joining details separately."}\n\nA calendar file is attached so you can add this event to your calendar. Contact At The Agency if you need to change the time.\n\nAt The Agency`;
+    const text = `Dear ${interview.candidate_name},\n\nYou are invited to an interview on ${scheduledDate} at ${scheduledTime} Singapore time. Interview format: ${interview.mode.replace(/_/g, " ")}.${meetingUrl ? `\nMeeting link: ${meetingUrl}` : "\nThe agency will share joining details separately."}${interview.interview_details ? `\nInterview details: ${interview.interview_details}` : ""}\n\nA calendar file is attached so you can add this event to your calendar. Contact At The Agency if you need to change the time.\n\nAt The Agency`;
     const result = await sendEmailViaResend(c.env, interview.candidate_email, "Interview invitation", text,
       `interview:${interview.id}:maid-invitation:${interview.scheduled_at}`, undefined,
-      [createInterviewCalendarAttachment({ id: interview.id, scheduledAt: interview.scheduled_at, durationMinutes: interview.duration_minutes, mode: interview.mode, meetingUrl })]);
+      [createInterviewCalendarAttachment({ id: interview.id, scheduledAt: interview.scheduled_at, durationMinutes: interview.duration_minutes, mode: interview.mode, meetingUrl, interviewDetails: interview.interview_details })]);
     if (!result.ok) return c.json({ error: result.error === "RESEND_NOT_CONFIGURED" ? "Configure the agency email service before sending maid invitations" : "The maid interview invitation could not be sent" }, 502);
   }
   const sentAt = now();
