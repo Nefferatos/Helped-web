@@ -10055,8 +10055,8 @@ app.delete(
   }),
 );
 
-const publicMaidPhotoPreviewUrl = (maid: Pick<MaidRecord, "referenceCode" | "agencyId">, photoIndex = 0) =>
-  `/api/maids/${encodeURIComponent(maid.referenceCode)}/photo-preview?agencyId=${maid.agencyId}&photo=${photoIndex}&v=3`;
+const publicMaidPhotoPreviewUrl = (maid: Pick<MaidRecord, "referenceCode" | "agencyId" | "updatedAt">, photoIndex = 0) =>
+  `/api/maids/${encodeURIComponent(maid.referenceCode)}/photo-preview?agencyId=${maid.agencyId}&photo=${photoIndex}&v=${encodeURIComponent(String(maid.updatedAt || "3"))}`;
 
 const withPublicMaidPhotoPreviews = <T extends MaidRecord>(maids: T[]): T[] =>
   maids.map((maid) => {
@@ -36156,7 +36156,10 @@ const runDailyWhatsAppAiAutopilot = async (env: Bindings) => {
       const recentlyMessaged = new Set(recentRows.map((row) => String(row.contact_id ?? "")).filter(Boolean));
       const reservationRows = await (await whatsappMarketingDb(env, `whatsapp_marketing_daily_reservations?select=contact_id&agency_id=eq.${agencyId}&local_date=eq.${localDate}&limit=50`)).json() as Array<{ contact_id: string }>;
       const reserved = new Set(reservationRows.map((row) => String(row.contact_id)));
-      const eligible = contacts.filter((contact) => Array.isArray(contact.tags) && !contact.tags.includes("Referral lead") && !recentlyMessaged.has(String(contact.id)) && !reserved.has(String(contact.id)) && whatsappPhone(contact.phone_number));
+      // A contact assigned a daily slot explicitly asked to receive this
+      // recurring batch. Do not apply the general seven-day cooldown to that
+      // reserved audience; still exclude anyone already reserved today.
+      const eligible = contacts.filter((contact) => Array.isArray(contact.tags) && !contact.tags.includes("Referral lead") && !reserved.has(String(contact.id)) && whatsappPhone(contact.phone_number));
       const remainingDailyCapacity = Math.max(0, 50 - reserved.size);
       const pinned = new Map<string, Array<Record<string, any>>>();
       for (const slot of remainingSlots) {
@@ -36164,7 +36167,10 @@ const runDailyWhatsAppAiAutopilot = async (env: Bindings) => {
         pinned.set(slotKey, eligible.filter((contact) => contact.preferred_daily_broadcast_slot === slotKey).slice(0, 10));
       }
       const pinnedIds = new Set([...pinned.values()].flat().map((contact) => String(contact.id)));
-      const flexible = eligible.filter((contact) => !contact.preferred_daily_broadcast_slot && !pinnedIds.has(String(contact.id)));
+      // Contacts without a pinned slot remain subject to the seven-day
+      // anti-repeat cooldown. Pinned contacts are handled only at their exact
+      // selected slot above.
+      const flexible = eligible.filter((contact) => !contact.preferred_daily_broadcast_slot && !pinnedIds.has(String(contact.id)) && !recentlyMessaged.has(String(contact.id)));
       const scheduledGroups: Array<{ slotHour: number; variantIndex: number; contacts: Array<Record<string, any>> }> = [];
       let flexibleIndex = 0;
       let allocated = 0;

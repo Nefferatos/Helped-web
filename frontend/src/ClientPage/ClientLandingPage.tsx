@@ -1683,7 +1683,10 @@ const LandingMaidPhoto = ({ maid, preview, isLoggedIn, token }: {
   const [loadedPhoto, setLoadedPhoto] = useState<{ token: string; url: string } | null>(null);
   const [failed, setFailed] = useState(false);
   const authenticatedPhoto = token && loadedPhoto?.token === token ? loadedPhoto.url : null;
-  const previewUrl = getMaidPhotoPreviewUrl(maid) || preview;
+  // The public API URL carries the actual populated photo slot and a version
+  // query. Keep it ahead of the slot-0 fallback so profiles with an empty first
+  // slot still display the photo saved in a later slot.
+  const previewUrl = preview || getMaidPhotoPreviewUrl(maid);
 
   useEffect(() => {
     if (!isLoggedIn || !token || !maid.referenceCode) {

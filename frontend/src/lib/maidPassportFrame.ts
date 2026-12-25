@@ -14,6 +14,7 @@ export const PASSPORT_BACKGROUNDS = [
   { id: "filipino-new", label: "FILIPINO-NEW", color: "#000000" },
   { id: "ex-kuwait", label: "EX-KUWAIT", color: "#58439D" },
   { id: "ex-taiwan", label: "EX-TAIWAN", color: "#3A3A70" },
+  { id: "naga-new", label: "NAGA - NEW", color: "#111111" },
 ] as const;
 
 export type PassportBgId = typeof PASSPORT_BACKGROUNDS[number]["id"];
@@ -42,6 +43,7 @@ export const resolveApplicantPassportFrame = (input: {
     [/\bdarjeeling\b/, "darjeeling-new"],
     [/\bassam\b/, "assam-new"],
     [/\barunachal(?: pradesh)?\b/, "arunachal-new"],
+    [/\bnagaland\b|\bnaga\b/, "naga-new"],
     [/\bpunjab\b|\bpunjabi\b/, "punjabi-maid"],
   ];
   const placeMatch = placeRules.find(([pattern]) => pattern.test(birthplace));

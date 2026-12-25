@@ -1103,6 +1103,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
   // ── Data prep ────────────────────────────────────────────────────────────
   const introduction      = maid.introduction as Record<string, unknown>;
   const skillsPreferences = maid.skillsPreferences as Record<string, unknown>;
+  const fdwIntake = (skillsPreferences?.fdwIntake as Record<string, unknown>) || {};
   const otherInformation  = (skillsPreferences?.otherInformation as Record<string, boolean>) || {};
   const workAreaNotes     = (skillsPreferences?.workAreaNotes as Record<string, string>) || {};
 
@@ -1242,6 +1243,21 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
   // Match the agency edit form's legacy defaults when older records do not
   // contain these fields yet (siblings defaults to 0 and monthly off-days to 2).
   const displaySiblingCount = firstMaidField([rawMaidFields, introduction, agencyContact, skillsPreferences], ["numberOfSiblings", "number_of_siblings", "siblings", "siblingCount", "Number of Siblings"]) || "0";
+  const siblingBreakdown = [
+    fdwIntake.numberOfBrothers !== undefined && fdwIntake.numberOfBrothers !== "" ? `${fdwIntake.numberOfBrothers} brothers` : "",
+    fdwIntake.numberOfSisters !== undefined && fdwIntake.numberOfSisters !== "" ? `${fdwIntake.numberOfSisters} sisters` : "",
+  ].filter(Boolean).join(", ");
+  const displaySiblings = siblingBreakdown ? `${displaySiblingCount} (${siblingBreakdown})` : displaySiblingCount;
+  const additionalFdwRows: Array<[string, string]> = [
+    ["Rank in the family", String(fdwIntake.familyBirthOrder ?? "").trim()],
+    ["Can work in a landed house?", String(fdwIntake.canWorkInLandedHouse ?? "").trim()],
+    ["Can work for an Indian family?", String(fdwIntake.canWorkForIndianFamily ?? "").trim()],
+    ["Can work for a vegetarian family?", String(fdwIntake.canWorkForVegetarianFamily ?? "").trim()],
+    ["Willing to work for a two-year contract?", String(fdwIntake.willingTwoYearContract ?? "").trim()],
+    ["Children's ages when joining a Singapore household", String(fdwIntake.sgExperienceChildrenAgesAtJoining ?? "").trim()],
+    ["Singapore household background", String(fdwIntake.sgExperienceFamilyType ?? "").trim()],
+    ["Singapore household food preference", String(fdwIntake.sgExperienceFoodType ?? "").trim()],
+  ].filter(([, value]) => value.length > 0);
   const offDaysRaw = firstMaidField([skillsPreferences, introduction, agencyContact, rawMaidFields], [
     "offDaysPerMonth", "off_days_per_month", "restDaysPerMonth", "restDayPreference", "offDays", "restDays", "Number of off-days per month", "Rest Days per Month",
   ]) || "2";
@@ -1396,7 +1412,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
                     <ProfileFact label="Place of birth" value={placeOfBirthDisplay ? placeOfBirthDisplay.toUpperCase() : "—"} />
                     <ProfileFact label="Height & weight" value={`${Number(maid.height) > 0 ? `${maid.height} cm` : "—"} · ${Number(maid.weight) > 0 ? `${maid.weight} kg` : "—"}`} />
                     <ProfileFact label="Children" value={String(maid.numberOfChildren ?? "—")} />
-                    <ProfileFact label="Siblings" value={displaySiblingCount} />
+                    <ProfileFact label="Siblings (total)" value={displaySiblings} />
                     <ProfileFact label="Off-days" value={offDaysDisplay} />
                   </div>
                   {!isLoggedIn && <div className="mt-4 rounded-xl border border-sky-100 bg-sky-50 p-4 text-base text-sky-900">Sign in as an employer to view the full profile and contact options. <Link to="/employer-login" className="font-semibold underline">Employer login</Link></div>}
@@ -1598,6 +1614,17 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
               })}
             </div>
           </section>
+
+          {additionalFdwRows.length > 0 && (
+            <section className={`rounded-2xl border border-slate-100 bg-white p-4 text-black shadow-sm sm:p-5 ${!isLoggedIn ? "select-none blur-sm" : ""}`}>
+              <SectionHeader>Additional FDW Intake Details</SectionHeader>
+              <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                {additionalFdwRows.map(([label, value]) => (
+                  <ProfileFact key={label} label={label} value={value} />
+                ))}
+              </div>
+            </section>
+          )}
 
           {/* Maid Skills */}
           <section className={`rounded-2xl border border-slate-100 bg-white p-5 text-black shadow-sm sm:p-6 ${!isLoggedIn ? "select-none blur-sm" : ""}`}>

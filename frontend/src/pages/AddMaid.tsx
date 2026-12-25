@@ -195,7 +195,7 @@ const buildAtsPrefill = ({
   if (languageNames.length > 0) workAreaNotes["Language abilities (spoken)"] = languageNames.join(", ");
   if (asPositiveNumber(profile.petCareExperience)) workAreaNotes["Other Skill"] = `Pet care: ${asTrimmedString(profile.petCareExperience) || String(profile.petCareExperience)} years`;
 
-  const workAreas = {
+  const workAreas: Record<string, Record<string, unknown>> = {
     ...(buildWorkAreaConfig(childcareYears) ? { "Care of infants/children": buildWorkAreaConfig(childcareYears) } : {}),
     ...(buildWorkAreaConfig(elderlyYears) ? { "Care of elderly": buildWorkAreaConfig(elderlyYears) } : {}),
     ...(buildWorkAreaConfig(disabledYears) ? { "Care of disabled": buildWorkAreaConfig(disabledYears) } : {}),
@@ -203,6 +203,57 @@ const buildAtsPrefill = ({
     ...(buildWorkAreaConfig("", cookingSkills) ? { Cooking: buildWorkAreaConfig("", cookingSkills) } : {}),
     ...(buildWorkAreaConfig("", languageNames.join(", ")) ? { "Language abilities (spoken)": buildWorkAreaConfig("", languageNames.join(", ")) } : {}),
   };
+  const yesNo = (value: unknown): boolean | undefined => {
+    const normalized = asTrimmedString(value).toLowerCase();
+    if (["yes", "true", "1"].includes(normalized)) return true;
+    if (["no", "false", "0"].includes(normalized)) return false;
+    return undefined;
+  };
+  const setWillingAnswer = (area: string, answer: boolean | undefined) => {
+    if (answer === undefined) return;
+    const existing = workAreas[area];
+    workAreas[area] = {
+      ...(existing || { experience: false, yearsOfExperience: "", note: "", evaluation: "N.A." }),
+      willing: answer,
+    };
+  };
+  const careChildrenAnswer = [yesNo(fdw.canCareInfants), yesNo(fdw.canCareYoungChildren)].includes(true)
+    ? true
+    : [yesNo(fdw.canCareInfants), yesNo(fdw.canCareYoungChildren)].includes(false)
+      ? false
+      : undefined;
+  setWillingAnswer("Care of infants/children", careChildrenAnswer);
+  setWillingAnswer("Care of elderly", yesNo(fdw.canCareElderly));
+  setWillingAnswer("Care of disabled", yesNo(fdw.canCareDisabled));
+  setWillingAnswer("General housework", yesNo(fdw.canDoHousework));
+  setWillingAnswer("Cooking", yesNo(fdw.canCook));
+
+  const otherInformation: Record<string, boolean> = {};
+  const canCareDogs = yesNo(fdw.canCareDogs);
+  const canWashCar = yesNo(fdw.canWashCar);
+  if (canCareDogs !== undefined) otherInformation["Able to care for dog/cat?"] = canCareDogs;
+  if (canWashCar !== undefined) otherInformation["Willing to wash car?"] = canWashCar;
+  const illnessAnswerLabels: Record<string, string> = {
+    mentalIllness: "(I) Mental illness",
+    epilepsy: "(II) Epilepsy",
+    asthma: "(III) Asthma",
+    diabetes: "(IV) Diabetes",
+    hypertension: "(V) Hypertension",
+    tuberculosis: "(VI) Tuberculosis",
+    heartDisease: "(VII) Heart disease",
+    malaria: "(VIII) Malaria",
+    operations: "(IX) Operations",
+  };
+  const submittedIllnesses = fdw.pastIllnesses && typeof fdw.pastIllnesses === "object" && !Array.isArray(fdw.pastIllnesses)
+    ? fdw.pastIllnesses as Record<string, unknown>
+    : {};
+  const pastIllnesses: Record<string, boolean> = {};
+  Object.entries(illnessAnswerLabels).forEach(([key, label]) => {
+    const answer = yesNo(submittedIllnesses[key]);
+    if (answer !== undefined) pastIllnesses[label] = answer;
+  });
+  const textIllnesses = buildPastIllnessesFromText(fdw.medicalConditions) as Record<string, boolean> | undefined;
+  const mappedPastIllnesses = Object.keys(pastIllnesses).length > 0 ? pastIllnesses : textIllnesses;
 
   const workHistory = Array.isArray(profile.workHistory) ? profile.workHistory as Array<Record<string, unknown>> : [];
   const employmentHistory = workHistory.map((row) => ({
@@ -277,12 +328,14 @@ const buildAtsPrefill = ({
       physicalDisabilities: firstNonEmptyString(queryValue("physicalDisabilities"), fdw.physicalDisabilities),
       dietaryRestrictions: firstNonEmptyString(queryValue("dietaryRestrictions"), fdw.dietaryRestrictions),
       foodHandlingPreferences: foodPreference,
+      otherIllnesses: firstNonEmptyString(fdw.otherIllnesses),
       otherRemarks: firstNonEmptyString(combinedRemarks, asTrimmedString(fdw.medicalConditions)),
-      pastIllnesses: buildPastIllnessesFromText(fdw.medicalConditions),
+      pastIllnesses: mappedPastIllnesses,
     },
     skillsPreferences: {
       offDaysPerMonth: firstNonEmptyString(queryValue("offDaysPerMonth"), fdw.offDaysPerMonth, fdw.restDayPreference),
       sgExperience: fdw.workedInSingapore === true || asTrimmedString(fdw.workedInSingapore).toLowerCase() === "yes",
+      otherInformation,
       fdwIntake: {
         numberOfBrothers: firstNonEmptyString(fdw.numberOfBrothers),
         numberOfSisters: firstNonEmptyString(fdw.numberOfSisters),
@@ -2784,10 +2837,10 @@ const ProfileTab = memo(({ formData, setFormData, onSave, isSaving, onUploadPhot
           />
 
           <FormRow2Col
-            left={<Field label="Number of Brothers"><StyledInput type="number" min="0" value={String(((formData.skillsPreferences as Record<string, unknown>)?.fdwIntake as Record<string, unknown>)?.numberOfBrothers || "")} onChange={(e) => setFormData((p) => { const ps = (p.skillsPreferences as Record<string, unknown>) || {}; const intake = (ps.fdwIntake as Record<string, unknown>) || {}; return { ...p, skillsPreferences: { ...ps, fdwIntake: { ...intake, numberOfBrothers: e.target.value } } }; })} /></Field>}
-            right={<Field label="Number of Sisters"><StyledInput type="number" min="0" value={String(((formData.skillsPreferences as Record<string, unknown>)?.fdwIntake as Record<string, unknown>)?.numberOfSisters || "")} onChange={(e) => setFormData((p) => { const ps = (p.skillsPreferences as Record<string, unknown>) || {}; const intake = (ps.fdwIntake as Record<string, unknown>) || {}; return { ...p, skillsPreferences: { ...ps, fdwIntake: { ...intake, numberOfSisters: e.target.value } } }; })} /></Field>}
+            left={<Field label="Number of Brothers"><StyledInput type="number" min="0" value={String(((formData.skillsPreferences as Record<string, unknown>)?.fdwIntake as Record<string, unknown>)?.numberOfBrothers ?? "")} onChange={(e) => setFormData((p) => { const ps = (p.skillsPreferences as Record<string, unknown>) || {}; const intake = (ps.fdwIntake as Record<string, unknown>) || {}; return { ...p, skillsPreferences: { ...ps, fdwIntake: { ...intake, numberOfBrothers: e.target.value } } }; })} /></Field>}
+            right={<Field label="Number of Sisters"><StyledInput type="number" min="0" value={String(((formData.skillsPreferences as Record<string, unknown>)?.fdwIntake as Record<string, unknown>)?.numberOfSisters ?? "")} onChange={(e) => setFormData((p) => { const ps = (p.skillsPreferences as Record<string, unknown>) || {}; const intake = (ps.fdwIntake as Record<string, unknown>) || {}; return { ...p, skillsPreferences: { ...ps, fdwIntake: { ...intake, numberOfSisters: e.target.value } } }; })} /></Field>}
           />
-          <Field label="Rank in the family"><StyledInput value={String(((formData.skillsPreferences as Record<string, unknown>)?.fdwIntake as Record<string, unknown>)?.familyBirthOrder || "")} onChange={(e) => setFormData((p) => { const ps = (p.skillsPreferences as Record<string, unknown>) || {}; const intake = (ps.fdwIntake as Record<string, unknown>) || {}; return { ...p, skillsPreferences: { ...ps, fdwIntake: { ...intake, familyBirthOrder: e.target.value } } }; })} placeholder="e.g. 2nd of 5" /></Field>
+          <Field label="Rank in the family"><StyledInput value={String(((formData.skillsPreferences as Record<string, unknown>)?.fdwIntake as Record<string, unknown>)?.familyBirthOrder ?? "")} onChange={(e) => setFormData((p) => { const ps = (p.skillsPreferences as Record<string, unknown>) || {}; const intake = (ps.fdwIntake as Record<string, unknown>) || {}; return { ...p, skillsPreferences: { ...ps, fdwIntake: { ...intake, familyBirthOrder: e.target.value } } }; })} placeholder="e.g. 2nd of 5" /></Field>
 
           <FormRow2Col
             left={

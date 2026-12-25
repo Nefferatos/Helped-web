@@ -5,6 +5,7 @@ import { readSafeJson } from "@/lib/safeJson";
 import { normalizeAgencyDisplayName } from "@/lib/agencyDisplayName";
 import AgencyOperationsCenterPage from "@/pages/AgencyOperationsCenterPage";
 import RecruiterCalendar from "@/components/RecruiterCalendar";
+import WebsiteAiSimulator from "@/components/ai/WebsiteAiSimulator";
 import "./home-dashboard.css";
 
 type ActivityData = { maids: Array<{ createdAt?: string; isPublic?: boolean }>; applicants: Array<{ appliedAt?: string; createdAt?: string }>; enquiries: Array<{ createdAt?: string }>; contracts: Array<{ createdAt?: string }> };
@@ -150,6 +151,7 @@ const HomePage = () => {
     <section className="dash-full-operations dash-panel" aria-label="Operations Center">
       <AgencyOperationsCenterPage embedded />
     </section>
+    <WebsiteAiSimulator />
     <section className="dash-panel" aria-label="Recruiter calendar">
       <RecruiterCalendar />
     </section>

@@ -145,9 +145,13 @@ export const getPrimaryPhoto = (maid: MaidProfile) =>
 
 // Public, cached and intentionally blurred photo used as an instant placeholder
 // while employer-only originals are fetched and decoded.
-export const getMaidPhotoPreviewUrl = (maid: Pick<MaidProfile, "referenceCode" | "agencyId">) => {
+export const getMaidPhotoPreviewUrl = (maid: Pick<MaidProfile, "referenceCode" | "agencyId" | "updatedAt">) => {
   if (!maid.referenceCode) return "";
-  const query = maid.agencyId == null ? "" : `?agencyId=${encodeURIComponent(String(maid.agencyId))}`;
+  const params = new URLSearchParams();
+  if (maid.agencyId != null) params.set("agencyId", String(maid.agencyId));
+  if (maid.updatedAt) params.set("v", maid.updatedAt);
+  const queryString = params.toString();
+  const query = queryString ? `?${queryString}` : "";
   return `/api/maids/${encodeURIComponent(maid.referenceCode)}/photo-preview${query}`;
 };
 

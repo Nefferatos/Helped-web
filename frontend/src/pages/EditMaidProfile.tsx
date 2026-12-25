@@ -141,6 +141,7 @@ type SkillsPreferencesForm = {
   referredBy: string;
   evaluationMethods: string[];
   sgExperience?: boolean;
+  fdwIntake: Record<string, unknown>;
 };
 
 type WorkAreaFormItem = {
@@ -267,6 +268,9 @@ const toSkillsPreferences = (value: unknown): SkillsPreferencesForm => {
       ? (obj.evaluationMethods as unknown[]).filter((i): i is string => typeof i === "string")
       : [],
     sgExperience: typeof obj.sgExperience === "boolean" ? obj.sgExperience : undefined,
+    fdwIntake: obj.fdwIntake && typeof obj.fdwIntake === "object" && !Array.isArray(obj.fdwIntake)
+      ? { ...(obj.fdwIntake as Record<string, unknown>) }
+      : {},
   };
 };
 
@@ -1135,6 +1139,13 @@ const ProfileTab = ({ form, setForm, onSave, onSaveAndClose, isSaving }: TabProp
             }
           />
 
+          <SectionHeader>Family Background</SectionHeader>
+          <FormRow2Col
+            left={<Field label="Number of Brothers"><StyledInput type="number" min="0" value={String(form.skillsPreferences.fdwIntake.numberOfBrothers ?? "")} onChange={(event) => setForm((current) => current ? { ...current, skillsPreferences: { ...current.skillsPreferences, fdwIntake: { ...current.skillsPreferences.fdwIntake, numberOfBrothers: event.target.value } } } : current)} /></Field>}
+            right={<Field label="Number of Sisters"><StyledInput type="number" min="0" value={String(form.skillsPreferences.fdwIntake.numberOfSisters ?? "")} onChange={(event) => setForm((current) => current ? { ...current, skillsPreferences: { ...current.skillsPreferences, fdwIntake: { ...current.skillsPreferences.fdwIntake, numberOfSisters: event.target.value } } } : current)} /></Field>}
+          />
+          <Field label="Rank in the family"><StyledInput value={String(form.skillsPreferences.fdwIntake.familyBirthOrder ?? "")} onChange={(event) => setForm((current) => current ? { ...current, skillsPreferences: { ...current.skillsPreferences, fdwIntake: { ...current.skillsPreferences.fdwIntake, familyBirthOrder: event.target.value } } } : current)} placeholder="e.g. 2nd of 5" /></Field>
+
           <FormRow2Col
             left={
               <Field label="Number of Children">
@@ -1573,6 +1584,15 @@ const SkillsTab = ({ form, setForm, onSave, onSaveAndClose, isSaving }: TabProps
         : prev,
     );
 
+  const setFdwIntakeField = (key: string, value: string) =>
+    setForm((prev) => prev ? {
+      ...prev,
+      skillsPreferences: {
+        ...prev.skillsPreferences,
+        fdwIntake: { ...prev.skillsPreferences.fdwIntake, [key]: value },
+      },
+    } : prev);
+
   return (
     <TabCard>
       <h3 className="text-xl font-bold text-slate-800">(B) Maid's Skills</h3>
@@ -1736,6 +1756,35 @@ const SkillsTab = ({ form, setForm, onSave, onSaveAndClose, isSaving }: TabProps
           </tbody>
         </table>
       </div>
+
+      <section>
+        <SectionHeader>Additional FDW Intake Details</SectionHeader>
+        <div className="grid gap-4 rounded-xl border border-slate-100 bg-slate-50 p-4 sm:grid-cols-2">
+          {([
+            ["canWorkInLandedHouse", "Can work in a landed house?"],
+            ["canWorkForIndianFamily", "Can work for an Indian family?"],
+            ["canWorkForVegetarianFamily", "Can work for a vegetarian family?"],
+            ["willingTwoYearContract", "Willing to work for a two-year contract?"],
+          ] as const).map(([key, label]) => (
+            <Field key={key} label={label}>
+              <StyledSelect
+                options={[{ value: "", label: "Select" }, "Yes", "No"]}
+                value={String(form.skillsPreferences.fdwIntake[key] ?? "")}
+                onChange={(event) => setFdwIntakeField(key, event.target.value)}
+              />
+            </Field>
+          ))}
+          <Field label="Children's ages when joining a Singapore household">
+            <StyledInput value={String(form.skillsPreferences.fdwIntake.sgExperienceChildrenAgesAtJoining ?? "")} onChange={(event) => setFdwIntakeField("sgExperienceChildrenAgesAtJoining", event.target.value)} />
+          </Field>
+          <Field label="Singapore household background">
+            <StyledInput value={String(form.skillsPreferences.fdwIntake.sgExperienceFamilyType ?? "")} onChange={(event) => setFdwIntakeField("sgExperienceFamilyType", event.target.value)} placeholder="e.g. Indian or other" />
+          </Field>
+          <Field label="Singapore household food preference">
+            <StyledInput value={String(form.skillsPreferences.fdwIntake.sgExperienceFoodType ?? "")} onChange={(event) => setFdwIntakeField("sgExperienceFoodType", event.target.value)} placeholder="e.g. Vegetarian or non-vegetarian" />
+          </Field>
+        </div>
+      </section>
 
       <SaveButtons onSave={onSave} onSaveAndClose={onSaveAndClose} isSaving={isSaving} />
     </TabCard>

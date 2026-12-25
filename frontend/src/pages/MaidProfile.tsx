@@ -726,6 +726,7 @@ const MaidProfilePage = () => {
   const agencyContact = maid.agencyContact as Record<string, unknown>;
   const introduction = maid.introduction as Record<string, unknown>;
   const skillsPreferences = maid.skillsPreferences as Record<string, unknown>;
+  const fdwIntake = (skillsPreferences.fdwIntake as Record<string, unknown>) || {};
   const otherInformation = (skillsPreferences.otherInformation as Record<string, boolean>) || {};
   const workAreaNotes = (skillsPreferences.workAreaNotes as Record<string, string>) || {};
   const pastIllnesses = (introduction.pastIllnesses as Record<string, boolean>) || {};
@@ -901,7 +902,10 @@ const MaidProfilePage = () => {
     ["Religion", maid.religion],
     ["Marital Status", maid.maritalStatus],
     ["Children", String(maid.numberOfChildren)],
-    ["Siblings", String(maid.numberOfSiblings)],
+    ["Siblings (total)", String(maid.numberOfSiblings)],
+    ["Brothers", String(fdwIntake.numberOfBrothers ?? "N/A")],
+    ["Sisters", String(fdwIntake.numberOfSisters ?? "N/A")],
+    ["Rank in family", String(fdwIntake.familyBirthOrder ?? "N/A")],
     ["Home Address", maid.homeAddress],
     ["Repatriation Airport", maid.airportRepatriation],
     ["Education", maid.educationLevel],
@@ -933,6 +937,16 @@ const MaidProfilePage = () => {
     ["Maid Loan", String(introduction.maidLoan || "N/A")],
     ["Private Info", String(skillsPreferences.privateInfo || "N/A")],
   ];
+
+  const additionalFdwRows: Array<[string, string]> = [
+    ["Landed house", String(fdwIntake.canWorkInLandedHouse ?? "")],
+    ["Indian family", String(fdwIntake.canWorkForIndianFamily ?? "")],
+    ["Vegetarian family", String(fdwIntake.canWorkForVegetarianFamily ?? "")],
+    ["Two-year contract", String(fdwIntake.willingTwoYearContract ?? "")],
+    ["Children's ages when joining in Singapore", String(fdwIntake.sgExperienceChildrenAgesAtJoining ?? "")],
+    ["Singapore household background", String(fdwIntake.sgExperienceFamilyType ?? "")],
+    ["Singapore household food preference", String(fdwIntake.sgExperienceFoodType ?? "")],
+  ].filter(([, value]) => value.trim());
 
   /* ── nav link styles ── */
   const navLink = "text-blue-700 underline text-sm font-medium cursor-pointer hover:text-blue-900 transition-colors whitespace-nowrap";
@@ -1281,6 +1295,15 @@ const MaidProfilePage = () => {
         </div>
 
         {/* ── Skills Table ── */}
+        {additionalFdwRows.length > 0 && (
+          <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden mb-5">
+            <SectionHeader>Additional FDW Intake Details</SectionHeader>
+            <div className="grid grid-cols-[minmax(160px,0.45fr)_minmax(0,1fr)] p-4">
+              {additionalFdwRows.map(([label, value]) => <KVRow key={label} label={label} value={value} />)}
+            </div>
+          </div>
+        )}
+
         <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden mb-5">
           <SectionHeader>Maid Skills</SectionHeader>
           <div className="overflow-x-auto">

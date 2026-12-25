@@ -127,6 +127,7 @@ const MaidProfileFullView = () => {
   }, [maid?.referenceCode]);
 
   const skillsPreferences = useMemo(() => (maid?.skillsPreferences as Record<string, unknown>) || {}, [maid]);
+  const fdwIntake = (skillsPreferences.fdwIntake as Record<string, unknown>) || {};
   const introduction = useMemo(() => (maid?.introduction as Record<string, unknown>) || {}, [maid]);
   const agencyContact = useMemo(() => (maid?.agencyContact as Record<string, unknown>) || {}, [maid]);
   const otherLanguages = useMemo(() => {
@@ -158,6 +159,15 @@ const MaidProfileFullView = () => {
   const workAreasMap = (maid.workAreas as Record<string, unknown>) || {};
   const workAreas = workAreaOrder.map((area) => [area, ((workAreasMap[area] as Record<string, unknown>) || {})] as const);
   const employment = Array.isArray(maid.employmentHistory) ? maid.employmentHistory : [];
+  const additionalFdwRows: Array<[string, string]> = [
+    ["Can work in a landed house?", String(fdwIntake.canWorkInLandedHouse ?? "")],
+    ["Can work for an Indian family?", String(fdwIntake.canWorkForIndianFamily ?? "")],
+    ["Can work for a vegetarian family?", String(fdwIntake.canWorkForVegetarianFamily ?? "")],
+    ["Willing to work for a two-year contract?", String(fdwIntake.willingTwoYearContract ?? "")],
+    ["Children's ages when joining a Singapore household", String(fdwIntake.sgExperienceChildrenAgesAtJoining ?? "")],
+    ["Singapore household background", String(fdwIntake.sgExperienceFamilyType ?? "")],
+    ["Singapore household food preference", String(fdwIntake.sgExperienceFoodType ?? "")],
+  ].filter(([, value]) => value.trim());
 
   return (
     <div className="page-container">
@@ -194,7 +204,10 @@ const MaidProfileFullView = () => {
         <Row label="Education" value={maid.educationLevel ?? ""} />
         <Row label="Religion" value={maid.religion ?? ""} />
         <Row label="Marital Status" value={maid.maritalStatus ?? ""} />
-        <Row label="Number of Siblings" value={String(maid.numberOfSiblings)} />
+        <Row label="Number of Siblings (total)" value={String(maid.numberOfSiblings)} />
+        <Row label="Number of Brothers" value={String(fdwIntake.numberOfBrothers ?? "")} />
+        <Row label="Number of Sisters" value={String(fdwIntake.numberOfSisters ?? "")} />
+        <Row label="Rank in the Family" value={String(fdwIntake.familyBirthOrder ?? "")} />
         <Row label="Number of Children" value={String(maid.numberOfChildren)} />
         <Row label="Ages of Children" value={String(introduction.agesOfChildren || "")} />
         <Row label="Present Salary ($)" value={String(introduction.presentSalary || "")} />
@@ -207,6 +220,13 @@ const MaidProfileFullView = () => {
         <Row label="Status" value={String(maid.status || "available")} />
         <Row label="Public" value={String(Boolean(maid.isPublic))} />
         <Row label="Video Link" value={String(maid.videoDataUrl || "")} />
+
+        {additionalFdwRows.length > 0 && (
+          <>
+            <SectionHeader title="Additional FDW Intake Details" />
+            {additionalFdwRows.map(([label, value]) => <Row key={label} label={label} value={value} />)}
+          </>
+        )}
 
         <SubHeader title="Photos" />
         <div className="border-b px-4 py-3">

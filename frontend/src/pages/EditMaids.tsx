@@ -1498,13 +1498,18 @@ const EditMaids = () => {
 
       clearMaidPageCache();
       startTransition(() => {
+        // After a visibility change, take the user to the matching list so
+        // hidden maids remain easy to find and can be published again. The
+        // Public Maids / Hidden Maids switch stays available on either list.
+        setView(makePublic ? "public" : "hidden");
+        setPage(1);
         setListRefreshKey((value) => value + 1);
       });
 
       if (isBulk) {
-        if (movedToTop) toast.success(makePublic ? "Selected maids published at the top of the public list" : "Selected maids hidden");
+        if (movedToTop) toast.success(makePublic ? "Selected maids published at the top of the public list" : "Selected maids moved to Hidden Maids");
       } else {
-        if (movedToTop) toast.success(makePublic ? "Maid published at the top of the public list" : "Maid hidden");
+        if (movedToTop) toast.success(makePublic ? "Maid published at the top of the public list" : "Maid moved to Hidden Maids");
       }
     });
   };
