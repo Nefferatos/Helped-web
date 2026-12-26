@@ -55,6 +55,7 @@ export type WorkPermitApplication = {
   sourcePdfStorageRef: string;
   generatedPdfStorageRef: string;
   sourceTemplateVersion: number;
+  fillablePdfValues?: Record<string, string | boolean>;
   fieldSources: Record<string, WorkPermitValueSource>;
   fieldsNeedingReview: string[];
   createdAt: string;

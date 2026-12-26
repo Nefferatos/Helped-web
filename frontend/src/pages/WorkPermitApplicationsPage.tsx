@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { FileDown, FilePlus2, FileUp, Printer, Mail, MessageCircle, Save, Search, Eye, AlertTriangle, X } from "lucide-react";
 import { toast } from "@/components/ui/sonner";
 import { getAgencyAdminAuthHeaders, getStoredAgencyAdmin } from "@/lib/agencyAdminAuth";
@@ -27,7 +27,12 @@ const mapPerson = (source: Record<string, unknown> = {}) => ({
   occupation: textValue(source.occupation ?? source.job), company: textValue(source.company), email: textValue(source.email),
 });
 
+const WorkPermitPdfEditor = lazy(() => import("@/components/WorkPermitPdfEditor"));
+
 export default function WorkPermitApplicationsPage() {
+  const [downloadingId, setDownloadingId] = useState("");
+  const [editingPdf, setEditingPdf] = useState(false);
+  const [pdfRow, setPdfRow] = useState<ApiRow | null>(null);
   const [rows, setRows] = useState<ApiRow[]>([]);
   const [current, setCurrent] = useState<WorkPermitApplication | null>(null);
   const [recordId, setRecordId] = useState("");
@@ -136,6 +141,80 @@ export default function WorkPermitApplicationsPage() {
   const checkbox = (label: string, path: string) => <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={Boolean(path.split(".").reduce((v: unknown, key) => (v as Record<string, unknown>)?.[key], current as unknown))} onChange={e => update(path, e.target.checked)} />{label}</label>;
   const personFields = (prefix: "employer" | "spouse") => <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{field("Full name", `${prefix}.fullName`)}{field("Gender", `${prefix}.gender`)}{field("NRIC / FIN", `${prefix}.nricFin`)}{select("Residential status", `${prefix}.residentialStatus`, [["", "Select"], ["SINGAPOREAN", "Singaporean"], ["PR", "Permanent Resident"], ["EMPLOYMENT_PASS", "Employment Pass"], ["OTHER", "Other"]])}{field("Other pass type", `${prefix}.otherPassType`)}{field("Passport number", `${prefix}.passportNumber`)}{field("Passport expiry", `${prefix}.passportExpiryDate`, "date")}{field("Nationality", `${prefix}.nationality`)}{prefix === "employer" && field("Residential address", `${prefix}.address`)}{field("Date of birth", `${prefix}.dateOfBirth`, "date")}{prefix === "employer" && field("Home telephone", `${prefix}.homeTelephone`)}{field("Mobile telephone", `${prefix}.mobileTelephone`)}{field("Job / occupation", `${prefix}.occupation`)}{field("Company", `${prefix}.company`)}{field("Email", `${prefix}.email`, "email")}</div>;
 
+  const closePdf = () => {
+    setEditingPdf(false);
+    setPdfRow(null);
+  };
+  const savePdf = async (reference: string, values: Map<string, string | boolean>, source?: File) => {
+    const previous = pdfRow?.application_data ?? blankWorkPermitApplication(Number(admin.agencyId || 1));
+    const selected = ["New", "Additional", "Replacement"].filter(key => values.get(key));
+    const applicationData = {
+      ...previous,
+      applicationReference: reference,
+      employer: { ...previous.employer, fullName: textValue(values.get("Employer name")) },
+      maid: { ...previous.maid, fullName: textValue(values.get("Maid name")) },
+      applicationType: selected.length === 1 ? selected[0].toUpperCase() + "_MAID" : "UNANSWERED",
+      fillablePdfValues: Object.fromEntries(values),
+    };
+    const payload = {
+      applicationReference: reference, applicationData, version: pdfRow?.version, status: previous.status,
+      employerId: previous.employerReference, maidId: previous.maidReference, placementId: previous.placementId,
+    };
+    const path = "/api/work-permit-applications";
+    let result: { application: ApiRow };
+    if (pdfRow) {
+      result = await api(path + "/" + encodeURIComponent(pdfRow.id), {
+        method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
+      });
+    } else {
+      if (!source) throw Error("Choose a source PDF before saving.");
+      const form = new FormData();
+      form.append("payload", JSON.stringify(payload));
+      form.append("source", source, "work-permit-source.pdf");
+      result = await api(path, { method: "POST", body: form });
+    }
+    const saved = result.application;
+    setRows(old => [saved, ...old.filter(row => row.id !== saved.id)]);
+    setQuery("");
+    setStatusFilter("ALL");
+    setPage(1);
+    closePdf();
+    toast.success("Work Permit draft saved");
+  };
+  const downloadFillable = async (row: ApiRow) => {
+    setDownloadingId(row.id);
+    try {
+      const { downloadSavedDraft } = await import("@/lib/workPermitEditablePdf");
+      await downloadSavedDraft({
+        id: row.id, reference: row.application_reference, values: row.application_data.fillablePdfValues,
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not download the saved draft.");
+    } finally {
+      setDownloadingId("");
+    }
+  };
+  const openApplication = (row: ApiRow) => {
+    if (row.application_data.fillablePdfValues) {
+      setPdfRow(row);
+      setEditingPdf(true);
+      return;
+    }
+    setSourceFile(null);
+    setSourceFieldInventory([]);
+    setPreviewKind("");
+    setPreviewUrl("");
+    setRecordId(row.id);
+    setCurrent(row.application_data);
+    setReview([]);
+  };
+  if (editingPdf) return (
+    <Suspense fallback={<p className="p-6">Loading PDF editor...</p>}>
+      <WorkPermitPdfEditor onClose={closePdf} onSave={savePdf}
+        saved={pdfRow ? { id: pdfRow.id, reference: pdfRow.application_reference, values: pdfRow.application_data.fillablePdfValues } : undefined} />
+    </Suspense>
+  );
+
   if (current) return <main className="mx-auto max-w-7xl space-y-4 p-4 md:p-6">
     <div className="flex flex-wrap items-start justify-between gap-3"><div><button onClick={() => { setCurrent(null); setReview([]); }} className="mb-2 text-sm text-blue-700">← Work Permit Applications</button><h1 className="text-2xl font-bold text-slate-900">{recordId ? "Edit Work Permit application" : "New Work Permit application"}</h1><p className="text-sm text-slate-500">Review all imported or autofilled information. PDF generation does not submit to MOM.</p></div><div className="flex flex-wrap gap-2"><label className="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm"><FileUp size={16}/>Import PDF<input type="file" accept="application/pdf" hidden onChange={e => { void importPdf(e.target.files?.[0]); e.target.value = ""; }}/></label><button onClick={previewPdf} className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm"><Eye size={16}/>Preview PDF</button><button onClick={() => void downloadPdf()} className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm"><FileDown size={16}/>Generate & Download</button>{recordId && <><button onClick={() => void downloadStoredPdf("source")} className="rounded-md border px-3 py-2 text-sm">Download source PDF</button><button onClick={() => void downloadStoredPdf("generated")} className="rounded-md border px-3 py-2 text-sm">Download saved PDF</button></>}<button onClick={printPdf} className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm"><Printer size={16}/>Print</button><button onClick={shareEmail} className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm"><Mail size={16}/>Email draft</button><button onClick={shareWhatsApp} className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm"><MessageCircle size={16}/>WhatsApp</button><button disabled={busy} onClick={() => void save()} className="inline-flex items-center gap-2 rounded-md bg-emerald-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"><Save size={16}/>{busy ? "Saving…" : "Save Draft"}</button></div></div>
     {!!review.length && <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm"><div className="flex items-center gap-2 font-semibold"><AlertTriangle size={17}/>Import review required</div><ul className="ml-5 list-disc">{review.map((item, i) => <li key={i}>{item}</li>)}</ul>{sourceFile && <p className="mt-1">Source: {sourceFile.name}. Imported signatures are never reused.</p>}</div>}
@@ -153,5 +232,11 @@ export default function WorkPermitApplicationsPage() {
     {previewUrl && previewKind === "generated" && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3"><div className="flex h-[92vh] w-full max-w-5xl flex-col rounded-lg bg-white p-3"><div className="flex justify-between pb-2"><strong>Work Permit PDF preview</strong><button onClick={() => { URL.revokeObjectURL(previewUrl); setPreviewUrl(""); setPreviewKind(""); }} aria-label="Close preview"><X/></button></div><iframe title="Work Permit PDF preview" src={previewUrl} className="min-h-0 flex-1"/></div></div>}
   </main>;
 
-  return <main className="mx-auto max-w-7xl space-y-4 p-4 md:p-6"><div className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-bold">Work Permit Applications</h1><p className="text-sm text-slate-500">Create an editable agency draft. Generating a PDF does not submit an application to MOM.</p></div><button onClick={createNew} className="inline-flex items-center gap-2 rounded-md bg-emerald-700 px-4 py-2 font-semibold text-white"><FilePlus2 size={18}/>Create Application</button></div><div className="flex flex-wrap gap-2 rounded-lg border bg-white p-3"><label className="flex min-w-60 flex-1 items-center gap-2 rounded border px-3"><Search size={16}/><input value={query} onChange={e => { setQuery(e.target.value); setPage(1); }} placeholder="Search reference, employer or maid" className="h-9 flex-1 outline-none"/></label><select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="rounded border px-3"><option value="ALL">All statuses</option>{["DRAFT", "READY_FOR_REVIEW", "READY_FOR_SUBMISSION"].map(s => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}</select><label className="inline-flex cursor-pointer items-center gap-2 rounded border px-3"><FileUp size={16}/>Import PDF<input type="file" accept="application/pdf" hidden onChange={e => { createNew(); void importPdf(e.target.files?.[0]); }}/></label></div><div className="overflow-x-auto rounded-lg border bg-white"><table className="w-full min-w-[900px] text-left text-sm"><thead className="bg-slate-100"><tr>{["Application reference", "Employer", "Maid", "Type", "Date required", "Created", "Status", "Updated", "Actions"].map(item => <th className="px-3 py-3 font-semibold" key={item}>{item}</th>)}</tr></thead><tbody>{paged.map(row => <tr key={row.id} className="border-t"><td className="px-3 py-3">{row.application_reference || "—"}</td><td className="px-3 py-3">{row.application_data.employer?.fullName || "—"}</td><td className="px-3 py-3">{row.application_data.maid?.fullName || "—"}</td><td className="px-3 py-3">{row.application_data.applicationType || "—"}</td><td className="px-3 py-3">{row.application_data.dateRequired || "—"}</td><td className="px-3 py-3">{new Date(row.created_at).toLocaleDateString()}</td><td className="px-3 py-3">{row.status.replace(/_/g, " ")}</td><td className="px-3 py-3">{new Date(row.updated_at).toLocaleDateString()}</td><td className="px-3 py-3"><button className="text-blue-700 underline" onClick={() => { setRecordId(row.id); setCurrent(row.application_data); setReview([]); }}>{"Open"}</button></td></tr>)}{!paged.length && <tr><td colSpan={9} className="px-3 py-12 text-center text-slate-500">No Work Permit applications yet</td></tr>}</tbody></table></div><div className="flex justify-between text-sm"><span>{filtered.length} applications</span><div className="space-x-3"><button disabled={page <= 1} onClick={() => setPage(p => p - 1)} className="disabled:opacity-30">Previous</button><span>Page {page} / {Math.max(1, Math.ceil(filtered.length / 12))}</span><button disabled={page >= Math.ceil(filtered.length / 12)} onClick={() => setPage(p => p + 1)} className="disabled:opacity-30">Next</button></div></div><p className="text-xs text-slate-500">PDF generation is currently a local download. Print and manual share actions appear after a PDF is generated.</p></main>;
+  return <main className="mx-auto max-w-7xl space-y-4 p-4 md:p-6"><div className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-bold">Work Permit Applications</h1><p className="text-sm text-slate-500">Create an editable agency draft. Generating a PDF does not submit an application to MOM.</p></div><button onClick={() => setEditingPdf(true)} className="ml-auto inline-flex items-center gap-2 rounded-md border border-emerald-700 bg-white px-4 py-2 font-semibold text-emerald-800"><FileUp size={18}/>Fillable PDF editor</button><button onClick={createNew} className="inline-flex items-center gap-2 rounded-md bg-emerald-700 px-4 py-2 font-semibold text-white"><FilePlus2 size={18}/>Create Application</button></div><div className="flex flex-wrap gap-2 rounded-lg border bg-white p-3"><label className="flex min-w-60 flex-1 items-center gap-2 rounded border px-3"><Search size={16}/><input value={query} onChange={e => { setQuery(e.target.value); setPage(1); }} placeholder="Search reference, employer or maid" className="h-9 flex-1 outline-none"/></label><select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="rounded border px-3"><option value="ALL">All statuses</option>{["DRAFT", "READY_FOR_REVIEW", "READY_FOR_SUBMISSION"].map(s => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}</select><label className="inline-flex cursor-pointer items-center gap-2 rounded border px-3"><FileUp size={16}/>Import PDF<input type="file" accept="application/pdf" hidden onChange={e => { createNew(); void importPdf(e.target.files?.[0]); }}/></label></div><div className="overflow-x-auto rounded-lg border bg-white"><table className="w-full min-w-[900px] text-left text-sm"><thead className="bg-slate-100"><tr>{["Application reference", "Employer", "Maid", "Type", "Date required", "Created", "Status", "Updated", "Actions"].map(item => <th className="px-3 py-3 font-semibold" key={item}>{item}</th>)}</tr></thead><tbody>{paged.map(row => <tr key={row.id} className="border-t"><td className="px-3 py-3">{row.application_reference || "—"}</td><td className="px-3 py-3">{row.application_data.employer?.fullName || "—"}</td><td className="px-3 py-3">{row.application_data.maid?.fullName || "—"}</td><td className="px-3 py-3">{row.application_data.applicationType || "—"}</td><td className="px-3 py-3">{row.application_data.dateRequired || "—"}</td><td className="px-3 py-3">{new Date(row.created_at).toLocaleDateString()}</td><td className="px-3 py-3">{row.status.replace(/_/g, " ")}</td><td className="px-3 py-3">{new Date(row.updated_at).toLocaleDateString()}</td><td className="px-3 py-3"><button className="text-blue-700 underline" onClick={() => openApplication(row)}>Open</button>
+    {row.application_data.fillablePdfValues && (
+      <button className="ml-3 text-blue-700 underline disabled:opacity-50" disabled={!!downloadingId}
+        onClick={() => void downloadFillable(row)}>
+        {downloadingId === row.id ? "Preparing..." : "Download"}
+      </button>
+    )}</td></tr>)}{!paged.length && <tr><td colSpan={9} className="px-3 py-12 text-center text-slate-500">No Work Permit applications yet</td></tr>}</tbody></table></div><div className="flex justify-between text-sm"><span>{filtered.length} applications</span><div className="space-x-3"><button disabled={page <= 1} onClick={() => setPage(p => p - 1)} className="disabled:opacity-30">Previous</button><span>Page {page} / {Math.max(1, Math.ceil(filtered.length / 12))}</span><button disabled={page >= Math.ceil(filtered.length / 12)} onClick={() => setPage(p => p + 1)} className="disabled:opacity-30">Next</button></div></div><p className="text-xs text-slate-500">PDF generation is currently a local download. Print and manual share actions appear after a PDF is generated.</p></main>;
 }

@@ -17732,7 +17732,21 @@ app.post("/api/work-permit-applications", requireAgencyAdminAuth, canManageAgenc
   const config = getSupabaseAppDataConfig(c.env);
   if (!config) return c.json({ error: "Work Permit applications require Supabase" }, 503);
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
-  const body = await parseBody<Record<string, unknown>>(c.req.raw);
+  // A fillable draft needs its source to reopen. Store it before inserting
+  // the row so a failed upload cannot leave an unusable application.
+  const multipart = c.req.header("content-type")?.startsWith("multipart/form-data");
+  const form = multipart ? await c.req.raw.formData().catch(() => null) : null;
+  const source = form?.get("source");
+  let body: Record<string, unknown> | null;
+  if (multipart) {
+    if (!(source instanceof File) || source.type !== "application/pdf" || !source.size || source.size > 10 * 1024 * 1024) {
+      return c.json({ error: "Choose a PDF under 10 MB" }, 400);
+    }
+    try { body = JSON.parse(String(form?.get("payload"))); }
+    catch { return c.json({ error: "Invalid application data" }, 400); }
+  } else {
+    body = await parseBody<Record<string, unknown>>(c.req.raw);
+  }
   if (!body || !body.applicationData || typeof body.applicationData !== "object" || Array.isArray(body.applicationData)) return c.json({ error: "Application data is required" }, 400);
   const status = toTrimmedString(body.status || "DRAFT").toUpperCase();
   if (!validWorkPermitStatuses.has(status) || status === "SUBMITTED_TO_MOM") return c.json({ error: "Use the MOM tracker to record an actual submission" }, 400);
@@ -17743,8 +17757,14 @@ app.post("/api/work-permit-applications", requireAgencyAdminAuth, canManageAgenc
   const actor = toTrimmedString(admin.username) || toTrimmedString(admin.email) || "Agency staff";
   const timestamp = now();
   const applicationId = crypto.randomUUID();
+  const storage = getExternalSyncStorageConfig(c.env);
+  if (multipart && !storage) return c.json({ error: "Private Work Permit document storage is not configured" }, 503);
+  const uploaded = storage && source instanceof File
+    ? await uploadOperationFileToPrivateStorage(storage, source, admin.agencyId, "work-permit-applications")
+    : null;
   const row = {
     id: applicationId, agency_id: admin.agencyId,
+    source_pdf_storage_ref: uploaded?.storageRef ?? null,
     application_reference: toTrimmedString(body.applicationReference).slice(0, 120),
     employer_id: toTrimmedString(body.employerId) || null, maid_id: toTrimmedString(body.maidId) || null,
     placement_id: toTrimmedString(body.placementId) || null, status, version: 1,
@@ -17753,7 +17773,15 @@ app.post("/api/work-permit-applications", requireAgencyAdminAuth, canManageAgenc
   const response = await fetch(`${config.baseUrl}/rest/v1/work_permit_applications?select=${workPermitSelect}`, {
     method: "POST", headers: supabaseHeaders(config, { "content-type": "application/json", prefer: "return=representation" }), body: JSON.stringify([row]),
   });
-  if (!response.ok) throw new Error(`Unable to save Work Permit application (${response.status}): ${await readSupabaseError(response)}`);
+  if (!response.ok) {
+    if (uploaded && storage) {
+      await fetch(`${storage.baseUrl}/storage/v1/object/${encodeURIComponent(storage.bucket)}`, {
+        method: "DELETE", headers: supabaseStorageHeaders(storage, { "content-type": "application/json" }),
+        body: JSON.stringify({ prefixes: [uploaded.objectPath] }),
+      }).catch(() => undefined);
+    }
+    throw new Error(`Unable to save Work Permit application (${response.status}): ${await readSupabaseError(response)}`);
+  }
   const [application] = await response.json() as WorkPermitApplicationRow[];
   if (!application) return c.json({ error: "Application save was not confirmed" }, 502);
   return c.json({ application }, 201);
