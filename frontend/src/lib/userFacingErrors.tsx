@@ -87,6 +87,26 @@ export const getUserFacingError = (error: unknown): UserFacingErrorMessage => {
     };
   }
 
+  if (normalized.includes("pdf did not provide a maid name")) {
+    return {
+      kind: "validation",
+      title: "Maid name needs review",
+      description: "The other biodata fields were filled, but the maid's name was not clear enough to extract. Enter the full name in the Maid Name field, then save the profile.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
+  if (normalized.includes("pdf did not provide a reference code")) {
+    return {
+      kind: "validation",
+      title: "Reference code needs review",
+      description: "The biodata fields were filled, but no reference code was found. Enter a reference code before saving the profile.",
+      actionLabel: "Close",
+      icon: <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />,
+    };
+  }
+
   if (normalized.includes("testimonial") && normalized.includes("author") && normalized.includes("message") && /required|missing|enter/.test(normalized)) {
     return {
       kind: "validation",

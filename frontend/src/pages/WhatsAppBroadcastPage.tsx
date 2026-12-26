@@ -365,7 +365,15 @@ export default function WhatsAppBroadcastPage() {
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
       const launchCouldNotBeConfirmed = launch && (!message || /internal server error|request failed \(5\d\d\)|failed to fetch|networkerror/i.test(message));
-      toast.error(launchCouldNotBeConfirmed ? "Campaign launch could not be confirmed. Refresh Campaigns before retrying." : message || "Could not save campaign.");
+      const reservationConflict = /P0001|already has a WhatsApp broadcast reserved|already have a WhatsApp broadcast reserved/i.test(message);
+      const readableMessage = reservationConflict
+        ? recipients.length === 1
+          ? `${recipients[0].name || "This contact"} already has a WhatsApp broadcast reserved for that send date. Remove them from this campaign or choose a different date.`
+          : "One or more selected contacts already have a WhatsApp broadcast reserved for that send date. Remove them from this campaign or choose a different date."
+        : /WhatsApp marketing database request failed/i.test(message)
+          ? "The campaign could not be saved because the contact reservation check failed. Refresh the audience and try again."
+          : message || "Could not save campaign.";
+      toast.error(launchCouldNotBeConfirmed ? "Campaign launch could not be confirmed. Refresh Campaigns before retrying." : readableMessage);
       await refresh();
     }
     finally { setCampaignSaving(false); setMediaUploading(false); }

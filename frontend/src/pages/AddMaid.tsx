@@ -1459,6 +1459,8 @@ const AddMaid = () => {
     photoThumbnailDataUrls: formData.photoThumbnailDataUrls ?? [],
     photoPortraitDataUrls: formData.photoPortraitDataUrls ?? [],
     videoDataUrl: String(formData.videoDataUrl || "").trim(),
+    isPublic: Boolean(formData.hasPhoto || String(formData.photoDataUrl || "").trim()
+      || (Array.isArray(formData.photoDataUrls) && formData.photoDataUrls.some((photo) => typeof photo === "string" && photo.trim()))),
   }), [formData]);
 
   const doesReferenceCodeExist = useCallback(async (referenceCode: string) => {
@@ -1493,7 +1495,7 @@ const AddMaid = () => {
 
   const saveWithPayload = useCallback(async (
     payload: MaidProfile,
-    options?: { skipDuplicateCheck?: boolean },
+    options?: { skipDuplicateCheck?: boolean; afterSave?: () => Promise<void> },
   ) => {
     const shouldCreate = !isCreated;
 
@@ -1515,12 +1517,18 @@ const AddMaid = () => {
       authHeaders: getAgencyAdminAuthHeaders(),
     });
 
-    void promise.catch(() => undefined);
+    if (options?.afterSave) {
+      void promise.then(options.afterSave).catch((error) => {
+        toast.error(error instanceof Error ? error.message : "Maid profile saved, but the private source PDF could not be archived.");
+      });
+    } else {
+      void promise.catch(() => undefined);
+    }
 
     setDirty(false);
     navigate("/agencyadmin/edit-maids", {
       state: {
-        fromView: "public",
+        fromView: payload.isPublic === false ? "hidden" : "public",
         saveTaskId: taskId,
         newMaidReferenceCode: payload.referenceCode,
       },
@@ -1529,22 +1537,49 @@ const AddMaid = () => {
     return true;
   }, [buildUniqueReferenceCode, doesReferenceCodeExist, isCreated, navigate]);
 
-  const handlePdfAutoPublish = useCallback(async (filledProfile: MaidProfile) => {
+  const handlePdfAutofillSave = useCallback(async (filledProfile: MaidProfile, sourceFile: File) => {
+    const hasProfilePhoto = Boolean(
+      filledProfile.hasPhoto
+      || filledProfile.photoDataUrl?.trim()
+      || filledProfile.photoDataUrls?.some((photo) => typeof photo === "string" && photo.trim()),
+    );
     const payload: MaidProfile = {
       ...filledProfile,
       fullName: String(filledProfile.fullName || "").trim(),
       referenceCode: String(filledProfile.referenceCode || "").trim(),
-      isPublic: true,
+      isPublic: hasProfilePhoto,
     };
     if (!payload.fullName || !payload.referenceCode) {
-      toast.error("The PDF did not provide a maid name and reference code. Complete those fields before publishing.");
+      toast.error(!payload.fullName
+        ? "The PDF did not provide a maid name. The other fields were filled; enter the maid's full name before saving."
+        : "The PDF did not provide a reference code. Enter a reference code before saving the profile.");
       return;
     }
     try {
-      const saved = await saveWithPayload(payload);
-      if (saved) toast.success("AI-filled maid profile uploaded and published");
+      const saved = await saveWithPayload(payload, {
+        afterSave: async () => {
+          const isPdf = sourceFile.type === "application/pdf" || sourceFile.name.toLowerCase().endsWith(".pdf");
+          if (isPdf) {
+            const upload = new FormData();
+            upload.set("file", sourceFile);
+            const response = await fetch(`/api/maids/${encodeURIComponent(payload.referenceCode)}/private-biodata`, {
+              method: "POST",
+              headers: getAgencyAdminAuthHeaders(),
+              body: upload,
+            });
+            const result = await response.json().catch(() => ({})) as { error?: string };
+            if (!response.ok) {
+              toast.error(`Maid profile was saved, but the source PDF was not archived privately. ${result.error || "Please try uploading it again."}`);
+              return;
+            }
+          }
+          toast.success(isPdf
+            ? `Maid profile saved to ${hasProfilePhoto ? "Public" : "Hidden"}; source PDF saved privately for agency use`
+            : `AI-filled maid profile saved to ${hasProfilePhoto ? "Public" : "Hidden"}`);
+        },
+      });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not publish the AI-filled maid profile");
+      toast.error(error instanceof Error ? error.message : "Could not save the AI-filled maid profile");
     }
   }, [saveWithPayload]);
 
@@ -1676,7 +1711,7 @@ const AddMaid = () => {
         </div>
 
         {/* PDF Auto-fill Banner */}
-        <PdfAutofillBanner formData={formData} setFormData={setFormData} onAutoPublish={handlePdfAutoPublish} />
+        <PdfAutofillBanner formData={formData} setFormData={setFormData} onAutoPublish={handlePdfAutofillSave} />
 
         {/* Tab Navigation */}
         <div className="mb-0 flex gap-1 overflow-x-auto rounded-t-2xl border border-b-0 border-slate-200 bg-white p-2 shadow-sm">

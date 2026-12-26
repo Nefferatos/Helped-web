@@ -11020,6 +11020,59 @@ app.post(
   }),
 );
 
+app.post(
+  "/api/maids/:referenceCode/private-biodata",
+  requireAgencyAdminAuth,
+  safeApi(async (c) => {
+    const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+    const referenceCode = normalizeReferenceCode(c.req.param("referenceCode"));
+    if (!referenceCode) return c.json({ error: "Maid reference number is required" }, 400);
+
+    const formData = await c.req.raw.formData().catch(() => null);
+    if (!formData) return c.json({ error: "Choose the source PDF to upload" }, 400);
+    const file = formData.get("file");
+    if (!(file instanceof File) || !file.name.trim()) return c.json({ error: "Choose the source PDF to upload" }, 400);
+    if (file.size < 1 || file.size > 10 * 1024 * 1024) return c.json({ error: "The source PDF must be under 10 MB" }, 400);
+    if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) return c.json({ error: "Choose a PDF file" }, 400);
+    const header = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+    if (String.fromCharCode(...header) !== "%PDF-") return c.json({ error: "The uploaded PDF file is invalid" }, 400);
+
+    const appDataConfig = getSupabaseAppDataConfig(c.env);
+    const storage = getExternalSyncStorageConfig(c.env);
+    if (!appDataConfig || !storage) return c.json({ error: "Private document storage is not configured" }, 503);
+    const data = await loadData(c.env, { readOnly: true });
+    const maid = data.maids.find((item) => normalizeReferenceCode(item.referenceCode) === referenceCode
+      && (Number(item.agencyId) || 1) === admin.agencyId);
+    if (!maid) return c.json({ error: "Maid profile not found for this agency" }, 404);
+
+    const uploaded = await uploadOperationFileToPrivateStorage(storage, file, admin.agencyId, "maid-biodata");
+    const metadataResponse = await fetch(`${appDataConfig.baseUrl}/rest/v1/document_metadata?select=id,agency_id,entity_type,entity_id,category,original_name,mime_type,size_bytes,uploaded_by,created_at,employer_visible`, {
+      method: "POST",
+      headers: supabaseHeaders(appDataConfig, { "content-type": "application/json", prefer: "return=representation" }),
+      body: JSON.stringify([{
+        agency_id: admin.agencyId,
+        entity_type: "maid",
+        entity_id: referenceCode,
+        category: "biodata_source",
+        original_name: sanitizeStoragePathSegment(file.name, "biodata.pdf"),
+        mime_type: "application/pdf",
+        size_bytes: file.size,
+        storage_ref: uploaded.storageRef,
+        uploaded_by: "Agency admin · Add Maid PDF autofill",
+        employer_visible: false,
+      }]),
+    });
+    if (!metadataResponse.ok) {
+      const encodedObjectPath = uploaded.objectPath.split("/").map(encodeURIComponent).join("/");
+      await fetch(`${storage.baseUrl}/storage/v1/object/${encodeURIComponent(storage.bucket)}/${encodedObjectPath}`, { method: "DELETE", headers: supabaseStorageHeaders(storage) }).catch(() => undefined);
+      throw new Error(`Private PDF record could not be saved (${metadataResponse.status})`);
+    }
+    const [document] = await metadataResponse.json() as Array<{ id?: string }>;
+    if (!document?.id) throw new Error("The PDF was uploaded privately, but its agency record could not be confirmed");
+    return c.json({ saved: true, visibleToPublic: false }, 201);
+  }),
+);
+
 app.put(
   "/api/maids/:referenceCode",
   requireAgencyAdminAuth,
@@ -35045,7 +35098,8 @@ app.post("/api/whatsapp-broadcast/campaigns", requireAgencyAdminAuth, safeApi(as
       await reserveWhatsAppBroadcastRecipients(c.env, admin.agencyId, whatsappSingaporeDate(scheduledAt ? new Date(scheduledAt) : new Date()), campaignId, eligible.map((contact) => String(contact.id)));
     } catch (error) {
       const reason = errMsg(error);
-      if (/50 recipients|already has a WhatsApp broadcast reserved/i.test(reason)) return c.json({ error: reason }, 409);
+      if (/50 recipients/i.test(reason)) return c.json({ error: "WhatsApp broadcasts are limited to 50 recipients per Singapore calendar day. Split this campaign into smaller sends." }, 409);
+      if (/P0001|already has a WhatsApp broadcast reserved/i.test(reason)) return c.json({ error: "One or more selected contacts already have a WhatsApp broadcast reserved for that send date. Remove them from this campaign or choose a different date." }, 409);
       console.error("WhatsApp daily quota reservation failed", { agencyId: admin.agencyId, reason });
       return c.json({ error: "The daily WhatsApp limit could not be verified. Apply supabase/20261221_whatsapp_ai_autopilot.sql before launching campaigns." }, 503);
     }
@@ -35591,7 +35645,7 @@ const uploadOperationFileToPrivateStorage = async (
   config: SupabaseStorageConfig,
   file: File,
   agencyId: number,
-  prefix: "google-drive-sync" | "media-transcription" | "placement-documents" | "work-permit-applications",
+  prefix: "google-drive-sync" | "media-transcription" | "placement-documents" | "work-permit-applications" | "maid-biodata",
 ) => {
   await ensureExternalSyncPrivateBucket(config);
   const safeName = sanitizeStoragePathSegment(file.name, "upload.bin");
