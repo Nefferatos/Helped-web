@@ -742,7 +742,6 @@ const MaidProfilePage = () => {
   const photos = Array.isArray(maid.photoDataUrls) && maid.photoDataUrls.length > 0 ? maid.photoDataUrls : maid.photoDataUrl ? [maid.photoDataUrl] : [];
   const passportOrTwoByTwoPhoto = isEmptySlot(photos[0]) ? "" : photos[0];
   const fullBodyPhoto = isEmptySlot(photos[1]) ? "" : photos[1];
-  const extraPhotos = photos.slice(2).filter((p) => !isEmptySlot(p));
   const youtubeEmbedUrl = getYouTubeEmbedUrl(maid.videoDataUrl);
   const storedClient = getStoredClient() as (ReturnType<typeof getStoredClient> & { emailVerified?: boolean }) | null;
   const canViewPrivateIntro = Boolean(getClientToken() && storedClient?.emailVerified === true);
@@ -1211,23 +1210,6 @@ const MaidProfilePage = () => {
               </div>
             </div>
             {/* ── end photo pair ── */}
-
-            {/* Extra photos (slots 3–5) */}
-            {extraPhotos.length > 0 && (
-              <div className="flex gap-1.5 flex-wrap">
-                {extraPhotos.map((photo, index) => (
-                  <button
-                    key={`${photo}-${index}`}
-                    type="button"
-                    onClick={() => setLightboxPhoto(photo)}
-                    className="group relative h-16 w-16 overflow-hidden border border-gray-400 bg-gray-100 transition hover:border-blue-400"
-                  >
-                    <img src={photo} alt={`extra ${index + 1}`} className="h-full w-full object-contain" />
-                    <span className="absolute inset-0 bg-black/20 opacity-0 transition-opacity group-hover:opacity-100" />
-                  </button>
-                ))}
-              </div>
-            )}
 
             <button
               type="button"

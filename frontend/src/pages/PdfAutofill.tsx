@@ -1116,6 +1116,20 @@ async function extractPdfPortraitPhotos(file: File): Promise<string[]> {
           sourceContext.putImageData(imageData, 0, 0);
         }
         context.drawImage(sourceCanvas, 0, 0, canvas.width, canvas.height);
+        // Some biodata PDFs contain dark frame/mask XObjects beside the real
+        // portrait. They look like a black photo in Add Maid, so skip images
+        // whose pixels are almost entirely black and continue to the portrait.
+        const sample = context.getImageData(0, 0, canvas.width, canvas.height).data;
+        let darkSamples = 0;
+        let totalSamples = 0;
+        const sampleStride = Math.max(4, Math.floor((canvas.width * canvas.height) / 4000) * 4);
+        for (let pixel = 0; pixel < sample.length; pixel += sampleStride) {
+          const luminance = sample[pixel] * 0.299 + sample[pixel + 1] * 0.587 + sample[pixel + 2] * 0.114;
+          if (luminance < 24) darkSamples += 1;
+          totalSamples += 1;
+        }
+        if (totalSamples && darkSamples / totalSamples > 0.88) continue;
+
         const sourceAspect = image.width / image.height;
         const faceCrop = await getFaceCenteredPassportCrop(sourceCanvas);
         const cropWidth = faceCrop?.width ?? image.width * (sourceAspect < 0.72 ? 0.40 : 0.62);
@@ -1130,22 +1144,23 @@ async function extractPdfPortraitPhotos(file: File): Promise<string[]> {
         passportContext.imageSmoothingEnabled = true;
         passportContext.imageSmoothingQuality = "high";
         passportContext.drawImage(sourceCanvas, cropX, cropY, cropWidth, cropHeight, 0, 0, 240, 300);
-        photos.push(passportCanvas.toDataURL("image/jpeg", 0.92));
+        const passportPhoto = passportCanvas.toDataURL("image/jpeg", 0.92);
 
-        // Tall source portraits are also kept as the full-body photo in slot 2.
-        // Both outputs come from the embedded image itself, so PDF borders and
-        // caption strips never get baked into the automatic passport crop.
+        // A tall source belongs in slot 2 as the full-body photo. Only use it
+        // for slot 1 when no dedicated passport portrait was found first.
         if (sourceAspect < 0.72) {
+          if (!photos.length) photos.push(passportPhoto);
           photos.push(canvas.toDataURL("image/jpeg", 0.92));
           break;
         }
+        if (!photos.length) photos.push(passportPhoto);
         if (photos.length === 2) break;
       }
       renderCanvas.width = 1;
       renderCanvas.height = 1;
       if (photos.length >= 2) break;
     }
-    return photos;
+    return photos.slice(0, 2);
   } finally {
     await pdf.destroy();
   }
@@ -1254,7 +1269,21 @@ async function extractScannedPdfPortrait(file: File): Promise<string[]> {
       portraitContext.imageSmoothingEnabled = true;
       portraitContext.imageSmoothingQuality = "high";
       portraitContext.drawImage(portraitSource, cropX, cropY, cropWidth, cropHeight, 0, 0, 240, 300);
-      return [portraitCanvas.toDataURL("image/jpeg", 0.92)];
+      const passportPhoto = portraitCanvas.toDataURL("image/jpeg", 0.92);
+      // A tall portrait source is the full-body image. Keep it in slot 2 so
+      // Add Maid shows passport-size on the left and full-body on the right.
+      if (portraitSource.width / portraitSource.height < 0.72) {
+        const fullBodyCanvas = document.createElement("canvas");
+        const fullBodyScale = Math.min(1, 480 / Math.max(portraitSource.width, portraitSource.height));
+        fullBodyCanvas.width = Math.max(1, Math.round(portraitSource.width * fullBodyScale));
+        fullBodyCanvas.height = Math.max(1, Math.round(portraitSource.height * fullBodyScale));
+        const fullBodyContext = fullBodyCanvas.getContext("2d");
+        if (fullBodyContext) {
+          fullBodyContext.drawImage(portraitSource, 0, 0, fullBodyCanvas.width, fullBodyCanvas.height);
+          return [passportPhoto, fullBodyCanvas.toDataURL("image/jpeg", 0.92)];
+        }
+      }
+      return [passportPhoto];
     }
     return [];
   } finally {
