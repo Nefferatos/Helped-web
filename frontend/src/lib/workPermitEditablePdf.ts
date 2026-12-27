@@ -358,17 +358,29 @@ export async function loadSavedDraft(saved: SavedPdfDraft, signal?: AbortSignal)
   return draft;
 }
 
-export async function downloadSavedDraft(saved: SavedPdfDraft, loaded?: Awaited<ReturnType<typeof readDraft>>) {
+type DraftFormat = "filled" | "editable";
+
+export async function downloadSavedDraft(
+  saved: SavedPdfDraft,
+  loaded?: Awaited<ReturnType<typeof readDraft>>,
+  format: DraftFormat = "filled",
+) {
   const draft = loaded ?? await loadSavedDraft(saved);
-  const blob = await exportDraft(draft.base, new Map(Object.entries(saved.values)), draft.fields);
+  const blob = await exportDraft(draft.base, new Map(Object.entries(saved.values)), draft.fields, format);
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
-  link.download = (saved.reference.trim().replace(/[^a-zA-Z0-9_-]+/g, "-") || "work-permit") + "-draft.pdf";
+  const reference = saved.reference.trim().replace(/[^a-zA-Z0-9_-]+/g, "-") || "work-permit";
+  link.download = `${reference}-draft-${format}.pdf`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-export async function exportDraft(background: HTMLCanvasElement, values: Values, fields: Field[]) {
+export async function exportDraft(
+  background: HTMLCanvasElement,
+  values: Values,
+  fields: Field[],
+  format: DraftFormat = "filled",
+) {
   const doc = await PDFDocument.create(),
     page = doc.addPage([595.32, 841.92]),
     form = doc.getForm(),
@@ -421,5 +433,8 @@ export async function exportDraft(background: HTMLCanvasElement, values: Values,
     }
   }
   form.updateFieldAppearances(font);
+  // Some viewers and print paths skip widgets. Paint their existing appearances
+  // into the page, preserving our custom ticks and the selected checkbox states.
+  if (format === "filled") form.flatten({ updateFieldAppearances: false });
   return new Blob([new Uint8Array(await doc.save())], { type: "application/pdf" });
 }

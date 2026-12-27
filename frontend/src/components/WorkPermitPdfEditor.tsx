@@ -113,10 +113,14 @@ export default function WorkPermitPdfEditor({ onClose, onSave, saved }: EditorPr
               {original ? "Return to editing" : "View original"}
             </button>
             {saved && (
-              <button className={button} disabled={busy} onClick={() => void run(() => downloadSavedDraft(saved, draft))}
-                title="Downloads the last saved version. Save changes first to include them.">
-                <Download size={16} /> Download saved draft
-              </button>
+              <>
+                <button className={button} disabled={busy} onClick={() => void run(() => downloadSavedDraft(saved, draft))}>
+                  <Download size={16} /> Download filled PDF
+                </button>
+                <button className={button} disabled={busy} onClick={() => void run(() => downloadSavedDraft(saved, draft, "editable"))}>
+                  <Download size={16} /> Download editable PDF
+                </button>
+              </>
             )}
             <button
               className="inline-flex items-center gap-2 rounded-md bg-emerald-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
@@ -130,8 +134,9 @@ export default function WorkPermitPdfEditor({ onClose, onSave, saved }: EditorPr
         )}
       </div>
       <p className="text-sm text-slate-600">
-        Save Draft stores the original PDF and your edits privately in Work Permit Applications. Open the
-        application from the list to continue editing.
+        {saved
+          ? "Downloads use the last saved version. Choose the filled PDF for viewing and printing, or the editable PDF to fill or import again."
+          : "Save Draft stores the original PDF and your edits privately in Work Permit Applications."}
       </p>
       {draft && (
         <label className="flex items-center gap-3 text-sm">
