@@ -9,6 +9,8 @@ supabase/20261126_broadcast_scheduling.sql
 supabase/20261217_whatsapp_scheduled_contact_ids.sql
 supabase/20261214_whatsapp_group_rename.sql
 supabase/20261215_whatsapp_contact_nationality.sql
+supabase/20261226_whatsapp_daily_review_gate.sql
+supabase/20261226_whatsapp_country_media_assets.sql
 ```
 
 They create agency-scoped contacts, campaigns, recipients, message logs, webhook deduplication, AI reply settings, media fields, scheduled-send fields (`scheduled_at` and `contact_tags`), the secured group-tag rename function, and contact nationality storage. Tables have RLS enabled and deny browser roles; only the Worker's server-side Supabase service role can access them.

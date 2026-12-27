@@ -103,6 +103,7 @@ const AiAgentsPage = lazyRoute(() => import("@/pages/AiAgentsPage"));
 const AiCommandCenterPage = lazyRoute(() => import("@/pages/AiCommandCenterPage"));
 const GlobalAiCommandCenter = lazy(() => import("@/pages/AiAgentsPage").then((module) => ({ default: module.GlobalAiCommandCenter })));
 const AiDirectMarketingPage = lazyRoute(() => import("@/pages/AiDirectMarketingPage"));
+const A1ReferralAgentPage = lazyRoute(() => import("@/pages/A1ReferralAgentPage"));
 const ClientEmployerLogin = lazyRoute(() => import("@/ClientPage/ClientEmployerLogin"));
 const ClientSupportChat = lazyRoute(() => import("@/ClientPage/ClientSupportChat"));
 const ClientAccountDashboard = lazyRoute(() => import("@/ClientPage/ClientAccountDashboard"));
@@ -414,6 +415,7 @@ const App = () => {
               <Route path="ai-agents" element={<AiAgentsPage />} />
               <Route path="ai-command-center" element={<AiCommandCenterPage />} />
               <Route path="ai-marketing" element={<AiDirectMarketingPage />} />
+              <Route path="a1" element={<A1ReferralAgentPage />} />
               <Route path="recruitment" element={<AtsRecruitmentPage />} />
               <Route path="recruitment/applicant/:applicantId" element={<AtsRecruitmentPage />} />
               <Route path="operations" element={<OperationsBoardPage />} />

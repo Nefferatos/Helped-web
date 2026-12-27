@@ -140,6 +140,12 @@ export const startMaidSaveTask = ({
   const normalizedPhotos = Array.isArray(payload.photoDataUrls)
     ? payload.photoDataUrls.filter((item) => typeof item === "string" && item.trim().length > 0)
     : [];
+  // Older and single-photo callers may only populate photoDataUrl. Since the
+  // metadata request deliberately strips inline media, include that legacy
+  // field in the separate gallery upload or the saved profile loses its photo.
+  if (normalizedPhotos.length === 0 && typeof payload.photoDataUrl === "string" && payload.photoDataUrl.trim()) {
+    normalizedPhotos.push(payload.photoDataUrl.trim());
+  }
   const normalizedVideo = String(payload.videoDataUrl || "").trim();
   const inlineVideo = isInlineMediaUrl(normalizedVideo) ? normalizedVideo : "";
   const metadataPayload: Partial<MaidProfile> = {
@@ -295,9 +301,18 @@ export const startMaidSaveTask = ({
             },
           });
 
-          if (galleryResponse.maid) {
-            persistedMaid = galleryResponse.maid;
+          if (!galleryResponse.maid) {
+            throw new Error(galleryResponse.error || "The server did not confirm the photo gallery save.");
           }
+          const savedPhotos = Array.isArray(galleryResponse.maid.photoDataUrls)
+            ? galleryResponse.maid.photoDataUrls.filter((photo) => typeof photo === "string" && photo.trim())
+            : galleryResponse.maid.photoDataUrl?.trim()
+              ? [galleryResponse.maid.photoDataUrl]
+              : [];
+          if (savedPhotos.length < normalizedPhotos.length) {
+            throw new Error("The server returned the maid profile without all uploaded photos. Please retry the photo upload.");
+          }
+          persistedMaid = galleryResponse.maid;
         }
 
         if (inlineVideo) {

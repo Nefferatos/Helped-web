@@ -1518,8 +1518,16 @@ const AddMaid = () => {
     });
 
     if (options?.afterSave) {
-      void promise.then(options.afterSave).catch((error) => {
-        toast.error(error instanceof Error ? error.message : "Maid profile saved, but the private source PDF could not be archived.");
+      void promise.then(async () => {
+        try {
+          await options.afterSave?.();
+        } catch (error) {
+          toast.error(error instanceof Error
+            ? `Maid profile saved, but the follow-up action failed. ${error.message}`
+            : "Maid profile saved, but the follow-up action failed.");
+        }
+      }).catch((error) => {
+        toast.error(error instanceof Error ? error.message : "Failed to save the maid profile and its photos.");
       });
     } else {
       void promise.catch(() => undefined);

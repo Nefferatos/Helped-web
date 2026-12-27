@@ -28,6 +28,7 @@ import {
   CalendarDays,
   Send,
   MessageCircle,
+  Bot,
   CircleDollarSign,
 } from "lucide-react";
 import {
@@ -269,6 +270,16 @@ const navItems = [
     iconBg: "linear-gradient(145deg, #F9A8D4, #DB2777)",
     iconShadow: "0 4px 0 #BE185D, 0 6px 12px rgba(219,39,119,0.45)",
     iconShadowActive: "0 2px 0 #BE185D, 0 3px 8px rgba(219,39,119,0.4)",
+    iconColor: "#fff",
+    badgeKey: null,
+  },
+  {
+    label: "A1 Referral Agent",
+    path: adminPath("/a1"),
+    icon: Bot,
+    iconBg: "linear-gradient(145deg, #A7F3D0, #059669)",
+    iconShadow: "0 4px 0 #047857, 0 6px 12px rgba(5,150,105,0.35)",
+    iconShadowActive: "0 2px 0 #047857, 0 3px 8px rgba(5,150,105,0.3)",
     iconColor: "#fff",
     badgeKey: null,
   },

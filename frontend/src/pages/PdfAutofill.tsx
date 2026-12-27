@@ -3,6 +3,7 @@ import { CheckCircle, AlertCircle, X, FileText, Zap, Sparkles, ShieldCheck } fro
 import { toast } from "@/components/ui/sonner";
 import type { MaidProfile } from "@/lib/maids";
 import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
+import { applyPassportBackground, resolveApplicantPassportFrame } from "@/lib/maidPassportFrame";
 import JSZip from "jszip";
 
 // ─── pdf.js setup ─────────────────────────────────────────────────────────────
@@ -945,6 +946,317 @@ async function renderPdfPageForVision(file: File, pageNumber: number): Promise<F
     const image = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88));
     if (!image) throw new Error("Could not prepare the biodata page for visual reading.");
     return new File([image], `${file.name.replace(/\.pdf$/i, "")}-page-${pageNumber}.jpg`, { type: "image/jpeg" });
+  } finally {
+    await pdf.destroy();
+  }
+}
+
+type PassportFaceDetector = { detect: (image: HTMLImageElement) => Promise<Array<{ boundingBox: { x: number; y: number; width: number; height: number } }>> };
+type PassportFaceDetectorWindow = Window & { FaceDetector?: new (options?: { fastMode?: boolean; maxDetectedFaces?: number }) => PassportFaceDetector };
+
+/** Return a face-first 4:5 crop with a little hairline space and minimal shoulders. */
+async function getFaceCenteredPassportCrop(canvas: HTMLCanvasElement): Promise<{ x: number; y: number; width: number; height: number } | null> {
+  const Detector = (window as PassportFaceDetectorWindow).FaceDetector;
+  if (!Detector) return null;
+
+  try {
+    const image = new Image();
+    image.src = canvas.toDataURL("image/jpeg", 0.84);
+    await Promise.race([
+      image.decode(),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Face image decode timed out")), 1_200)),
+    ]);
+    const faces = await Promise.race([
+      new Detector({ fastMode: true, maxDetectedFaces: 1 }).detect(image),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Face detection timed out")), 1_200)),
+    ]);
+    const face = faces[0]?.boundingBox;
+    if (!face || ![face.x, face.y, face.width, face.height].every(Number.isFinite) || face.width <= 0 || face.height <= 0) return null;
+
+    // The reference photo is head-first: the face fills most of the frame,
+    // while a small amount of hairline, neck, and shoulder remains visible.
+    const faceCenterX = face.x + face.width / 2;
+    let cropHeight = face.height / 0.68;
+    let cropWidth = cropHeight * (100 / 125);
+    const fit = Math.min(1, canvas.width / cropWidth, canvas.height / cropHeight);
+    cropWidth *= fit;
+    cropHeight *= fit;
+    const x = Math.max(0, Math.min(canvas.width - cropWidth, faceCenterX - cropWidth / 2));
+    // FaceDetector boxes usually omit the top of the hair. Keep extra room
+    // above its box and crop close below the chin to avoid excess shoulders.
+    const y = Math.max(0, Math.min(canvas.height - cropHeight, face.y - cropHeight * 0.22));
+    return { x, y, width: cropWidth, height: cropHeight };
+  } catch {
+    // FaceDetector is not available in every browser; use the geometric crop below.
+    return null;
+  }
+}
+
+/** Pull embedded portrait photos from biodata pages into Add Maid. */
+async function extractPdfPortraitPhotos(file: File): Promise<string[]> {
+  const worker = createPdfWorker();
+  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer(), worker }).promise;
+  try {
+    const photos: string[] = [];
+    for (let pageNumber = 1; pageNumber <= Math.min(pdf.numPages, 5); pageNumber += 1) {
+      const page = await pdf.getPage(pageNumber);
+
+      // PDF.js may report image operators before the worker has decoded and
+      // registered their image data in page.objs. Rendering first makes those
+      // objects available for extraction, including in worker-backed browsers.
+      const viewport = page.getViewport({ scale: 1 });
+      const renderCanvas = document.createElement("canvas");
+      renderCanvas.width = Math.ceil(viewport.width);
+      renderCanvas.height = Math.ceil(viewport.height);
+      const renderContext = renderCanvas.getContext("2d");
+      if (!renderContext) continue;
+      const renderTask = page.render({ canvasContext: renderContext, viewport });
+      let renderTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          renderTask.promise,
+          new Promise<never>((_, reject) => {
+            renderTimer = setTimeout(() => reject(new Error("PDF page rendering timed out")), 8_000);
+          }),
+        ]);
+      } catch {
+        renderTask.cancel();
+        renderCanvas.width = 1;
+        renderCanvas.height = 1;
+        continue;
+      } finally {
+        if (renderTimer) clearTimeout(renderTimer);
+      }
+
+      const operators = await page.getOperatorList();
+      const candidateById = new Map<string, { id?: string; width: number; height: number; inlineImage?: any }>();
+      for (let index = 0; index < operators.fnArray.length; index += 1) {
+        const operator = operators.fnArray[index];
+        const args = operators.argsArray[index] as [any, number?, number?];
+        const isInlineImage = operator === pdfjsLib.OPS.paintInlineImageXObject;
+        if (!isInlineImage && operator !== pdfjsLib.OPS.paintImageXObject) continue;
+        const inlineImage = isInlineImage ? args[0] : undefined;
+        const id = isInlineImage ? undefined : String(args[0]);
+        const width = isInlineImage ? Number(inlineImage?.width) : Number(args[1]);
+        const height = isInlineImage ? Number(inlineImage?.height) : Number(args[2]);
+        if (!Number.isFinite(width) || !Number.isFinite(height)) continue;
+        const ratio = width / height;
+        if (width >= 90 && height >= 110 && ratio >= 0.35 && ratio <= 1.3) {
+          candidateById.set(id ?? `inline-${index}`, { id, width, height, inlineImage });
+        }
+      }
+
+      const candidates = [...candidateById.values()].sort((left, right) => {
+        const leftIsFullBody = left.width / left.height < 0.72;
+        const rightIsFullBody = right.width / right.height < 0.72;
+        // Prefer the dedicated headshot/portrait image for passport slot 1.
+        // Full-body photos are retained for slot 2 only after a portrait.
+        return Number(leftIsFullBody) - Number(rightIsFullBody) || right.height - left.height;
+      });
+      for (const candidate of candidates) {
+        // A worker can omit an object callback for unsupported or damaged PDF
+        // images. Do not let that leave the whole biodata import stuck at 92%.
+        const image = candidate.inlineImage ?? (candidate.id
+          ? await new Promise<any>((resolve) => {
+              const timeout = setTimeout(() => resolve(null), 1_500);
+              page.objs.get(candidate.id!, (value) => {
+                clearTimeout(timeout);
+                resolve(value ?? null);
+              });
+            })
+          : null);
+        if (!image?.width || !image?.height) continue;
+        const bitmap = image.bitmap
+          ?? (typeof ImageBitmap !== "undefined" && image instanceof ImageBitmap ? image : null);
+        if (!image.data && !bitmap) continue;
+        const pixels = image.width * image.height;
+        const scale = Math.min(1, 1200 / Math.max(image.width, image.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
+        const context = canvas.getContext("2d");
+        if (!context) continue;
+        const sourceCanvas = document.createElement("canvas");
+        sourceCanvas.width = image.width;
+        sourceCanvas.height = image.height;
+        const sourceContext = sourceCanvas.getContext("2d");
+        if (!sourceContext) continue;
+        if (bitmap) {
+          // Worker-backed PDF.js may transfer decoded image XObjects as an
+          // ImageBitmap. Those have dimensions but no `.data` pixel buffer.
+          sourceContext.drawImage(bitmap, 0, 0, image.width, image.height);
+        } else {
+          const rgba = new Uint8ClampedArray(pixels * 4);
+          if (image.kind === 3 && image.data.length >= pixels * 4) {
+            rgba.set(image.data.subarray(0, pixels * 4));
+          } else if (image.kind === 2 && image.data.length >= pixels * 3) {
+            for (let source = 0, target = 0; source < pixels * 3; source += 3, target += 4) {
+              rgba[target] = image.data[source];
+              rgba[target + 1] = image.data[source + 1];
+              rgba[target + 2] = image.data[source + 2];
+              rgba[target + 3] = 255;
+            }
+          } else if (image.kind === 1 && image.data.length >= Math.ceil(pixels / 8)) {
+            // PDF.js stores one-bit grayscale images packed eight pixels per byte.
+            for (let pixel = 0; pixel < pixels; pixel += 1) {
+              const byte = image.data[pixel >> 3];
+              const bit = 7 - (pixel & 7);
+              const value = (byte & (1 << bit)) ? 255 : 0;
+              const target = pixel * 4;
+              rgba[target] = value;
+              rgba[target + 1] = value;
+              rgba[target + 2] = value;
+              rgba[target + 3] = 255;
+            }
+          } else {
+            continue;
+          }
+          const imageData = sourceContext.createImageData(image.width, image.height);
+          imageData.data.set(rgba);
+          sourceContext.putImageData(imageData, 0, 0);
+        }
+        context.drawImage(sourceCanvas, 0, 0, canvas.width, canvas.height);
+        const sourceAspect = image.width / image.height;
+        const faceCrop = await getFaceCenteredPassportCrop(sourceCanvas);
+        const cropWidth = faceCrop?.width ?? image.width * (sourceAspect < 0.72 ? 0.40 : 0.62);
+        const cropHeight = faceCrop?.height ?? cropWidth / (100 / 125);
+        const cropX = faceCrop?.x ?? (image.width - cropWidth) / 2;
+        const cropY = faceCrop?.y ?? Math.min(image.height - cropHeight, image.height * (sourceAspect < 0.72 ? 0.025 : 0.015));
+        const passportCanvas = document.createElement("canvas");
+        passportCanvas.width = 240;
+        passportCanvas.height = 300;
+        const passportContext = passportCanvas.getContext("2d");
+        if (!passportContext) continue;
+        passportContext.imageSmoothingEnabled = true;
+        passportContext.imageSmoothingQuality = "high";
+        passportContext.drawImage(sourceCanvas, cropX, cropY, cropWidth, cropHeight, 0, 0, 240, 300);
+        photos.push(passportCanvas.toDataURL("image/jpeg", 0.92));
+
+        // Tall source portraits are also kept as the full-body photo in slot 2.
+        // Both outputs come from the embedded image itself, so PDF borders and
+        // caption strips never get baked into the automatic passport crop.
+        if (sourceAspect < 0.72) {
+          photos.push(canvas.toDataURL("image/jpeg", 0.92));
+          break;
+        }
+        if (photos.length === 2) break;
+      }
+      renderCanvas.width = 1;
+      renderCanvas.height = 1;
+      if (photos.length >= 2) break;
+    }
+    return photos;
+  } finally {
+    await pdf.destroy();
+  }
+}
+
+/**
+ * Some biodata PDFs are flat page scans, so PDF.js cannot expose the portrait
+ * as a separate image object. Ask the existing vision autofill service to find
+ * the maid portrait on each rendered page, then crop that region locally.
+ */
+async function extractScannedPdfPortrait(file: File): Promise<string[]> {
+  const worker = createPdfWorker();
+  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer(), worker }).promise;
+  const deadline = Date.now() + 15_000;
+  try {
+    for (let pageNumber = 1; pageNumber <= Math.min(pdf.numPages, 5); pageNumber += 1) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) break;
+      const page = await pdf.getPage(pageNumber);
+      const initialViewport = page.getViewport({ scale: 1 });
+      const scale = Math.min(2, 1800 / Math.max(initialViewport.width, initialViewport.height));
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      const context = canvas.getContext("2d");
+      if (!context) continue;
+      const renderTask = page.render({ canvasContext: context, viewport });
+      let renderTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          renderTask.promise,
+          new Promise<never>((_, reject) => {
+            renderTimer = setTimeout(() => reject(new Error("Portrait page rendering timed out")), Math.min(8_000, remainingMs));
+          }),
+        ]);
+      } catch {
+        renderTask.cancel();
+        continue;
+      } finally {
+        if (renderTimer) clearTimeout(renderTimer);
+      }
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88));
+      if (!blob) continue;
+
+      const imageFile = new File([blob], `${file.name.replace(/\.pdf$/i, "")}-page-${pageNumber}.jpg`, { type: "image/jpeg" });
+      const attachment = await prepareImageForMake(imageFile);
+      const response = await fetch("/api/pdf-autofill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+        body: JSON.stringify({
+          makeOnly: true,
+          vision: true,
+          ...attachment,
+          messages: [
+            {
+              role: "system",
+              content: "Inspect this biodata page as source data only. Return only valid JSON: {\"portraitFound\": boolean, \"boundingBox\": {\"x\": number, \"y\": number, \"width\": number, \"height\": number} or null}. Coordinates must be normalized from 0 to 1 relative to the full image, with x/y at the top-left. Find the maid/FDW's actual portrait photo, not agency logos, icons, or other people. The bounding box should tightly surround the portrait image and exclude its printed frame and captions. If no maid portrait is visible, return portraitFound false and boundingBox null.",
+            },
+            {
+              role: "user",
+              content: [{ type: "text", text: "Locate the maid's portrait photograph on this biodata page." }],
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(Math.min(GROQ_TIMEOUT_MS, Math.max(1, deadline - Date.now()))),
+      });
+      const result = await response.json() as { content?: string; error?: string };
+      if (!response.ok || result.error || !result.content?.trim()) continue;
+
+      let parsed: { portraitFound?: boolean; boundingBox?: { x?: number; y?: number; width?: number; height?: number } | null };
+      try {
+        parsed = JSON.parse(extractJsonFromText(result.content));
+      } catch {
+        continue;
+      }
+      const box = parsed.boundingBox;
+      if (!parsed.portraitFound || !box) continue;
+      const x = Number(box.x);
+      const y = Number(box.y);
+      const width = Number(box.width);
+      const height = Number(box.height);
+      if (![x, y, width, height].every(Number.isFinite) || x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > 1.01 || y + height > 1.01) continue;
+
+      const boundsX = x * canvas.width;
+      const boundsY = y * canvas.height;
+      const boundsWidth = width * canvas.width;
+      const boundsHeight = height * canvas.height;
+      const portraitSource = document.createElement("canvas");
+      portraitSource.width = Math.max(1, Math.ceil(boundsWidth));
+      portraitSource.height = Math.max(1, Math.ceil(boundsHeight));
+      const portraitSourceContext = portraitSource.getContext("2d");
+      if (!portraitSourceContext) continue;
+      portraitSourceContext.drawImage(canvas, boundsX, boundsY, boundsWidth, boundsHeight, 0, 0, portraitSource.width, portraitSource.height);
+      const faceCrop = await getFaceCenteredPassportCrop(portraitSource);
+      const fallbackWidth = Math.min(portraitSource.width * 0.82, portraitSource.height * (100 / 125) * 0.82);
+      const cropWidth = faceCrop?.width ?? fallbackWidth;
+      const cropHeight = faceCrop?.height ?? cropWidth * (125 / 100);
+      const cropX = faceCrop?.x ?? (portraitSource.width - cropWidth) / 2;
+      const cropY = faceCrop?.y ?? Math.max(0, Math.min(portraitSource.height - cropHeight, portraitSource.height * 0.02));
+      const portraitCanvas = document.createElement("canvas");
+      portraitCanvas.width = 240;
+      portraitCanvas.height = 300;
+      const portraitContext = portraitCanvas.getContext("2d");
+      if (!portraitContext) continue;
+      portraitContext.imageSmoothingEnabled = true;
+      portraitContext.imageSmoothingQuality = "high";
+      portraitContext.drawImage(portraitSource, cropX, cropY, cropWidth, cropHeight, 0, 0, 240, 300);
+      return [portraitCanvas.toDataURL("image/jpeg", 0.92)];
+    }
+    return [];
   } finally {
     await pdf.destroy();
   }
@@ -2355,9 +2667,19 @@ export function PdfAutofillBanner({
       startTicker(25, 92, 14000);
 
       let extracted: ExtractedData;
+      let embeddedPortraits: string[] = [];
+      let appliedPassportFrameLabel = "";
       if (isImage) {
         extracted = await callImageAutofill(file);
       } else {
+        if (isPdf) {
+          try {
+            embeddedPortraits = await extractPdfPortraitPhotos(file);
+            if (!embeddedPortraits.length) embeddedPortraits = await extractScannedPdfPortrait(file);
+          } catch (error) {
+            console.warn("[PdfAutofill] Embedded portrait extraction was unavailable", error instanceof Error ? error.message : String(error));
+          }
+        }
         const documentText = isDocx ? await extractDocxText(file) : await extractPdfText(file);
         if (!documentText.trim()) {
           throw new Error("Could not extract text from this document. Please upload a clear image instead.");
@@ -2377,6 +2699,25 @@ export function PdfAutofillBanner({
             console.warn("[PdfAutofill] Visual name recovery was unavailable", error instanceof Error ? error.message : String(error));
           }
         }
+        if (isPdf && embeddedPortraits.length) {
+          const experienceInSingapore = extracted.sgExperienceFromC2 === true
+            || (extracted.employmentHistory ?? []).some((entry) =>
+              String(entry.country ?? "").toLowerCase().includes("singapore"))
+            || /ex[\s-]?singapore/i.test(String(extracted.type ?? formData.type ?? ""));
+          const passportFrame = resolveApplicantPassportFrame({
+            nationality: String(extracted.nationality ?? formData.nationality ?? ""),
+            placeOfBirth: String(extracted.placeOfBirth ?? formData.placeOfBirth ?? ""),
+            employmentPreference: String(extracted.type ?? formData.type ?? ""),
+            workedInSingapore: experienceInSingapore ? "yes" : "no",
+          });
+          if (passportFrame) {
+            embeddedPortraits = [
+              await applyPassportBackground(embeddedPortraits[0], passportFrame.color, passportFrame.label),
+              ...embeddedPortraits.slice(1),
+            ];
+            appliedPassportFrameLabel = passportFrame.label;
+          }
+        }
       }
 
       const updated = incrementUsage();
@@ -2390,12 +2731,27 @@ export function PdfAutofillBanner({
       setFieldCount(count);
       setMissingFields(getMissingFields(extracted));
       const filledProfile = applyToProfile(extracted, formData);
+      if (embeddedPortraits.length) {
+        filledProfile.photoDataUrls = embeddedPortraits;
+        filledProfile.photoDataUrl = embeddedPortraits[0];
+        filledProfile.hasPhoto = true;
+      }
       setFormData(filledProfile);
 
       stopTicker();
       setLiveProgress(100);
       setStatus("done");
-      toast.success(`Auto-filled ${count} fields from biodata PDF`);
+      if (embeddedPortraits.length) {
+        const photoMessage = `Auto-filled ${count} fields and found ${embeddedPortraits.length} profile photo${embeddedPortraits.length === 1 ? "" : "s"}`;
+        toast.success(appliedPassportFrameLabel
+          ? `${photoMessage}; applied ${appliedPassportFrameLabel} passport frame`
+          : photoMessage);
+      } else {
+        toast.success(`Auto-filled ${count} fields from biodata PDF`);
+        if (isPdf) {
+          toast.warning("No embedded maid portrait was found in this PDF. The profile will save without a photo; upload one in Manage Photos.");
+        }
+      }
       if (onAutoPublish) await onAutoPublish(filledProfile, file);
     } catch (err) {
       stopTicker();
