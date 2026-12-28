@@ -184,6 +184,16 @@ const navItems = [
     badgeKey: null,
   },
   {
+    label: "Price Plans",
+    path: adminPath("/price-plans"),
+    icon: CircleDollarSign,
+    iconBg: "linear-gradient(145deg, #93C5FD, #2563EB)",
+    iconShadow: "0 4px 0 #1D4ED8, 0 6px 12px rgba(37,99,235,0.35)",
+    iconShadowActive: "0 2px 0 #1D4ED8, 0 3px 8px rgba(37,99,235,0.3)",
+    iconColor: "#fff",
+    badgeKey: null,
+  },
+  {
     label: "Work Permit Applications",
     path: adminPath("/work-permit-applications"),
     icon: ClipboardList,
@@ -194,8 +204,8 @@ const navItems = [
     badgeKey: null,
   },
   {
-    label: "Quotation & Payments",
-    path: adminPath("/finance"),
+    label: "Invoices",
+    path: adminPath("/invoices"),
     icon: CircleDollarSign,
     iconBg: "linear-gradient(145deg, #7DD3FC, #0284C7)",
     iconShadow: "0 4px 0 #0369A1, 0 6px 12px rgba(2,132,199,0.35)",

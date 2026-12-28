@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { downloadEmployerDocuments, downloadMergedEmployerPdf, openEmployerDocument, printEmployerDocument, printMergedEmployerPdf } from "@/lib/employerPdf";
 import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
+import { findMatchingPricePlan, inferMaidType, loadPricePlans, type PricePlan } from "@/lib/pricePlans";
 import { adminPath } from "@/lib/routes";
 import { getExperienceBucket } from "@/lib/maids";
 import { ContractDraftAutofill } from "@/components/ContractDraftAutofill";
@@ -43,6 +44,7 @@ type MaidSearchResult = {
   agencyContact?: unknown;
   introduction?: unknown;
   skillsPreferences?: unknown;
+  fdw?: Record<string, unknown>;
   photoDataUrl?: string;
   photoDataUrls?: string[];
   /* NEW: populated by the API when the maid is already assigned */
@@ -676,6 +678,9 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   });
 
   const [agency, setAgency] = useState({ caseReferenceNumber: isCreateMode ? "" : refCode || "", contractDate: todayIsoDate(), dateOfEmploymentDay: "", dateOfEmploymentMonth: "", dateOfEmploymentYear: "", invoiceNumber: "", serviceFee: "", deposit: "", sipFee: "", medicalFee: "", transportFee: "", documentFee: "", placementFee: "", insuranceFee: "", agencyWitness: "", maidId: "", handlingInHospitalFee: "", extensionFee: "", discountedFee: "", balanceFee: "" });
+  const [selectedPricePlanId, setSelectedPricePlanId] = useState("");
+  const [pricePlans, setPricePlans] = useState<PricePlan[]>([]);
+  const [selectedMaidType, setSelectedMaidType] = useState("");
   const [employer, setEmployer] = useState({ name: "", gender: "", dateOfBirthDay: "", dateOfBirthMonth: "", dateOfBirthYear: "", nationality: "", residentialStatus: "", nric: "", addressLine1: "", addressLine2: "", postalCode: "", typeOfResidence: "", occupation: "", company: "", email: "", residentialPhone: "", mobileNumber: "", monthlyCombinedIncome: "", existingEmployer: "", existingEmployerNric: "", monthlyContribution: "", dateOfEmployment: "" });
   const [notificationDate, setNotificationDate] = useState({ month: "", year: "" });
   const [spouse, setSpouse] = useState({ name: "", gender: "", dateOfBirthDay: "", dateOfBirthMonth: "", dateOfBirthYear: "", nationality: "", residentialStatus: "", nric: "", occupation: "", company: "" });
@@ -697,6 +702,18 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const allDocKeys = useMemo(() => uploadedDocuments.map(docKey), [uploadedDocuments]);
   const allSelected = allDocKeys.length > 0 && allDocKeys.every((k) => selectedDocs.has(k));
   const toggleDoc = (key: string) => setSelectedDocs((prev) => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next; });
+  const autoAppliedPricePlanRef = useRef("");
+  useEffect(() => { let active = true; void loadPricePlans().then((plans) => { if (active) setPricePlans(plans); }).catch((error: unknown) => { console.warn("Could not load price plans for contract autofill", error); }); return () => { active = false; }; }, []);
+  useEffect(() => {
+    if (!isCreateMode || !maid.referenceCode || !pricePlans.length) return;
+    const key = `${maid.referenceCode}:${maid.nationality}:${selectedMaidType}`;
+    if (autoAppliedPricePlanRef.current === key) return;
+    const plan = findMatchingPricePlan(pricePlans, maid.nationality, selectedMaidType);
+    if (!plan) return;
+    autoAppliedPricePlanRef.current = key;
+    setSelectedPricePlanId(plan.id);
+    setAgency((current) => ({ ...current, ...Object.fromEntries(["serviceFee", "deposit", "sipFee", "medicalFee", "transportFee", "documentFee", "placementFee", "insuranceFee"].filter((fee) => plan.fees[fee as keyof PricePlan["fees"]]?.trim()).map((fee) => [fee, plan.fees[fee as keyof PricePlan["fees"]]])) }));
+  }, [isCreateMode, maid.referenceCode, maid.nationality, pricePlans, selectedMaidType]);
   const handleSelectAll = () => setSelectedDocs(allSelected ? new Set() : new Set(allDocKeys));
   const handleDownloadSelected = async () => {
     const toDownload = uploadedDocuments.filter((f) => selectedDocs.has(docKey(f)));
@@ -768,6 +785,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
 
     const introduction = (maidRecord.introduction as Record<string, unknown> | undefined) ?? {};
     const skillsPreferences = (maidRecord.skillsPreferences as Record<string, unknown> | undefined) ?? {};
+    setSelectedMaidType(inferMaidType({ ...maidRecord, ...(maidRecord.fdw ? maidRecord.fdw as Record<string, unknown> : {}), ...introduction }));
 
     const photoUrls: string[] = Array.isArray(maidRecord.photoDataUrls)
       ? maidRecord.photoDataUrls.filter((i): i is string => typeof i === "string" && i.trim().length > 0 && !i.includes("/photo-preview"))
@@ -827,6 +845,14 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     }
     setDirty(true);
   }, []);
+  const invoiceDraftAppliedRef = useRef(false);
+  useEffect(() => {
+    const state = location.state && typeof location.state === "object" ? location.state as { invoiceDraft?: Record<string, unknown> } : null;
+    if (!isCreateMode || !state?.invoiceDraft || invoiceDraftAppliedRef.current) return;
+    invoiceDraftAppliedRef.current = true;
+    applyContractDraft(state.invoiceDraft);
+    toast.success("Invoice details loaded. Complete the remaining contract fields before saving.");
+  }, [applyContractDraft, isCreateMode, location.state]);
 
   const handleLocalContractImport = useCallback((data: Record<string, unknown>) => {
     applyContractDraft(data);
@@ -1386,6 +1412,19 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                 <div className="col-span-2">
                   <div className="rounded-lg border border-sky-100 bg-sky-50 p-3">
                     <p className="text-[11px] font-bold uppercase tracking-wider text-sky-700 mb-2.5">Fee Breakdown</p>
+                    {pricePlans.length > 0 && <div className="mb-3 flex flex-wrap items-end gap-2">
+                      <label className="min-w-52 flex-1 text-[11px] font-semibold text-sky-800">Fill fees from a price plan
+                        <select value={selectedPricePlanId} onChange={(event) => setSelectedPricePlanId(event.target.value)} className="mt-1 h-9 w-full rounded-md border border-sky-200 bg-white px-2 text-xs font-medium text-slate-700">
+                          <option value="">Choose a price plan</option>
+                          {pricePlans.map((plan) => <option key={plan.id} value={plan.id}>{plan.name}{plan.isDefault ? " (Default)" : ""}</option>)}
+                        </select>
+                      </label>
+                      <button type="button" disabled={!selectedPricePlanId} onClick={() => {
+                        const plan = pricePlans.find((item) => item.id === selectedPricePlanId);
+                        if (!plan?.fees) return;
+                        setAgency((current) => ({ ...current, ...Object.fromEntries(["serviceFee", "deposit", "sipFee", "medicalFee", "transportFee", "documentFee", "placementFee", "insuranceFee"].filter((key) => plan.fees?.[key] !== undefined).map((key) => [key, plan.fees?.[key] ?? ""])) }));
+                      }} className="h-9 rounded-md bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">Apply plan</button>
+                    </div>}
                     <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 sm:grid-cols-4">
                       {[
                         { label: "Invoice Number", key: "invoiceNumber", ph: "1" },

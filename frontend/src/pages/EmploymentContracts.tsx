@@ -52,7 +52,7 @@ type EmployerCounts = { total: number; employers: number | null; spouses: number
 // ─── Shared grid layout ────────────────────────────────────────────────────────
 // Must be identical in the header row and every data row.
 // Columns: Select | Ref | Date | Employer | Spouse | Maid | Photo | Actions
-const GRID_COLS = "36px 68px 100px minmax(0,1.15fr) minmax(0,1fr) minmax(0,1.15fr) 42px minmax(235px,1.5fr)";
+const GRID_COLS = "36px 68px 100px minmax(0,1.15fr) minmax(0,1fr) minmax(0,1.15fr) 62px minmax(470px,1.7fr)";
 // Both the sticky header row and every data row MUST use this same padding.
 // Any difference here is what causes the columns to look misaligned.
 const ROW_PX = "px-3";
@@ -463,7 +463,7 @@ function MaidAvatar({ name, photo }: { name: string; photo: string }) {
   if (photo && !imgError) {
     return (
       <div
-        className="h-9 w-7 shrink-0 overflow-hidden border border-gray-200 bg-gray-100"
+        className="h-[60px] w-[50px] shrink-0 overflow-hidden border border-gray-200 bg-gray-100"
         style={{ borderRadius: 0 }}
       >
         <img
@@ -951,6 +951,9 @@ const EmploymentContracts = () => {
               >
                 <Plus className="h-4 w-4" /> Add A New Employer
               </button>
+              <button type="button" onClick={() => navigate(adminPath("/price-plans"))} className="inline-flex items-center gap-2 rounded-xl bg-blue-50 px-5 py-2.5 text-[14px] font-bold text-blue-700 hover:bg-blue-100">
+                <FileText className="h-4 w-4" /> Set Up Price Plan
+              </button>
               <button
                 disabled={isLoading || isMutating}
                 onClick={() => setShowBulkImport(true)}
@@ -1025,24 +1028,24 @@ const EmploymentContracts = () => {
           {/* ── Table header — uses the SAME GRID_COLS as data rows ── */}
           {!isLoading && !loadError && paginatedEmployers.length > 0 && (
             <div
-              className={`grid items-center gap-3 border-b border-gray-100 bg-gray-50 ${ROW_PX} py-2.5`}
+              className={`grid items-center gap-3 border-b border-gray-100 bg-white ${ROW_PX} py-2.5 text-center`}
               style={{ gridTemplateColumns: GRID_COLS }}
             >
               <button onClick={toggleAll} className="flex items-center justify-center text-black hover:text-emerald-700 transition-colors" title={allSelected ? "Deselect all" : "Select all on this page"}>
                 {allSelected ? <CheckSquare className="h-5 w-5 text-emerald-700" /> : <Square className="h-5 w-5" />}
               </button>
-              <p className="text-[16px] font-bold uppercase tracking-wider text-black">Ref #</p>
+              <p className="text-[14px] font-semibold text-black">Ref. No</p>
               <p className="text-[16px] font-bold uppercase tracking-wider text-black">
-                Date
+                Contract Date
               </p>
               <p className="text-[16px] font-bold uppercase tracking-wider text-black">
-                Employer
+                Employer Name
               </p>
               <p className="text-[16px] font-bold uppercase tracking-wider text-black">
-                Spouse
+                Spouse Name
               </p>
               <p className="text-[16px] font-bold uppercase tracking-wider text-black">
-                Maid
+                Maid Name
               </p>
               {/* Checkbox toggle-all — aligned with data-row checkboxes */}
               <span />
@@ -1099,10 +1102,10 @@ const EmploymentContracts = () => {
                 return (
                   <div
                     key={emp.recordRef}
-                    className={`ec-row-enter ec-row-hover group grid cursor-pointer items-center gap-3 rounded-xl ${ROW_PX} py-3 transition-all ${
+                    className={`ec-row-enter ec-row-hover group grid cursor-pointer items-center gap-3 border-b border-dashed border-gray-200 ${ROW_PX} py-4 text-center transition-colors ${
                       isSelected
-                        ? "bg-emerald-50 border border-emerald-200"
-                        : "border border-transparent"
+                        ? "bg-emerald-50"
+                        : "bg-white hover:bg-slate-50"
                     }`}
                     style={{
                       // ← Same constant used in the header
@@ -1126,16 +1129,22 @@ const EmploymentContracts = () => {
                     >
                       {isSelected ? <CheckSquare className="h-5 w-5 text-emerald-700" /> : <Square className="h-5 w-5 text-black" />}
                     </button>
-                    <p className="truncate font-mono text-[15px] font-semibold text-black">{emp.ref || "—"}</p>
-                    <p className="truncate text-[15px] font-medium text-black">{emp.date || "—"}</p>
-                    <p className="min-w-0 truncate text-[15px] font-semibold text-black" title={emp.employer}>{emp.employer || "—"}</p>
-                    <p className="min-w-0 truncate text-[15px] font-medium text-black" title={emp.spouse}>{emp.spouse || "—"}</p>
+                    <p className="truncate text-sm font-medium text-black">{emp.ref || "—"}</p>
+                    <p className="truncate text-sm text-black">{emp.date || "—"}</p>
+                    <p className="min-w-0 truncate text-sm font-medium text-black" title={emp.employer}>{emp.employer || "—"}</p>
+                    <p className="min-w-0 truncate text-sm text-black" title={emp.spouse}>{emp.spouse || "—"}</p>
                     <div className="min-w-0">
-                      <p className="truncate text-[15px] font-semibold text-black" title={emp.maid}>{emp.maid || "—"}</p>
-                      {emp.maidNationality && <p className="truncate text-xs font-medium text-black">{emp.maidNationality}</p>}
+                      <p className="truncate text-sm font-medium text-black" title={emp.maid}>{emp.maid || "—"}</p>
+                      {emp.maidNationality && <p className="truncate text-xs text-black">{emp.maidNationality}</p>}
                     </div>
                     <div className="flex justify-center"><MaidAvatar name={emp.maid} photo={emp.maidPhoto} /></div>
-                    <div className="flex min-w-0 flex-wrap items-center gap-1.5" onClick={(event) => event.stopPropagation()}>
+                    <div className="flex min-w-0 flex-nowrap items-center gap-1.5" onClick={(event) => event.stopPropagation()}>
+                      <button type="button" title="Create quotation for this contract" onClick={() => navigate(adminPath(`/invoices?tab=quotations&contractRef=${encodeURIComponent(emp.recordRef)}&modal=1&compose=1`))} className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100">
+                        <FileText className="h-3.5 w-3.5" /> Quotation
+                      </button>
+                      <button type="button" title="Open invoices for this contract" onClick={() => navigate(adminPath(`/invoices?tab=invoices&contractRef=${encodeURIComponent(emp.recordRef)}&modal=1`))} className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100">
+                        <FileText className="h-3.5 w-3.5" /> + Invoice
+                      </button>
                       <button type="button" title="Send selected contract documents for e-sign" onClick={() => navigate(adminPath(`/employment-contracts/${encodeURIComponent(emp.recordRef)}/esign`))} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700">
                         <PenLine className="h-3.5 w-3.5" /> E-Sign
                       </button>

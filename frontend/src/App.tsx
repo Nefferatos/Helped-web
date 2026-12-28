@@ -66,8 +66,10 @@ const PublicSigningPage = lazyRoute(() => import("@/pages/PublicSigningPage"));
 const ChangePassword = lazyRoute(() => import("@/pages/ChangePassword"));
 const AdminEnquiry = lazyRoute(() => import("@/pages/AdminEnquiry"));
 const EmploymentContracts = lazyRoute(() => import("@/pages/EmploymentContracts"));
+const PricePlansPage = lazyRoute(() => import("@/pages/PricePlansPage"));
 const WorkPermitApplicationsPage = lazyRoute(() => import("@/pages/WorkPermitApplicationsPage"));
 const AgencyFinancePage = lazyRoute(() => import("@/pages/AgencyFinancePage"));
+const AgencyInvoiceSettingsPage = lazyRoute(() => import("@/pages/AgencyInvoiceSettingsPage"));
 const AddEmployment = lazyRoute(() => import("@/pages/AddEmployment"));
 const EmploymentContractView = lazyRoute(() => import("@/pages/EmploymentContractView"));
 const ContractESignSetupPage = lazyRoute(() => import("@/pages/ContractESignSetupPage"));
@@ -427,8 +429,12 @@ const App = () => {
               <Route path="reports" element={<AgencyReportsPage />} />
               <Route path="chat-support" element={<AdminSupportChat />} />
               <Route path="employment-contracts" element={<EmploymentContracts />} />
+              <Route path="price-plans" element={<PricePlansPage />} />
               <Route path="work-permit-applications" element={<WorkPermitApplicationsPage />} />
               <Route path="finance" element={<AgencyFinancePage />} />
+              <Route path="invoices" element={<AgencyFinancePage />} />
+              <Route path="finance/settings" element={<AgencyInvoiceSettingsPage />} />
+              <Route path="invoices/settings" element={<AgencyInvoiceSettingsPage />} />
               <Route path="employment-contracts/new" element={<AddEmployment />} />
               <Route path="employment-contracts/:refCode/esign" element={<ContractESignSetupPage />} />
               <Route path="employment-contracts/:refCode" element={<EmploymentContractView />} />

@@ -14438,6 +14438,7 @@ const esignatureFeatureIsEnabled = (env: Bindings) =>
 type AgencyFinanceQuotationRow = {
   id: string; agency_id: number; quotation_number: string; employer_ref_code: string;
   employer_name_snapshot: string; maid_reference_code: string | null; maid_name_snapshot: string | null;
+  case_reference_no?: string; agency_witness?: string;
   contract_ref_code: string | null; currency: string; subtotal_cents: number; discount_cents: number;
   tax_cents: number; total_cents: number; status: string; valid_until: string | null; notes: string;
   terms: string; created_by: string; accepted_by: string | null; accepted_at: string | null; created_at: string;
@@ -14453,6 +14454,77 @@ type AgencyFinanceInvoiceRow = {
   agency_invoice_lines?: Array<{ description: string; quantity: number; unit_price_cents: number; discount_cents: number; tax_rate_bps: number; subtotal_cents: number; tax_cents: number; total_cents: number }>;
 };
 const isAgencyFinanceIsoDate = (value: string | undefined) => Boolean(value && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value);
+
+app.get("/api/price-plans", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Price plans require the configured Supabase database." }, 503);
+  const rows = await fetchSupabaseTableRows<{ plans?: unknown }>(config, "agency_price_plans", {
+    select: "plans", filters: { agency_id: admin.agencyId }, limit: 1,
+  });
+  return c.json({ plans: Array.isArray(rows[0]?.plans) ? rows[0].plans : [] });
+}));
+
+app.put("/api/price-plans", requireAgencyAdminAuth, canAdministerAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Price plans require the configured Supabase database." }, 503);
+  const body = await parseBody<{ plans?: unknown }>(c.req.raw);
+  const plans = body?.plans;
+  if (!Array.isArray(plans) || plans.length > 200 || plans.some((plan) => {
+    if (!plan || typeof plan !== "object" || Array.isArray(plan)) return true;
+    const item = plan as Record<string, unknown>;
+    const fees = item.fees;
+    return typeof item.id !== "string" || !item.id || item.id.length > 100 ||
+      typeof item.name !== "string" || !item.name.trim() || item.name.length > 160 ||
+      !Array.isArray(item.nationalities) || item.nationalities.length > 20 || item.nationalities.some((value) => typeof value !== "string" || value.length > 80) ||
+      !Array.isArray(item.maidTypes) || item.maidTypes.length > 30 || item.maidTypes.some((value) => typeof value !== "string" || value.length > 100) ||
+      typeof item.isDefault !== "boolean" || !fees || typeof fees !== "object" || Array.isArray(fees) ||
+      Object.values(fees as Record<string, unknown>).some((value) => typeof value !== "string" || value.length > 80) ||
+      typeof item.note !== "string" || item.note.length > 2000 || typeof item.comments !== "string" || item.comments.length > 5000;
+  })) return c.json({ error: "Invalid price plans." }, 400);
+  if (new Set((plans as Array<{ id: string }>).map((plan) => plan.id)).size !== plans.length || (plans as Array<{ isDefault: boolean }>).filter((plan) => plan.isDefault).length > 1) {
+    return c.json({ error: "Price plan IDs must be unique and only one default plan is allowed." }, 400);
+  }
+  const response = await fetch(`${config.baseUrl}/rest/v1/agency_price_plans?on_conflict=agency_id`, {
+    method: "POST",
+    headers: supabaseHeaders(config, { "content-type": "application/json", prefer: "resolution=merge-duplicates,return=representation" }),
+    body: JSON.stringify({ agency_id: admin.agencyId, plans, updated_at: new Date().toISOString() }),
+  });
+  if (!response.ok) throw new Error(`Could not save price plans (${response.status}).`);
+  return c.json({ plans }, 200);
+}));
+
+const defaultAgencyInvoiceSettings = {
+  invoicePrefix: "INV", quotationPrefix: "QUO", receiptPrefix: "RCP", numberDigits: 5, includeYear: false,
+  uen: "", dueDays: 0, gstRateBps: 0, paymentInstructions: "", terms: "", copies: "",
+};
+app.get("/api/agency-finance/settings", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord; const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Invoice settings require the configured Supabase database." }, 503);
+  const rows = await fetchSupabaseTableRows<{ settings?: Record<string, unknown> }>(config, "agency_invoice_settings", { select: "settings", filters: { agency_id: admin.agencyId }, limit: 1 });
+  return c.json({ settings: { ...defaultAgencyInvoiceSettings, ...(rows[0]?.settings ?? {}) } });
+}));
+app.put("/api/agency-finance/settings", requireAgencyAdminAuth, canAdministerAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord; const config = getSupabaseAppDataConfig(c.env);
+  if (!config) return c.json({ error: "Invoice settings require the configured Supabase database." }, 503);
+  const body = await parseBody<{ settings?: Record<string, unknown> }>(c.req.raw);
+  const input = body?.settings;
+  if (!input || typeof input !== "object" || Array.isArray(input)) return c.json({ error: "Invoice settings are required." }, 400);
+  const prefixes = [input.invoicePrefix, input.quotationPrefix, input.receiptPrefix];
+  const valid = prefixes.every((value) => typeof value === "string" && /^[A-Z0-9]{1,12}$/i.test(value.trim())) &&
+    Number.isInteger(input.numberDigits) && Number(input.numberDigits) >= 3 && Number(input.numberDigits) <= 10 &&
+    typeof input.includeYear === "boolean" && typeof input.uen === "string" && input.uen.length <= 40 &&
+    Number.isInteger(input.dueDays) && Number(input.dueDays) >= 0 && Number(input.dueDays) <= 365 &&
+    Number.isInteger(input.gstRateBps) && Number(input.gstRateBps) >= 0 && Number(input.gstRateBps) <= 10000 &&
+    typeof input.paymentInstructions === "string" && input.paymentInstructions.length <= 2000 &&
+    typeof input.terms === "string" && input.terms.length <= 3000 && typeof input.copies === "string" && input.copies.length <= 500;
+  if (!valid) return c.json({ error: "Invoice settings contain an invalid prefix, number format, rate, or text value." }, 400);
+  const settings = { ...defaultAgencyInvoiceSettings, ...input, invoicePrefix: String(input.invoicePrefix).trim().toUpperCase(), quotationPrefix: String(input.quotationPrefix).trim().toUpperCase(), receiptPrefix: String(input.receiptPrefix).trim().toUpperCase() };
+  const response = await fetch(`${config.baseUrl}/rest/v1/agency_invoice_settings?on_conflict=agency_id`, { method: "POST", headers: supabaseHeaders(config, { "content-type": "application/json", prefer: "resolution=merge-duplicates,return=representation" }), body: JSON.stringify({ agency_id: admin.agencyId, settings, updated_at: new Date().toISOString() }) });
+  if (!response.ok) throw new Error(`Could not save invoice settings (${response.status}).`);
+  return c.json({ settings });
+}));
 
 app.get("/api/agency-finance/quotations", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
@@ -14478,12 +14550,15 @@ app.get("/api/agency-finance/placements", requireAgencyAdminAuth, canReviewAgenc
   const data = await loadData(c.env, { readOnly: true });
   const placements = data.employers.filter((row) => (row.agencyId ?? 1) === admin.agencyId).map((row) => ({
     contractRefCode: row.refCode,
+    caseReferenceNumber: toTrimmedString(row.agency?.caseReferenceNumber) || row.refCode,
+    agencyWitness: toTrimmedString(row.agency?.agencyWitness),
     employerName: toTrimmedString(row.employer.name),
     employerEmail: toTrimmedString(row.employer.email),
     employerPhone: toTrimmedString(row.employer.mobileNumber || row.employer.residentialPhone),
     employerCountry: toTrimmedString(row.employer.nationality),
     maidName: toTrimmedString(row.maid.name),
     maidReferenceCode: toTrimmedString(row.maid.referenceCode),
+    maidPassportNo: toTrimmedString(row.maid.passportNo || row.maid.passportNumber),
   })).filter((row) => row.employerName).sort((left, right) => compareReferenceCodes(left.contractRefCode, right.contractRefCode));
   const agencyProfile = data.companyProfile;
   return c.json({ placements, agencyProfile: {
@@ -14496,10 +14571,12 @@ app.get("/api/agency-finance/placements", requireAgencyAdminAuth, canReviewAgenc
 app.post("/api/agency-finance/fee-categories", requireAgencyAdminAuth, canAdministerAgencyRecords, safeApi(async (c) => {
   const admin = c.get("agencyAdmin") as AgencyAdminRecord; const config = getSupabaseAppDataConfig(c.env);
   if (!config) return c.json({ error: "Financial records require the configured Supabase database." }, 503);
-  const body = await parseBody<{ name?: string; defaultTaxRateBps?: number }>(c.req.raw);
+  const body = await parseBody<{ name?: string; code?: string; priceCents?: number; defaultTaxRateBps?: number }>(c.req.raw);
   const name = toTrimmedString(body?.name); const tax = Number(body?.defaultTaxRateBps ?? 0);
-  if (!name || name.length > 100 || !Number.isInteger(tax) || tax < 0 || tax > 10000) return c.json({ error: "Enter a category name and valid tax rate." }, 400);
-  const response = await fetch(`${config.baseUrl}/rest/v1/agency_fee_categories`, { method: "POST", headers: supabaseHeaders(config, { "content-type": "application/json", prefer: "return=representation" }), body: JSON.stringify({ agency_id: admin.agencyId, name, default_tax_rate_bps: tax, created_by: String(admin.id) }) });
+  const code = (toTrimmedString(body?.code) || name.replace(/[^a-z0-9]/gi, "").slice(0, 8) || "ITEM").toUpperCase();
+  const priceCents = Number(body?.priceCents ?? 0);
+  if (!name || name.length > 100 || !/^[A-Z0-9-]{1,12}$/.test(code) || !Number.isSafeInteger(priceCents) || priceCents < 0 || !Number.isInteger(tax) || tax < 0 || tax > 10000) return c.json({ error: "Enter an item name, code, price, and valid tax rate." }, 400);
+  const response = await fetch(`${config.baseUrl}/rest/v1/agency_fee_categories`, { method: "POST", headers: supabaseHeaders(config, { "content-type": "application/json", prefer: "return=representation" }), body: JSON.stringify({ agency_id: admin.agencyId, name, code, unit_price_cents: priceCents, default_tax_rate_bps: tax, created_by: String(admin.id) }) });
   if (!response.ok) throw new Error(`Could not save fee category (${response.status}).`);
   return c.json({ category: (await response.json() as unknown[])[0] }, 201);
 }));
@@ -14508,7 +14585,7 @@ app.post("/api/agency-finance/quotations", requireAgencyAdminAuth, canManageAgen
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const config = getSupabaseAppDataConfig(c.env);
   if (!config) return c.json({ error: "Financial records require the configured Supabase database." }, 503);
-  const body = await parseBody<{ contractRefCode?: string; validUntil?: string; notes?: string; terms?: string; lines?: Array<{ description?: string; quantity?: number; unitPriceCents?: number; discountCents?: number; taxRateBps?: number }> }>(c.req.raw);
+  const body = await parseBody<{ contractRefCode?: string; agencyWitness?: string; validUntil?: string; notes?: string; terms?: string; lines?: Array<{ description?: string; quantity?: number; unitPriceCents?: number; discountCents?: number; taxRateBps?: number }> }>(c.req.raw);
   const contractRefCode = toTrimmedString(body?.contractRefCode);
   if (!contractRefCode || !Array.isArray(body?.lines) || body.lines.length > 100 || (body.validUntil && !isAgencyFinanceIsoDate(body.validUntil))) return c.json({ error: "Choose an employer contract, add up to 100 quotation lines, and enter a valid validity date." }, 400);
   let totals;
@@ -14517,6 +14594,8 @@ app.post("/api/agency-finance/quotations", requireAgencyAdminAuth, canManageAgen
   const data = await loadData(c.env, { readOnly: true });
   const contract = data.employers.find((row) => row.refCode === contractRefCode && (row.agencyId ?? 1) === admin.agencyId);
   if (!contract) return c.json({ error: "Employer contract not found in this agency." }, 404);
+  const agencyWitness = toTrimmedString(body.agencyWitness);
+  if (agencyWitness && !["Balamurugan S/O Subramaniam (R1218275)", "HO BAH WANG (R1106320)"].includes(agencyWitness)) return c.json({ error: "Choose an available agency witness." }, 400);
   const employerName = toTrimmedString(contract.employer.name);
   const maidName = toTrimmedString(contract.maid.name);
   if (!employerName) return c.json({ error: "Add an employer name to the contract before creating a quotation." }, 409);
@@ -14526,6 +14605,12 @@ app.post("/api/agency-finance/quotations", requireAgencyAdminAuth, canManageAgen
     p_contract_ref_code: contractRefCode, p_lines: body.lines.map((line) => ({ description: toTrimmedString(line.description), quantity: Number(line.quantity), unitPriceCents: Number(line.unitPriceCents), discountCents: Number(line.discountCents ?? 0), taxRateBps: Number(line.taxRateBps ?? 0) })),
     p_valid_until: body.validUntil || null, p_notes: toTrimmedString(body.notes), p_terms: toTrimmedString(body.terms), p_created_by: String(admin.id),
   });
+  const quotationDetailsUpdate = await fetch(`${config.baseUrl}/rest/v1/agency_quotations?id=eq.${encodeURIComponent(String(id))}&agency_id=eq.${admin.agencyId}`, {
+    method: "PATCH",
+    headers: supabaseHeaders(config, { "content-type": "application/json", prefer: "return=minimal" }),
+    body: JSON.stringify({ case_reference_no: toTrimmedString(contract.agency?.caseReferenceNumber) || contractRefCode, agency_witness: agencyWitness }),
+  });
+  if (!quotationDetailsUpdate.ok) throw new Error(`Could not save quotation case reference and witness (${quotationDetailsUpdate.status}).`);
   const [quotation] = await fetchSupabaseTableRows<AgencyFinanceQuotationRow>(config, "agency_quotations", { filters: { id: String(id), agency_id: admin.agencyId }, limit: 1 });
   return c.json({ quotation, totals }, 201);
 }));
@@ -14555,23 +14640,42 @@ app.post("/api/agency-finance/quotations/:quotationId/convert", requireAgencyAdm
 app.post("/api/agency-finance/invoices", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
   const admin = c.get("agencyAdmin") as AgencyAdminRecord; const config = getSupabaseAppDataConfig(c.env);
   if (!config) return c.json({ error: "Financial records require the configured Supabase database." }, 503);
-  const body = await parseBody<{ contractRefCode?: string; dueDate?: string; notes?: string; terms?: string; lines?: Array<{ description?: string; quantity?: number; unitPriceCents?: number; discountCents?: number; taxRateBps?: number }> }>(c.req.raw);
+  const body = await parseBody<{ contractRefCode?: string; employerName?: string; employerPhone?: string; employerEmail?: string; employerAddress?: string; maidName?: string; maidPassportNo?: string; maidReferenceCode?: string; maidCaseReference?: string; dueDate?: string; notes?: string; terms?: string; lines?: Array<{ description?: string; quantity?: number; unitPriceCents?: number; discountCents?: number; taxRateBps?: number }> }>(c.req.raw);
   const contractRefCode = toTrimmedString(body?.contractRefCode);
-  if (!contractRefCode || !Array.isArray(body?.lines) || body.lines.length > 100 || (body.dueDate && !isAgencyFinanceIsoDate(body.dueDate))) return c.json({ error: "Choose an employer contract, add up to 100 invoice lines, and enter a valid due date." }, 400);
+  if (!Array.isArray(body?.lines) || body.lines.length > 100 || (body.dueDate && !isAgencyFinanceIsoDate(body.dueDate))) return c.json({ error: "Add up to 100 invoice lines and enter a valid due date." }, 400);
   let totals;
   try { totals = calculateFinanceTotals(body.lines.map((line) => ({ description: String(line.description ?? ""), quantity: Number(line.quantity), unitPriceCents: Number(line.unitPriceCents), discountCents: Number(line.discountCents ?? 0), taxRateBps: Number(line.taxRateBps ?? 0) }))); }
   catch (error) { return c.json({ error: error instanceof Error ? error.message : "Invalid invoice lines." }, 400); }
-  const data = await loadData(c.env, { readOnly: true });
-  const contract = data.employers.find((row) => row.refCode === contractRefCode && (row.agencyId ?? 1) === admin.agencyId);
-  if (!contract) return c.json({ error: "Employer contract not found in this agency." }, 404);
-  const employerName = toTrimmedString(contract.employer.name); const maidName = toTrimmedString(contract.maid.name);
-  if (!employerName) return c.json({ error: "Add an employer name to the contract before invoicing." }, 409);
-  const id = await callSupabaseRpc<string>(config, "create_agency_invoice", {
-    p_agency_id: admin.agencyId, p_employer_ref_code: contractRefCode, p_employer_name: employerName,
-    p_maid_reference_code: toTrimmedString(contract.maid.referenceCode), p_maid_name: maidName,
-    p_contract_ref_code: contractRefCode, p_lines: body.lines.map((line) => ({ description: toTrimmedString(line.description), quantity: Number(line.quantity), unitPriceCents: Number(line.unitPriceCents), discountCents: Number(line.discountCents ?? 0), taxRateBps: Number(line.taxRateBps ?? 0) })),
-    p_due_date: body.dueDate || null, p_notes: toTrimmedString(body.notes), p_terms: toTrimmedString(body.terms), p_created_by: String(admin.id),
-  });
+  const lines = body.lines.map((line) => ({ description: toTrimmedString(line.description), quantity: Number(line.quantity), unitPriceCents: Number(line.unitPriceCents), discountCents: Number(line.discountCents ?? 0), taxRateBps: Number(line.taxRateBps ?? 0) }));
+  let id: string;
+  if (contractRefCode) {
+    const data = await loadData(c.env, { readOnly: true });
+    const contract = data.employers.find((row) => row.refCode === contractRefCode && (row.agencyId ?? 1) === admin.agencyId);
+    if (!contract) return c.json({ error: "Employer contract not found in this agency." }, 404);
+    const employerName = toTrimmedString(contract.employer.name); const maidName = toTrimmedString(contract.maid.name);
+    if (!employerName) return c.json({ error: "Add an employer name to the contract before invoicing." }, 409);
+    id = await callSupabaseRpc<string>(config, "create_agency_invoice", {
+      p_agency_id: admin.agencyId, p_employer_ref_code: contractRefCode, p_employer_name: employerName,
+      p_maid_reference_code: toTrimmedString(contract.maid.referenceCode), p_maid_name: maidName,
+      p_contract_ref_code: contractRefCode, p_lines: lines,
+      p_due_date: body.dueDate || null, p_notes: toTrimmedString(body.notes), p_terms: toTrimmedString(body.terms), p_created_by: String(admin.id),
+    });
+  } else {
+    const employerName = toTrimmedString(body.employerName);
+    const employerPhone = toTrimmedString(body.employerPhone); const employerEmail = toTrimmedString(body.employerEmail);
+    const employerAddress = toTrimmedString(body.employerAddress); const maidName = toTrimmedString(body.maidName);
+    const maidPassportNo = toTrimmedString(body.maidPassportNo); const maidReferenceCode = toTrimmedString(body.maidReferenceCode);
+    const maidCaseReference = toTrimmedString(body.maidCaseReference);
+    if (!employerName || employerName.length > 160 || employerPhone.length > 80 || employerEmail.length > 254 || employerAddress.length > 1000 || maidName.length > 160 || maidPassportNo.length > 100 || maidReferenceCode.length > 100 || maidCaseReference.length > 100) return c.json({ error: "Enter an employer name and valid invoice contact details." }, 400);
+    if (employerEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(employerEmail)) return c.json({ error: "Enter a valid employer email address." }, 400);
+    id = await callSupabaseRpc<string>(config, "create_agency_invoice_manual", {
+      p_agency_id: admin.agencyId, p_employer_name: employerName, p_employer_phone: employerPhone,
+      p_employer_email: employerEmail, p_employer_address: employerAddress, p_maid_name: maidName,
+      p_maid_passport_no: maidPassportNo, p_maid_reference_code: maidReferenceCode,
+      p_maid_case_reference: maidCaseReference, p_lines: lines, p_due_date: body.dueDate || null,
+      p_notes: toTrimmedString(body.notes), p_terms: toTrimmedString(body.terms), p_created_by: String(admin.id),
+    });
+  }
   return c.json({ invoiceId: id, totals }, 201);
 }));
 
