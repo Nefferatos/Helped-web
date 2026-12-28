@@ -2,6 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react
 import { FileDown, FilePlus2, FileUp, Printer, Mail, MessageCircle, Save, Search, Eye, AlertTriangle, X } from "lucide-react";
 import { toast } from "@/components/ui/sonner";
 import { getAgencyAdminAuthHeaders, getStoredAgencyAdmin } from "@/lib/agencyAdminAuth";
+import type { ImportedForm } from "@/lib/supportingImport";
+import { inheritedValues, saveCaseForm, savedCount } from "@/lib/workPermitCase";
 import { adminPath } from "@/lib/routes";
 import { inventoryWorkPermitDraftFields } from "@/lib/workPermitDraftFields";
 import { makeWorkPermitPdf } from "@/lib/workPermitDraftPdf";
@@ -27,9 +29,13 @@ const mapPerson = (source: Record<string, unknown> = {}) => ({
   occupation: textValue(source.occupation ?? source.job), company: textValue(source.company), email: textValue(source.email),
 });
 
+const FdwFormsReview = lazy(()=>import("./FdwFormsReview"));
+const WorkPermitCase = lazy(() => import("@/components/WorkPermitCase"));
 const WorkPermitPdfEditor = lazy(() => import("@/components/WorkPermitPdfEditor"));
 
 export default function WorkPermitApplicationsPage() {
+  const [caseId,setCaseId] = useState("");
+  const [sort,setSort] = useState("updated");
   const [downloadingId, setDownloadingId] = useState("");
   const [editingPdf, setEditingPdf] = useState(false);
   const [pdfRow, setPdfRow] = useState<ApiRow | null>(null);
@@ -50,6 +56,8 @@ export default function WorkPermitApplicationsPage() {
   const [agencyProfile, setAgencyProfile] = useState<{ companyProfile?: { company_name?: string; license_no?: string; contact_person?: string }; momPersonnel?: Array<{ name?: string; registration_number?: string }> }>({});
   const storedAdmin = getStoredAgencyAdmin();
   const admin = { agencyId: storedAdmin?.agencyId, agencyName: storedAdmin?.agencyName || "Agency" };
+  const caseAccess = Number(admin.agencyId) === 1;
+  const activeCase = rows.find(row=>row.id===caseId);
   const refresh = useCallback(async () => {
     try { const result = await api<{ applications: ApiRow[] }>("/api/work-permit-applications"); setRows(result.applications); }
     catch (error) { toast.error(error instanceof Error ? error.message : "Could not load applications"); }
@@ -57,8 +65,9 @@ export default function WorkPermitApplicationsPage() {
   useEffect(() => { void refresh(); void api<{ employers: EmployerRecord[] }>("/api/employers/list?page=1&pageSize=100").then(r => setEmployers(r.employers || [])).catch(() => {}); void api<typeof agencyProfile>("/api/company").then(setAgencyProfile).catch(() => {}); }, [refresh]);
   useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
   const filtered = useMemo(() => rows.filter(row => (statusFilter === "ALL" || row.status === statusFilter) && `${row.application_reference} ${row.application_data.employer?.fullName || ""} ${row.application_data.maid?.fullName || ""}`.toLowerCase().includes(query.toLowerCase())), [rows, query, statusFilter]);
-  const paged = filtered.slice((page - 1) * 12, page * 12);
-  const createNew = () => { const blank = { ...blankWorkPermitApplication(Number(admin.agencyId || 1)), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } as WorkPermitApplication; setCurrent(blank); setRecordId(""); setSourceFile(null); setReview([]); setSourceFieldInventory([]); setSection("Application Details"); };
+  const sorted = useMemo(()=>[...filtered].sort((a,b)=>sort==="oldest"?a.created_at.localeCompare(b.created_at):sort==="newest"?b.created_at.localeCompare(a.created_at):b.updated_at.localeCompare(a.updated_at)),[filtered,sort]);
+  const paged = sorted.slice((page - 1) * 12, page * 12);
+  const createNew = () => { setCaseId(''); const blank = { ...blankWorkPermitApplication(Number(admin.agencyId || 1)), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } as WorkPermitApplication; setCurrent(blank); setRecordId(""); setSourceFile(null); setReview([]); setSourceFieldInventory([]); setSection("Application Details"); };
   const update = (path: string, value: unknown) => setCurrent(old => { if (!old) return old; const next = structuredClone(old); const parts = path.split("."); let target = next as unknown as Record<string, unknown>; for (const part of parts.slice(0, -1)) target = target[part] as Record<string, unknown>; target[parts.at(-1)!] = value; return next; });
   const uploadPrivatePdf = async (file: File, kind: "source" | "generated", id = recordId) => {
     if (!id) return;
@@ -73,6 +82,7 @@ export default function WorkPermitApplicationsPage() {
     try {
       const payload = { applicationReference: current.applicationReference, employerId: current.employerReference, maidId: current.maidReference, placementId: current.placementId, status: current.status, applicationData: current };
       const result = recordId ? await api<{ application: ApiRow }>(`/api/work-permit-applications/${encodeURIComponent(recordId)}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...payload, version: current.version }) }) : await api<{ application: ApiRow }>("/api/work-permit-applications", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+      setRows(old => [result.application, ...old.filter(row => row.id !== result.application.id)]);
       setRecordId(result.application.id); setCurrent({ ...result.application.application_data, id: result.application.id, version: result.application.version, agencyId: result.application.agency_id, createdAt: result.application.created_at, updatedAt: result.application.updated_at });
       if (sourceFile) { try { await uploadPrivatePdf(sourceFile, "source", result.application.id); } catch (error) { toast.error(error instanceof Error ? `Draft saved, but source PDF upload failed: ${error.message}` : "Draft saved, but source PDF upload failed"); } }
       toast.success("Work Permit draft saved"); await refresh();
@@ -98,8 +108,37 @@ export default function WorkPermitApplicationsPage() {
   const downloadStoredPdf = async (kind: "source" | "generated") => { if (!recordId) return; try { const response = await fetch(`/api/work-permit-applications/${encodeURIComponent(recordId)}/documents/${kind}`, { headers: getAgencyAdminAuthHeaders() }); if (!response.ok) { const payload = await response.json().catch(() => ({})) as { error?: string }; throw new Error(payload.error || `Download failed (${response.status})`); } const url = URL.createObjectURL(await response.blob()); const link = document.createElement("a"); link.href = url; link.download = `work-permit-${kind}.pdf`; link.click(); URL.revokeObjectURL(url); } catch (error) { toast.error(error instanceof Error ? error.message : "PDF download failed"); } };
   const shareEmail = () => { window.location.href = `mailto:?subject=${encodeURIComponent(`Work Permit application ${current?.applicationReference || "draft"}`)}&body=${encodeURIComponent("Please download the Work Permit draft from Helped-web and attach it manually before sending.")}`; };
   const shareWhatsApp = () => { const phone = String(current?.employer.mobileTelephone || "").replace(/[^0-9]/g, ""); const url = `https://wa.me/${phone}?text=${encodeURIComponent("Please find the Work Permit draft. I will attach the downloaded PDF separately.")}`; window.open(url, "_blank", "noopener,noreferrer"); };
+  const [initialPdf,setInitialPdf]=useState<File>();
+  const [initialDraft,setInitialDraft]=useState<Awaited<ReturnType<typeof import("@/lib/workPermitEditablePdf").readDraft>>>();
+  const [imported,setImported]=useState<ImportedForm|null>(null);
+  const trySupporting=async(file:File)=>{
+    const {readSupporting}=await import("@/lib/supportingImport");
+    const form=await readSupporting(file);
+    if(!form)return false;
+    setInitialPdf(undefined);setInitialDraft(undefined);
+    setImported(form);
+    setEditingPdf(false);
+    return true;
+  };
   const importPdf = async (file?: File) => {
-    if (!file || file.type !== "application/pdf" || file.size > 10 * 1024 * 1024) { toast.error("Choose a PDF under 10 MB"); return; }
+    if (!file) return;
+    if(caseAccess){
+      try {
+        if(await trySupporting(file))return;
+        if(!current && file.size<=10*1024*1024){
+          const {readDraft}=await import("@/lib/workPermitEditablePdf");
+          const draft=await readDraft(file).catch(()=>null);
+          if(draft){
+            setInitialPdf(file);
+            setInitialDraft(draft);
+            setEditingPdf(true);
+            return;
+          }
+        }
+      }
+      catch(e){toast.error(e instanceof Error?e.message:"Unable to read PDF.");return;}
+    }
+    if (file.type !== "application/pdf" || file.size > 10 * 1024 * 1024) { toast.error("Choose a PDF under 10 MB"); return; }
     createNew();
     setSourceFile(file); const warnings = ["PDF fields are imported conservatively. Verify every extracted value before saving."];
     try {
@@ -144,6 +183,7 @@ export default function WorkPermitApplicationsPage() {
   const closePdf = () => {
     setEditingPdf(false);
     setPdfRow(null);
+    setInitialPdf(undefined);setInitialDraft(undefined);
   };
   const savePdf = async (reference: string, values: Map<string, string | boolean>, source?: File) => {
     const previous = pdfRow?.application_data ?? blankWorkPermitApplication(Number(admin.agencyId || 1));
@@ -204,13 +244,67 @@ export default function WorkPermitApplicationsPage() {
     setSourceFieldInventory([]);
     setPreviewKind("");
     setPreviewUrl("");
+    setSection("Application Details");
     setRecordId(row.id);
     setCurrent(row.application_data);
     setReview([]);
   };
+  const saveForms = async (row: ApiRow,applicationData:WorkPermitApplication) => {
+      const reference=row.application_reference;
+      const result=await api<{application:ApiRow}>("/api/work-permit-applications/"+encodeURIComponent(row.id),{
+        method:"PUT",headers:{"content-type":"application/json"},
+        body:JSON.stringify({applicationReference:row.application_reference,employerId:row.employer_id,maidId:row.maid_id,placementId:row.placement_id,status:row.status,version:row.version,applicationData})
+      });
+      setRows(old=>old.map(item=>item.id===row.id?result.application:item));
+      toast.success("Document saved to "+reference);
+    };
+
+  if(caseAccess && imported){
+    const agency=agencyProfile.companyProfile?.company_name||admin.agencyName;
+    const licence=agencyProfile.companyProfile?.license_no||"";
+    const destinations=rows.map(row=>({
+      id:row.id,
+      reference:row.application_reference || "WP-"+row.id.slice(0,8),
+      worker:row.application_data.maid.fullName,
+      employer:row.application_data.employer.fullName,
+      saved:!!row.application_data.supportingForms?.savedAt?.[imported.documentId],
+      details:()=>({...inheritedValues(row.application_data,agency,licence),...row.application_data.supportingForms?.values})
+    }));
+    return <Suspense fallback={<p>Opening form...</p>}>
+      <FdwFormsReview documentId={imported.documentId} initial={imported.values} source={imported.file}
+        reference="Imported PDF" destinations={destinations} onBack={()=>setImported(null)}
+        onSave={async(values,id)=>{
+          const row=rows.find(r=>r.id===id);
+          if(!row)throw Error("Choose a case before saving.");
+          const data=row.application_data;
+          const defaults=inheritedValues(data,agency,licence);
+          const existing={...defaults,...data.supportingForms?.values};
+          await saveForms(row,saveCaseForm(data,imported.documentId,{...existing,...values},defaults));
+          setImported(null);setCurrent(null);setCaseId(id);
+        }}/>
+    </Suspense>;
+  }
+  if (caseAccess && activeCase && !current && !editingPdf) {
+    const row = activeCase;
+    const data = row.application_data;
+    const agency = agencyProfile.companyProfile?.company_name || admin.agencyName;
+    const licence = agencyProfile.companyProfile?.license_no || "";
+    const reference = row.application_reference || "WP-" + row.id.slice(0,8);
+    const wpBlob = async () => {
+      if (data.fillablePdfValues) {
+        const {loadSavedDraft,exportDraft}=await import("@/lib/workPermitEditablePdf");
+        const draft=await loadSavedDraft({id:row.id,reference,values:data.fillablePdfValues});
+        return exportDraft(draft.base,draft.values,draft.fields);
+      }
+      return makeWorkPermitPdf(data,{name:agency,licenceNo:licence,representative:data.agencyRepresentativeName,eaRegistration:data.agencyEaRegistrationNumber}).output("blob");
+    };
+    return <Suspense fallback={<p className="p-6">Loading case documents...</p>}>
+      <WorkPermitCase key={row.id} data={data} reference={reference} agency={agency} licence={licence} onBack={()=>setCaseId("")} editWp={()=>openApplication(row)} wpBlob={wpBlob} save={next=>saveForms(row,next)}/>
+    </Suspense>;
+  }
   if (editingPdf) return (
     <Suspense fallback={<p className="p-6">Loading PDF editor...</p>}>
-      <WorkPermitPdfEditor onClose={closePdf} onSave={savePdf}
+      <WorkPermitPdfEditor initialPdf={initialPdf} initialDraft={initialDraft} trySupporting={caseAccess?trySupporting:undefined} inCase={!!activeCase} onClose={closePdf} onSave={savePdf}
         saved={pdfRow ? { id: pdfRow.id, reference: pdfRow.application_reference, values: pdfRow.application_data.fillablePdfValues } : undefined} />
     </Suspense>
   );
@@ -232,11 +326,13 @@ export default function WorkPermitApplicationsPage() {
     {previewUrl && previewKind === "generated" && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3"><div className="flex h-[92vh] w-full max-w-5xl flex-col rounded-lg bg-white p-3"><div className="flex justify-between pb-2"><strong>Work Permit PDF preview</strong><button onClick={() => { URL.revokeObjectURL(previewUrl); setPreviewUrl(""); setPreviewKind(""); }} aria-label="Close preview"><X/></button></div><iframe title="Work Permit PDF preview" src={previewUrl} className="min-h-0 flex-1"/></div></div>}
   </main>;
 
-  return <main className="mx-auto max-w-7xl space-y-4 p-4 md:p-6"><div className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-bold">Work Permit Applications</h1><p className="text-sm text-slate-500">Create an editable agency draft. Generating a PDF does not submit an application to MOM.</p></div><button onClick={() => setEditingPdf(true)} className="ml-auto inline-flex items-center gap-2 rounded-md border border-emerald-700 bg-white px-4 py-2 font-semibold text-emerald-800"><FileUp size={18}/>Fillable PDF editor</button><button onClick={createNew} className="inline-flex items-center gap-2 rounded-md bg-emerald-700 px-4 py-2 font-semibold text-white"><FilePlus2 size={18}/>Create Application</button></div><div className="flex flex-wrap gap-2 rounded-lg border bg-white p-3"><label className="flex min-w-60 flex-1 items-center gap-2 rounded border px-3"><Search size={16}/><input value={query} onChange={e => { setQuery(e.target.value); setPage(1); }} placeholder="Search reference, employer or maid" className="h-9 flex-1 outline-none"/></label><select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="rounded border px-3"><option value="ALL">All statuses</option>{["DRAFT", "READY_FOR_REVIEW", "READY_FOR_SUBMISSION"].map(s => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}</select><label className="inline-flex cursor-pointer items-center gap-2 rounded border px-3"><FileUp size={16}/>Import PDF<input type="file" accept="application/pdf" hidden onChange={e => { createNew(); void importPdf(e.target.files?.[0]); }}/></label></div><div className="overflow-x-auto rounded-lg border bg-white"><table className="w-full min-w-[900px] text-left text-sm"><thead className="bg-slate-100"><tr>{["Application reference", "Employer", "Maid", "Type", "Date required", "Created", "Status", "Updated", "Actions"].map(item => <th className="px-3 py-3 font-semibold" key={item}>{item}</th>)}</tr></thead><tbody>{paged.map(row => <tr key={row.id} className="border-t"><td className="px-3 py-3">{row.application_reference || "—"}</td><td className="px-3 py-3">{row.application_data.employer?.fullName || "—"}</td><td className="px-3 py-3">{row.application_data.maid?.fullName || "—"}</td><td className="px-3 py-3">{row.application_data.applicationType || "—"}</td><td className="px-3 py-3">{row.application_data.dateRequired || "—"}</td><td className="px-3 py-3">{new Date(row.created_at).toLocaleDateString()}</td><td className="px-3 py-3">{row.status.replace(/_/g, " ")}</td><td className="px-3 py-3">{new Date(row.updated_at).toLocaleDateString()}</td><td className="px-3 py-3"><button className="text-blue-700 underline" onClick={() => openApplication(row)}>Open</button>
+  return <main className="mx-auto max-w-7xl space-y-4 p-4 md:p-6"><div className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-bold">Work Permit Applications</h1><p className="text-sm text-slate-500">{caseAccess ? "One row per case. Open a case to manage its Work Permit draft and 11 supporting forms." : "Create an editable agency draft. Generating a PDF does not submit an application to MOM."}</p></div><button onClick={() => setEditingPdf(true)} className="ml-auto inline-flex items-center gap-2 rounded-md border border-emerald-700 bg-white px-4 py-2 font-semibold text-emerald-800"><FileUp size={18}/>Fillable PDF editor</button><button onClick={createNew} className="inline-flex items-center gap-2 rounded-md bg-emerald-700 px-4 py-2 font-semibold text-white"><FilePlus2 size={18}/>Create Application</button></div><div className="flex flex-wrap gap-2 rounded-lg border bg-white p-3"><label className="flex min-w-60 flex-1 items-center gap-2 rounded border px-3"><Search size={16}/><input value={query} onChange={e => { setQuery(e.target.value); setPage(1); }} placeholder="Search reference, employer or maid" className="h-9 flex-1 outline-none"/></label><select className="rounded border px-3" aria-label="Sort cases" value={sort} onChange={e=>{setSort(e.target.value);setPage(1)}}>
+    <option value="updated">Recently updated</option><option value="newest">Newest first</option><option value="oldest">Oldest first</option>
+    </select><select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="rounded border px-3"><option value="ALL">All statuses</option>{["DRAFT", "READY_FOR_REVIEW", "READY_FOR_SUBMISSION"].map(s => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}</select><label className="inline-flex cursor-pointer items-center gap-2 rounded border px-3"><FileUp size={16}/>Import PDF<input type="file" accept="application/pdf" hidden onChange={e => { void importPdf(e.target.files?.[0]); e.target.value=""; }}/></label></div><div className="overflow-x-auto rounded-lg border bg-white"><table className="w-full min-w-[900px] text-left text-sm"><thead className="bg-slate-100"><tr>{["Application reference", "Employer", "Maid", "Type", "Date required", caseAccess?"Documents":"Created", "Status", "Updated", "Actions"].map(item => <th className="px-3 py-3 font-semibold" key={item}>{item}</th>)}</tr></thead><tbody>{paged.map(row => <tr key={row.id} className="border-t"><td className="px-3 py-3">{row.application_reference || "—"}</td><td className="px-3 py-3">{row.application_data.employer?.fullName || "—"}</td><td className="px-3 py-3">{row.application_data.maid?.fullName || "—"}</td><td className="px-3 py-3">{row.application_data.applicationType || "—"}</td><td className="px-3 py-3">{row.application_data.dateRequired || "—"}</td><td className="px-3 py-3">{caseAccess ? savedCount(row.application_data)+" / 12 saved" : new Date(row.created_at).toLocaleDateString()}</td><td className="px-3 py-3">{row.status.replace(/_/g, " ")}</td><td className="px-3 py-3">{new Date(row.updated_at).toLocaleDateString()}</td><td className="px-3 py-3"><button className="text-blue-700 underline" onClick={() => caseAccess ? setCaseId(row.id) : openApplication(row)}>{caseAccess?"Open case":"Open"}</button>
     {row.application_data.fillablePdfValues && (
       <button className="ml-3 text-blue-700 underline disabled:opacity-50" disabled={!!downloadingId}
         onClick={() => void downloadFillable(row)}>
-        {downloadingId === row.id ? "Preparing..." : "Download"}
+        {downloadingId === row.id ? "Preparing..." : "Download WP"}
       </button>
-    )}</td></tr>)}{!paged.length && <tr><td colSpan={9} className="px-3 py-12 text-center text-slate-500">No Work Permit applications yet</td></tr>}</tbody></table></div><div className="flex justify-between text-sm"><span>{filtered.length} applications</span><div className="space-x-3"><button disabled={page <= 1} onClick={() => setPage(p => p - 1)} className="disabled:opacity-30">Previous</button><span>Page {page} / {Math.max(1, Math.ceil(filtered.length / 12))}</span><button disabled={page >= Math.ceil(filtered.length / 12)} onClick={() => setPage(p => p + 1)} className="disabled:opacity-30">Next</button></div></div><p className="text-xs text-slate-500">PDF generation is currently a local download. Print and manual share actions appear after a PDF is generated.</p></main>;
+    )}</td></tr>)}{!paged.length && <tr><td colSpan={9} className="px-3 py-12 text-center text-slate-500">No Work Permit applications yet</td></tr>}</tbody></table></div><div className="flex justify-between text-sm"><span>{filtered.length} applications</span><div className="space-x-3"><button disabled={page <= 1} onClick={() => setPage(p => p - 1)} className="disabled:opacity-30">Previous</button><span>Page {page} / {Math.max(1, Math.ceil(filtered.length / 12))}</span><button disabled={page >= Math.ceil(filtered.length / 12)} onClick={() => setPage(p => p + 1)} className="disabled:opacity-30">Next</button></div></div><p className="text-xs text-slate-500">Generating a PDF does not submit an application to MOM.</p></main>;
 }

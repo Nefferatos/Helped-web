@@ -1,26 +1,25 @@
+import { FormTick } from "./FormTick";
+import { ink } from "@/lib/formInk";
 import { useEffect, useState, useRef } from "react";
-import { textLayout, ink, readDraft, loadSavedDraft, downloadSavedDraft, type SavedPdfDraft, type Values } from "@/lib/workPermitEditablePdf";
+import { textLayout, readDraft, loadSavedDraft, downloadSavedDraft, type SavedPdfDraft, type Values } from "@/lib/workPermitEditablePdf";
 import { Save, FileUp, Eye, Download } from "lucide-react";
 
-let measure: CanvasRenderingContext2D;
-function fitText(text: string, width: number, size: number) {
-  if (!text) return size;
-  measure ??= document.createElement("canvas").getContext("2d");
-  measure.font = "bold " + size + "px Arial";
-  return Math.max(6, Math.min(size, ((width - 1) * size) / measure.measureText(text).width));
-}
 type Draft = Awaited<ReturnType<typeof readDraft>>;
 type EditorProps = {
+  inCase?: boolean;
+  initialPdf?: File;
+  initialDraft?: Draft;
+  trySupporting?: (file: File) => Promise<boolean>;
   saved?: SavedPdfDraft;
   onClose: () => void;
   onSave: (reference: string, values: Values, source?: File) => Promise<void>;
 };
-export default function WorkPermitPdfEditor({ onClose, onSave, saved }: EditorProps) {
-  const [reference, setReference] = useState(saved?.reference ?? "");
-  const source = useRef<File>();
-  const [draft, setDraft] = useState<Draft | null>(null);
+export default function WorkPermitPdfEditor({ onClose, onSave, saved, inCase, trySupporting, initialPdf, initialDraft }: EditorProps) {
+  const [reference, setReference] = useState(() => saved?.reference ?? (initialPdf ? "WP-" + crypto.randomUUID().slice(0,8).toUpperCase() : ""));
+  const source = useRef<File>(initialPdf);
+  const [draft, setDraft] = useState<Draft | null>(initialDraft ?? null);
   const [original, setOriginal] = useState(false);
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirty] = useState(!!initialDraft);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const file = useRef<HTMLInputElement>(null);
@@ -66,6 +65,7 @@ export default function WorkPermitPdfEditor({ onClose, onSave, saved }: EditorPr
   function open(selected: File) {
     if (!discard()) return;
     void run(async () => {
+      if (await trySupporting?.(selected)) return;
       const next = await readDraft(selected);
       source.current = selected;
       setReference("WP-" + crypto.randomUUID().slice(0, 8).toUpperCase());
@@ -85,7 +85,7 @@ export default function WorkPermitPdfEditor({ onClose, onSave, saved }: EditorPr
   return (
     <main className="mx-auto max-w-6xl space-y-4 px-4 py-6">
       <button disabled={busy} onClick={() => discard() && onClose()} className="text-sm text-blue-700">
-        ← Work Permit Applications
+        ← {inCase ? "Case documents" : "Work Permit Applications"}
       </button>
       <div className="flex flex-wrap items-center gap-2">
         <h1 className="mr-auto text-2xl font-bold">Fillable PDF editor</h1>
@@ -136,7 +136,7 @@ export default function WorkPermitPdfEditor({ onClose, onSave, saved }: EditorPr
       <p className="text-sm text-slate-600">
         {saved
           ? "Downloads use the last saved version. Choose the filled PDF for viewing and printing, or the editable PDF to fill or import again."
-          : "Save Draft stores the original PDF and your edits privately in Work Permit Applications."}
+          : trySupporting && !draft ? "Import a WP draft or any of the 11 supporting forms. Review the fields before saving to a case." : "Save Draft stores the original PDF and your edits privately in Work Permit Applications."}
       </p>
       {draft && (
         <label className="flex items-center gap-3 text-sm">
@@ -217,21 +217,7 @@ export default function WorkPermitPdfEditor({ onClose, onSave, saved }: EditorPr
                           }}
                         />
                         {!!val && (
-                          <svg
-                            aria-hidden="true"
-                            className="pointer-events-none absolute"
-                            style={{ left: mark.x - f.x + 2, top: mark.y - f.y + 2 }}
-                            width={mark.w}
-                            height={mark.h}
-                          >
-                            <polyline
-                              points={mark.points.map((p) => p.join(",")).join(" ")}
-                              stroke="#262e61"
-                              strokeWidth={2.775}
-                              strokeLinecap="round"
-                              fill="none"
-                            />
-                          </svg>
+                          <FormTick mark={{...mark,x:mark.x-f.x+2,y:mark.y-f.y+2}} units={1.5} />
                         )}
                       </label>
                     );
@@ -252,7 +238,7 @@ export default function WorkPermitPdfEditor({ onClose, onSave, saved }: EditorPr
                         width: pos.w,
                         height: pos.h,
                         fontFamily: "Arial, sans-serif",
-                        fontSize: fitText(String(val ?? ""), pos.w, pos.size),
+                        fontSize: pos.size,
                         fontWeight: 700,
                         lineHeight: 1,
                       }}

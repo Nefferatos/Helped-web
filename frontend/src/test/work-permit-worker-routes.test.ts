@@ -16,6 +16,18 @@ const env = {
 const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as never;
 
 describe("Work Permit Worker access", () => {
+  it.each([[null,401],[42,404],[1,200]])("checks access to review pages for agency %s", async (agencyId,status) => {
+    const admin = { ...adminSession, agencyId };
+    const session = { token: "review-test-" + agencyId, admin, createdAt: new Date().toISOString() };
+    vi.stubGlobal("fetch",vi.fn(async () => Response.json([{data:{agencyAdminSession:session}}])));
+    const assets = { fetch: vi.fn(async () => new Response("fixture",{headers:{"content-type":"image/jpeg"}})) };
+    const request = new Request("https://helped.test/api/fdw-review/2-1.jpg", {
+      headers: agencyId ? { Authorization: "Bearer " + session.token } : {},
+    });
+    const response = await worker.fetch(request, Object.assign({},env,{ASSETS:assets}) as never, ctx);
+    expect(response.status).toBe(status);
+    expect(assets.fetch).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  });
   it("requires agency admin authentication", async () => {
     const response = await worker.fetch(new Request("https://helped.test/api/work-permit-applications"), env, ctx);
     expect(response.status).toBe(401);

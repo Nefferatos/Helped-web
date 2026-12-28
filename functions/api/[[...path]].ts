@@ -17857,6 +17857,16 @@ type WorkPermitApplicationRow = {
 const validWorkPermitStatuses = new Set(["DRAFT", "READY_FOR_REVIEW", "READY_FOR_SUBMISSION", "SUBMITTED_TO_MOM"]);
 const workPermitSelect = "id,agency_id,application_reference,employer_id,maid_id,placement_id,source_pdf_storage_ref,generated_pdf_storage_ref,status,version,application_data,created_by,updated_by,created_at,updated_at";
 
+// The unsigned review templates contain agency-specific stationery and prices.
+app.get("/api/fdw-review/:page", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
+  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
+  const page = c.req.param("page");
+  if (Number(admin.agencyId) !== 1 || !/^\d{1,2}-\d\.jpg$/.test(page)) return c.notFound();
+  const asset = await c.env.ASSETS.fetch(new Request(new URL("/api/fdw-review/" + page, c.req.url)));
+  if (!asset.ok || !asset.headers.get("content-type")?.startsWith("image/jpeg")) return c.notFound();
+  return new Response(asset.body, { headers: { "content-type": "image/jpeg", "cache-control": "private, no-store" } });
+}));
+
 app.get("/api/work-permit-applications", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
   const config = getSupabaseAppDataConfig(c.env);
   if (!config) return c.json({ error: "Work Permit applications require Supabase" }, 503);

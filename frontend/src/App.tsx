@@ -391,6 +391,7 @@ const App = () => {
             <Route path="/agencies" element={withRouteLoader(<AgenciesPage />)} />
             <Route path="/agencies/:id" element={withRouteLoader(<AgencyDetailsPage />)} />
             <Route path="/agencyadmin/login" element={withRouteLoader(<AgencyPortal embedded />)} />
+            <Route path="/agencyadmin/fdw-review" element={<Navigate to="/agencyadmin/work-permit-applications" replace />} />
             <Route path="/dashboard/whatsapp-broadcast" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><WhatsAppBroadcastPage /></AdminShell></ProtectedAdminRoute>)} />
             <Route path="/agencyadmin/maid/:refCode/edit-popup" element={withRouteLoader(<ProtectedAdminRoute><EditMaid popup /></ProtectedAdminRoute>)} />
             <Route path="/agencyadmin" element={<ProtectedAdminRoute><AdminShell><Outlet /></AdminShell></ProtectedAdminRoute>}>

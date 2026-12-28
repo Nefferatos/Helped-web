@@ -1,16 +1,10 @@
+import { ink, tickAppearance } from "./formInk";
 import {
   PDFDocument,
   StandardFonts,
   rgb,
   PDFName,
   PDFRef,
-  moveTo,
-  lineTo,
-  stroke,
-  setLineWidth,
-  setStrokingColor,
-  setLineCap,
-  LineCapStyle,
 } from "pdf-lib";
 import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
@@ -209,36 +203,6 @@ export function textLayout(f: Field) {
   const left = inset[f.name] ?? 0;
   return { x: f.x + left, y: f.y, w: f.w - left, h: f.h, size: f.name === "Employer email" ? 13.5 : 15 };
 }
-const strokes: Record<string, number[]> = {
-  "Employer Citizen": [-8, 7, -3, 12, 18, -9],
-  Additional: [0, 8, 4, 14, 23, -3],
-  HDB: [-4, 8, 1, 12, 17, -2],
-  Overseas: [-7, 13, -2, 17, 11, 1],
-  Indian: [-1, 7, 4, 15, 17, -7],
-  "Other visit": [0, 15, 6, 22, 19, -2],
-  Married: [-1, 10, 4, 16, 15, -3],
-  Buddhist: [-5, 11, 0, 14, 16, -6],
-  Secondary: [-1, 6, 5, 12, 16, -8],
-  Declaration: [-5, 11, 0, 16, 21, -5],
-  "Strike monthly": [-26, 7, 0, 7, 37, 7],
-  "Measles no": [0, 7, 4, 14, 16, -7],
-};
-export function ink(f: Field) {
-  const [a, b, c, d, e, g] = strokes[f.name] ?? [-2, 8, 3, 14, 18, -5];
-  const x = Math.min(a, c, e) - 2,
-    y = Math.min(b, d, g) - 2;
-  return {
-    x: f.x + x,
-    y: f.y + y,
-    w: Math.max(a, c, e) - x + 2,
-    h: Math.max(b, d, g) - y + 2,
-    points: [
-      [a - x, b - y],
-      [c - x, d - y],
-      [e - x, g - y],
-    ],
-  };
-}
 export type Values = Map<string, string | boolean>;
 export async function readDraft(file: File) {
   GlobalWorkerOptions.workerSrc = worker;
@@ -404,19 +368,7 @@ export async function exportDraft(
       const b = form.createCheckBox(f.name);
       b.addToPage(page, o);
       if (value) b.check();
-      const [[x1, y1], [x2, y2], [x3, y3]] = ink(f).points;
-      b.updateAppearances(() => ({
-        off: [],
-        on: [
-          setStrokingColor(rgb(0.15, 0.18, 0.38)),
-          setLineWidth(1.85),
-          setLineCap(LineCapStyle.Round),
-          moveTo(x1 / 1.5, o.height - y1 / 1.5),
-          lineTo(x2 / 1.5, o.height - y2 / 1.5),
-          lineTo(x3 / 1.5, o.height - y3 / 1.5),
-          stroke(),
-        ],
-      }));
+      b.updateAppearances(() => tickAppearance(ink(f), 1.5));
     } else {
       const t = form.createTextField(f.name);
       t.addToPage(page, { ...o, font });
@@ -426,8 +378,8 @@ export async function exportDraft(
       } catch {
         throw Error("Unsupported characters in " + f.name + ". Use Latin text for PDF export.");
       }
-      const size = Math.min(textLayout(f).size / 1.5, (o.width - 0.5) / Math.max(1, width));
-      if (size < 4) throw Error("Shorten " + f.name + " to fit the printed field.");
+      const size = textLayout(f).size / 1.5;
+      if (width * size > o.width - 1) throw Error("Shorten " + f.name + " to fit the printed field.");
       t.setFontSize(size);
       t.setText(text);
     }
