@@ -1,3 +1,4 @@
+import { confirmPermitNames, type ContractWorkspace } from "@/lib/contractPermit";
 import { useEffect, useState } from "react";
 import { FileDown, ArrowLeft, ChevronDown, Eye, Pencil, Download, X } from "lucide-react";
 import type { WorkPermitApplication } from "../../../shared/work-permit-application";
@@ -6,6 +7,7 @@ import { caseGroups, caseDocumentIds, inheritedValues, saveCaseForm, savedCount 
 import FdwFormsReview from "@/pages/FdwFormsReview";
 
 type Props = {
+  contract?: ContractWorkspace;
   data: WorkPermitApplication;
   reference: string;
   agency: string;
@@ -18,7 +20,17 @@ type Props = {
 const names: Record<number, string> = { 1: "Work Permit draft", ...docs };
 const action =
   "inline-flex items-center justify-center gap-1 rounded border bg-white px-2.5 py-2 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50";
-export default function WorkPermitCase({ data, reference, agency, licence, onBack, editWp, wpBlob, save }: Props) {
+export default function WorkPermitCase({
+  contract,
+  data,
+  reference,
+  agency,
+  licence,
+  onBack,
+  editWp,
+  wpBlob,
+  save,
+}: Props) {
   const [editing, setEditing] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -37,6 +49,36 @@ export default function WorkPermitCase({ data, reference, agency, licence, onBac
   async function persist(next: Values) {
     await save(saveCaseForm(data, editing, next, defaults));
     setEditing(0);
+  }
+  async function attachSelected() {
+    if (!contract || !selected.length) return;
+    if (selected.includes(1) && !confirmPermitNames(contract, data.maid.fullName, data.employer.fullName)) return;
+    if (
+      selected.some((id) => id !== 1) &&
+      !confirmPermitNames(contract, String(values.worker || ""), String(values.employer || ""))
+    )
+      return;
+    setBusy(true);
+    setError("");
+    try {
+      const files: File[] = [];
+      const version = crypto.randomUUID().slice(0, 8);
+      for (const id of caseDocumentIds.filter((id) => selected.includes(id))) {
+        const part = id === 1 ? await wpBlob() : new Uint8Array(await generate(id, false, values, loadPage));
+        files.push(
+          new File(
+            [part],
+            reference.replace(/[^a-z0-9_-]+/gi, "-") + " - " + names[id] + " - " + version + ".pdf",
+            { type: "application/pdf" },
+          ),
+        );
+      }
+      await contract.attach(files);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not prepare documents.");
+    } finally {
+      setBusy(false);
+    }
   }
   async function output(ids: number[], show = false) {
     setBusy(true);
@@ -87,7 +129,7 @@ export default function WorkPermitCase({ data, reference, agency, licence, onBac
     <main className="mx-auto max-w-6xl space-y-4 p-4 md:p-6">
       <button disabled={busy} className="flex items-center gap-2 text-sm text-blue-700" onClick={onBack}>
         <ArrowLeft size={16} />
-        Work Permit Applications
+        {contract ? "Back to contract" : "Work Permit Applications"}
       </button>
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -101,7 +143,37 @@ export default function WorkPermitCase({ data, reference, agency, licence, onBac
           {savedCount(data)} of 12 saved
         </span>
       </div>
+      {contract && (
+        <div className="rounded-lg border border-teal-200 bg-teal-50 p-4 text-sm">
+          <p className="font-semibold">
+            Contract for {contract.worker || "unassigned worker"} / {contract.employer || "unassigned employer"}
+          </p>
+          <p className="mt-1">
+            Forms use the saved WP draft and any edits you saved to the supporting forms. Review the names above
+            before adding documents.
+          </p>
+          <button
+            disabled={busy}
+            className={action + " mt-2"}
+            onClick={() => {
+              if (confirmPermitNames(contract, data.maid.fullName, data.employer.fullName))
+                contract.link(contract.applicationId, data, reference);
+            }}
+          >
+            Auto-fill blank contract fields
+          </button>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-white p-3">
+        {contract && (
+          <button
+            disabled={busy || !selected.length}
+            onClick={attachSelected}
+            className="rounded-md bg-blue-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+          >
+            Add selected to contract ({selected.length})
+          </button>
+        )}
         <label className="mr-auto flex items-center gap-2 text-sm">
           <input
             type="checkbox"
@@ -124,7 +196,9 @@ export default function WorkPermitCase({ data, reference, agency, licence, onBac
       </div>
       <p className="text-sm text-slate-600">
         Downloads include the current details for each selected form, even if it has not been saved individually.
-        Supporting forms are unsigned review copies.
+        Supporting forms are unsigned review copies.{" "}
+        {contract &&
+          "Added PDFs are fixed copies. Add them again after editing, then save the contract before e-signing."}
       </p>
       {salaryNeedsReview && (
         <p className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">

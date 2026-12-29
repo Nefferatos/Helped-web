@@ -23,6 +23,7 @@ export function monthlyAmount(value: unknown) {
 export function inheritedValues(data: WorkPermitApplication, agency: string, licence: string): Values {
   const pdf = data.fillablePdfValues;
   const { maid, employer } = data;
+  const nationalities = ["Filipino","Myanmar","Indian","Other nationality"].filter(k=>pdf?.[k]===true);
   return {
     ref: data.applicationReference || "",
     worker: maid.fullName,
@@ -34,7 +35,7 @@ export function inheritedValues(data: WorkPermitApplication, agency: string, lic
     address: pdf?.Address ?? employer.address,
     fin: pdf?.FIN ?? maid.fin,
     dob: pdf?.["Maid birth date"] ?? maid.dateOfBirth,
-    nationality: maid.citizenship,
+    nationality: maid.citizenship || (nationalities.length===1 && nationalities[0]!=="Other nationality" ? nationalities[0] : ""),
     salary: monthlyAmount(pdf?.Salary ?? maid.salary),
     placement: pdf?.["Placement fee"] ?? maid.placementFee,
     agency,

@@ -13385,6 +13385,43 @@ const uploadSignedPdf = async (
   );
 };
 
+// A demo uses the staff page only. Never create a signer, token or request.
+const sendContractWhatsAppTest = async (env: Bindings, agencyId: number, ref: string, phone: string) => {
+  if (!/^\+[1-9]\d{7,14}$/.test(phone) || !/^[A-Za-z0-9_-]{1,100}$/.test(ref))
+    return { accepted: false, status: 400, error: "Check the contract reference and international test number." };
+  const allowed = await env.APP_DATA.get("esign-test-recipients:" + agencyId);
+  if (!allowed?.split(",").map(n=>n.trim()).includes(phone))
+    return { accepted: false, status: 403, error: "This number is not on the agency test list." };
+  const key = env.WASENDER_API_KEY?.trim();
+  if (!key) return { accepted: false, status: 503, error: "WhatsApp is unavailable." };
+  const data = await loadData(env, { readOnly: true });
+  if (!data.employers.some(item => item.refCode === ref && (item.agencyId ?? 1) === agencyId))
+    return { accepted: false, status: 404, error: "Contract not found." };
+  const link = "https://rinzinagency.com/agencyadmin/employment-contracts/" + ref + "/esign";
+  const message = "[TEST] At The Agency | Contract e-sign\n\nThis is a WhatsApp delivery test for contract " + ref + ". No signature is requested.\n\nStaff preview (agency login required)\n" + link;
+  try {
+    const response = await fetch("https://www.wasenderapi.com/api/send-message", {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+      body: JSON.stringify({to: phone,text: message}), signal: AbortSignal.timeout(15000),
+    });
+    const body = await response.json().catch(()=>({})) as {success?:boolean;data?:{msgId?:string|number}};
+    if (response.ok && body.success === true && body.data?.msgId != null)
+      return { accepted:true, status:200, messageId:String(body.data.msgId) };
+    return { accepted:false, status:502, error:"WaSender did not confirm acceptance (HTTP " + response.status + "). Check WhatsApp before retrying." };
+  } catch {
+    return { accepted:false, status:502, error:"WhatsApp acceptance unknown. Check the conversation before retrying." };
+  }
+};
+
+app.post("/api/employer-signing-requests/test-whatsapp", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async c=>{
+  const admin=c.get("agencyAdmin") as AgencyAdminRecord;
+  const body=await parseBody<{contractRefCode?:string;phone?:string}>(c.req.raw);
+  try { assertAiRateLimit("esign-test:"+admin.agencyId,3,60000); }
+  catch { return c.json({error:"Please wait a minute before another test."},429); }
+  const result=await sendContractWhatsAppTest(c.env,admin.agencyId,toTrimmedString(body?.contractRefCode),toTrimmedString(body?.phone));
+  return c.json(result,result.status as 200|400|403|404|502|503);
+}));
+
 const sendSigningLinkWhatsApp = async (
   env: Bindings,
   signer: {

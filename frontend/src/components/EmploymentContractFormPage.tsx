@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useRef, useCallback } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
@@ -16,7 +16,8 @@ import {
   Save, Users, Building2, Home, FilePlus2, AlertCircle, Wand2, Lock, RefreshCw,
 } from "lucide-react";
 import { downloadEmployerDocuments, downloadMergedEmployerPdf, openEmployerDocument, printEmployerDocument, printMergedEmployerPdf } from "@/lib/employerPdf";
-import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
+import { contractFromPermit, uploadPermitForms, wpCategory, type ContractWorkspace } from "@/lib/contractPermit";
+import { getStoredAgencyAdmin, getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
 import { findMatchingPricePlan, inferMaidType, loadPricePlans, type PricePlan } from "@/lib/pricePlans";
 import { adminPath } from "@/lib/routes";
 import { getExperienceBucket } from "@/lib/maids";
@@ -55,6 +56,7 @@ type MaidSearchResult = {
 type EmploymentContractPageMode = "create" | "edit" | "view";
 
 /* ─── constants ─── */
+const PermitForms = lazy(()=>import("@/pages/WorkPermitApplicationsPage"));
 const DOCUMENT_SECTIONS = [
   { title: "Maid Biodata Form", forms: ["Maid Biodata.pdf"] },
   { title: "Official Receipt", forms: ["Official Receipt.pdf"] },
@@ -653,6 +655,14 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const maidSelectionRequestRef = useRef(0);
   const [showMaidResults, setShowMaidResults] = useState(false);
   const [selectedMaidExperience, setSelectedMaidExperience] = useState("");
+  const permitAccess=Number(getStoredAgencyAdmin()?.agencyId)===1;
+  const [permitOpen,setPermitOpen]=useState(false);
+  useEffect(()=>{
+    if(!permitOpen)return;
+    const before=document.body.style.overflow;
+    document.body.style.overflow="hidden";
+    return ()=>{document.body.style.overflow=before};
+  },[permitOpen]);
   const [bulkUploadOpen, setBulkUploadOpen] = useState(false);
   const [categoryUploads, setCategoryUploads] = useState<Record<string, UploadedFile[]>>({});
   const [activeStep, setActiveStep] = useState<1 | 2 | 3 | 4>(hasStepQuery ? (requestedStep as 1 | 2 | 3 | 4) : 1);
@@ -677,7 +687,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     communicationToBuy: "",
   });
 
-  const [agency, setAgency] = useState({ caseReferenceNumber: isCreateMode ? "" : refCode || "", contractDate: todayIsoDate(), dateOfEmploymentDay: "", dateOfEmploymentMonth: "", dateOfEmploymentYear: "", invoiceNumber: "", serviceFee: "", deposit: "", sipFee: "", medicalFee: "", transportFee: "", documentFee: "", placementFee: "", insuranceFee: "", agencyWitness: "", maidId: "", handlingInHospitalFee: "", extensionFee: "", discountedFee: "", balanceFee: "" });
+  const [agency, setAgency] = useState({ wpApplicationId:"",wpReference:"",caseReferenceNumber: isCreateMode ? "" : refCode || "", contractDate: todayIsoDate(), dateOfEmploymentDay: "", dateOfEmploymentMonth: "", dateOfEmploymentYear: "", invoiceNumber: "", serviceFee: "", deposit: "", sipFee: "", medicalFee: "", transportFee: "", documentFee: "", placementFee: "", insuranceFee: "", agencyWitness: "", maidId: "", handlingInHospitalFee: "", extensionFee: "", discountedFee: "", balanceFee: "" });
   const [selectedPricePlanId, setSelectedPricePlanId] = useState("");
   const [pricePlans, setPricePlans] = useState<PricePlan[]>([]);
   const [selectedMaidType, setSelectedMaidType] = useState("");
@@ -821,6 +831,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
       const next = { ...current } as Record<string, unknown>;
       const existing = current as Record<string, unknown>;
       for (const key of Object.keys(current)) {
+        if(key==="wpApplicationId" || key==="wpReference")continue;
         const value = source[key];
         if ((typeof existing[key] === "string" && existing[key].trim()) || value == null) continue;
         if (typeof value === "string" || typeof value === "number") next[key] = String(value);
@@ -845,6 +856,25 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     }
     setDirty(true);
   }, []);
+  const permitWorkspace:ContractWorkspace={
+    applicationId:agency.wpApplicationId,
+    employer:employer.name,
+    worker:maid.name,
+    close:()=>setPermitOpen(false),
+    link:(id,data,reference)=>{
+      setAgency(old=>({...old,wpApplicationId:id,wpReference:reference||"WP-"+id.slice(0,8)}));
+      applyContractDraft(contractFromPermit(data));
+      toast.success("WP draft linked. Review the auto-filled fields and save the contract.");
+    },
+    attach:async files=>{
+      const uploads=await uploadPermitForms(files,refCode||agency.caseReferenceNumber);
+      setCategoryUploads(old=>({...old,[wpCategory]:mergeUploadedFiles(old[wpCategory]??[],uploads)}));
+      setSelectedDocs(new Set(uploads.map(docKey)));
+      setDirty(true);
+      setPermitOpen(false);
+      toast.success("PDFs added and selected. Save the contract before preparing e-signatures.");
+    }
+  };
   const invoiceDraftAppliedRef = useRef(false);
   useEffect(() => {
     const state = location.state && typeof location.state === "object" ? location.state as { invoiceDraft?: Record<string, unknown> } : null;
@@ -1047,7 +1077,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
 
       const caseReferenceNumber = agency.caseReferenceNumber.trim() || (isCreateMode ? "" : refCode || "");
       const agencyPayload = { ...agency, caseReferenceNumber };
-      setAgency(agencyPayload);
+      if(agency.caseReferenceNumber!==caseReferenceNumber) setAgency(agencyPayload);
       const body = {
         existingRefCode: refCode || null,
         refCode: refCode || null,
@@ -1717,6 +1747,33 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                 <h3 className="text-[13px] font-bold text-blue-950">Contract Documents &amp; Forms</h3>
                 <span className="ml-auto text-[11px] font-medium text-blue-900">Upload completed PDF or Excel forms</span>
               </div>
+              {permitAccess && <div className="border-b border-blue-200 bg-slate-50">
+                <div className="flex flex-wrap items-center gap-3 p-4">
+                  <div className="min-w-52 flex-1">
+                    <h4 className="font-bold text-slate-900">WP draft &amp; fillable forms</h4>
+                    <p className="text-sm">{agency.wpApplicationId?"Linked to "+agency.wpReference+". Edit the draft or any of its 11 forms.":"Choose a saved WP draft or import one to fill blank contract details and prepare 11 forms."}</p>
+                  </div>
+                  <button type="button" className="rounded-lg bg-teal-700 px-4 py-2 font-semibold text-white" disabled={isSubmitting} onClick={()=>setPermitOpen(true)}>
+                    {agency.wpApplicationId?"Edit WP & forms":"Auto-fill from WP draft"}
+                  </button>
+                  {agency.wpApplicationId && <button type="button" className="text-sm text-slate-700 underline" onClick={()=>{
+                    if(!window.confirm("Unlink the WP draft? Existing contract details and PDF copies will remain. Review them before signing."))return;
+                    setAgency(old=>({...old,wpApplicationId:"",wpReference:""}));setSelectedDocs(new Set());
+                  }}>Unlink</button>}
+                </div>
+                {permitOpen && createPortal(<div className="fixed inset-0 z-[1000] overflow-auto overscroll-contain bg-slate-50 text-slate-900" role="dialog" aria-modal="true" aria-label="WP draft and fillable forms">
+                  <Suspense fallback={<p className="p-6">Opening WP forms...</p>}>
+                    <PermitForms contract={permitWorkspace}/>
+                  </Suspense>
+                </div>,document.body)}
+                {!!categoryUploads[wpCategory]?.length && <>
+                  <p className="px-4 text-sm font-semibold">WP copies for signing</p>
+                  <p className="px-4 text-xs">These copies stay as added. After edits, add fresh copies and select only the versions to sign. Save the contract before sending.</p>
+                  <CategoryFileUpload category={wpCategory} refCode={refCode||agency.caseReferenceNumber||"temp"}
+                    uploads={categoryUploads[wpCategory]} onUpload={updater=>updateCategoryUploads(wpCategory,updater)}
+                    isSelected={file=>selectedDocs.has(docKey(file))} onToggleSelection={file=>toggleDoc(docKey(file))}/>
+                </>}
+              </div>}
               <div>
                 {DOCUMENT_SECTIONS.map((section) => (
                   <section key={section.title}>

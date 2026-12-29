@@ -92,6 +92,30 @@ export default function ContractESignSetupPage() {
     finally { setChecking(false); }
   };
 
+  const [testPhone, setTestPhone] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState("");
+  const testRecipient = testPhone.replace(/[ ()-]/g, "");
+  const sendTest = async () => {
+    if (testing || sending || !/^\+[1-9]\d{7,14}$/.test(testRecipient)) return;
+    if (!window.confirm("Send one test to " + testRecipient + " for contract " + refCode + "? No signing link or PDF will be sent.")) return;
+    setTesting(true);
+    setTestResult("");
+    try {
+      const response = await fetch("/api/employer-signing-requests/test-whatsapp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+        body: JSON.stringify({ contractRefCode: refCode, phone: testRecipient }),
+      });
+      const result = await response.json() as { accepted?: boolean; error?: string };
+      setTestResult(response.ok && result.accepted
+        ? "WaSender accepted the test. Check WhatsApp to confirm receipt."
+        : result.error || "Acceptance unknown. Check WhatsApp before retrying.");
+    } catch {
+      setTestResult("Acceptance unknown. Check WhatsApp before retrying.");
+    } finally { setTesting(false); }
+  };
+
   const sendToEmployer = async () => {
     if (!canSend) {
       toast.error(!allMapped ? "Assign and activate a signature mapping for every selected PDF first." : !employerPhone || !employerEmail || !employerName ? "Add the employer's name, email, and WhatsApp number in the contract first." : "Each selected mapping must require exactly one signature: the employer's.");
@@ -139,6 +163,18 @@ export default function ContractESignSetupPage() {
       <p className="mt-2 text-sm font-medium text-slate-700">Recipient: {employerName || "Employer name missing"}{employerPhone ? ` · ${employerPhone}` : " · WhatsApp number missing"}</p>
     </header>
 
+    <details className="rounded-xl border border-slate-200 bg-white p-4">
+      <summary className="cursor-pointer font-semibold text-slate-800">Test WhatsApp delivery</summary>
+      <p className="my-3 text-sm text-slate-600">Send a test message with a staff-only preview link to an approved test number. This leaves the employer and signing requests unchanged.</p>
+      <div className="flex flex-wrap gap-2">
+        <input type="tel" autoComplete="off" disabled={testing} aria-label="Test WhatsApp number" placeholder="+ country code and number" className="rounded-md border p-2" value={testPhone} onChange={e=>{setTestPhone(e.target.value);setTestResult("");}} />
+        <button type="button" className="rounded-md border border-blue-700 px-4 py-2 font-semibold text-blue-800 disabled:opacity-50" disabled={testing || sending || loading || !/^\+[1-9]\d{7,14}$/.test(testRecipient)} onClick={sendTest}>
+          {testing ? "Sending test..." : "Send WhatsApp test"}
+        </button>
+      </div>
+      <p role="status" className="mt-2 text-sm">{testResult}</p>
+    </details>
+
     {loading ? <div className="flex items-center gap-2 rounded-xl border bg-white p-5 text-sm text-slate-600"><Loader2 className="h-4 w-4 animate-spin" /> Loading contract documents…</div> : documents.length === 0 ? <div className="rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950">No selected PDF forms were found. Return to the contract, select the PDFs, then open this page again.</div> : <section className="space-y-3">
       {documents.map((file, index) => {
         const mapping = mappings[file.url];
@@ -154,7 +190,7 @@ export default function ContractESignSetupPage() {
 
     <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
       <div className="text-sm text-slate-700">{allMapped ? "All selected forms have an active mapping." : "Every selected form needs its own active signature mapping before sending."}{allMapped && !employerOnlyMappings && <p className="mt-1 font-semibold text-amber-800">Each mapping must require exactly one employer signature for this send.</p>}{(!employerName || !employerEmail || !employerPhone) && <p className="mt-1 font-semibold text-amber-800">Complete the employer name, email, and WhatsApp number in the contract before sending.</p>}</div>
-      <button type="button" disabled={!canSend || sending || loading} onClick={() => void sendToEmployer()} className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">{sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />} Send to employer via WhatsApp</button>
+      <button type="button" disabled={!canSend || sending || testing || loading} onClick={() => void sendToEmployer()} className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">{sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />} Send to employer via WhatsApp</button>
     </section>
 
     {request?.request && <section className="space-y-3 rounded-xl border border-violet-200 bg-violet-50 p-4">

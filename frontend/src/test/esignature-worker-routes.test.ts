@@ -260,6 +260,38 @@ describe("Worker e-signature routes", () => {
     }
   });
 
+  it("sends a staff-only WhatsApp test without a signer, private fields or signing token", async () => {
+    const env = createEnv(true);
+    env.STORAGE_BACKEND = "supabase";
+    env.WASENDER_API_KEY = "test-only";
+    const phone = "+639000000000";
+    vi.mocked(env.APP_DATA.get).mockImplementation(async (key: string) =>
+      key === "esign-test-recipients:1" ? phone : JSON.stringify({ __v: 2 }));
+    const sends: {to:string;text:string}[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/rest/v1/app_data")) return jsonResponse([{ updated_at:new Date().toISOString(), data: {
+        agencyAdminSession: authSession, employers: [{ agencyId:1,refCode:"03149",employer:{name:"Private name"} }]
+      } }]);
+      if (String(input)==="https://www.wasenderapi.com/api/send-message") {
+        sends.push(JSON.parse(String(init?.body)));
+        return jsonResponse({success:true,data:{msgId:123}});
+      }
+      throw Error("Unexpected call");
+    });
+    const send = (to:string) => fetchWorker("/api/employer-signing-requests/test-whatsapp", {
+      method:"POST",headers:authHeaders,body:JSON.stringify({contractRefCode:"03149",phone:to})
+    },env);
+    expect((await send("+639111111111")).status).toBe(403);
+    expect(sends).toHaveLength(0);
+    const response=await send(phone);
+    expect(response.status).toBe(200);
+    expect(sends).toHaveLength(1);
+    expect(sends[0].to).toBe(phone);
+    expect(sends[0].text).toContain("/agencyadmin/employment-contracts/03149/esign");
+    expect(sends[0].text).not.toContain("/esign/");
+    expect(sends[0].text).not.toContain("Private name");
+  });
+
   it("rejects helper signers at request creation", async () => {
       vi.stubGlobal("fetch", authMockFetch);
       const response = await fetchWorker(

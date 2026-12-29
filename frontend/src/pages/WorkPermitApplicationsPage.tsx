@@ -1,3 +1,4 @@
+import {confirmPermitNames,type ContractWorkspace } from "@/lib/contractPermit";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { FileDown, FilePlus2, FileUp, Printer, Mail, MessageCircle, Save, Search, Eye, AlertTriangle, X } from "lucide-react";
 import { toast } from "@/components/ui/sonner";
@@ -33,8 +34,9 @@ const FdwFormsReview = lazy(()=>import("./FdwFormsReview"));
 const WorkPermitCase = lazy(() => import("@/components/WorkPermitCase"));
 const WorkPermitPdfEditor = lazy(() => import("@/components/WorkPermitPdfEditor"));
 
-export default function WorkPermitApplicationsPage() {
-  const [caseId,setCaseId] = useState("");
+export default function WorkPermitApplicationsPage({contract}:{contract?:ContractWorkspace}={}) {
+  const [caseId,setCaseId] = useState(contract?.applicationId||"");
+  const [loadingCases,setLoadingCases]=useState(true);
   const [sort,setSort] = useState("updated");
   const [downloadingId, setDownloadingId] = useState("");
   const [editingPdf, setEditingPdf] = useState(false);
@@ -59,9 +61,18 @@ export default function WorkPermitApplicationsPage() {
   const caseAccess = Number(admin.agencyId) === 1;
   const activeCase = rows.find(row=>row.id===caseId);
   const refresh = useCallback(async () => {
-    try { const result = await api<{ applications: ApiRow[] }>("/api/work-permit-applications"); setRows(result.applications); }
+    setLoadingCases(true);
+    try {
+      if(contract?.applicationId){
+        const {application}=await api<{application:ApiRow}>("/api/work-permit-applications/"+encodeURIComponent(contract.applicationId));
+        setRows([application]);setCaseId(application.id);
+      }else{
+        const result=await api<{applications:ApiRow[]}>("/api/work-permit-applications");setRows(result.applications);
+      }
+    }
     catch (error) { toast.error(error instanceof Error ? error.message : "Could not load applications"); }
-  }, []);
+    finally {setLoadingCases(false)}
+  }, [contract?.applicationId]);
   useEffect(() => { void refresh(); void api<{ employers: EmployerRecord[] }>("/api/employers/list?page=1&pageSize=100").then(r => setEmployers(r.employers || [])).catch(() => {}); void api<typeof agencyProfile>("/api/company").then(setAgencyProfile).catch(() => {}); }, [refresh]);
   useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
   const filtered = useMemo(() => rows.filter(row => (statusFilter === "ALL" || row.status === statusFilter) && `${row.application_reference} ${row.application_data.employer?.fullName || ""} ${row.application_data.maid?.fullName || ""}`.toLowerCase().includes(query.toLowerCase())), [rows, query, statusFilter]);
@@ -122,7 +133,7 @@ export default function WorkPermitApplicationsPage() {
   };
   const importPdf = async (file?: File) => {
     if (!file) return;
-    if(caseAccess){
+    if(caseAccess&&!contract){
       try {
         if(await trySupporting(file))return;
         if(!current && file.size<=10*1024*1024){
@@ -219,6 +230,8 @@ export default function WorkPermitApplicationsPage() {
     setStatusFilter("ALL");
     setPage(1);
     closePdf();
+    if(contract&&!pdfRow)setQuery(saved.application_reference);
+    if(contract&&pdfRow) setCaseId(saved.id);
     toast.success("Work Permit draft saved");
   };
   const downloadFillable = async (row: ApiRow) => {
@@ -299,16 +312,32 @@ export default function WorkPermitApplicationsPage() {
       return makeWorkPermitPdf(data,{name:agency,licenceNo:licence,representative:data.agencyRepresentativeName,eaRegistration:data.agencyEaRegistrationNumber}).output("blob");
     };
     return <Suspense fallback={<p className="p-6">Loading case documents...</p>}>
-      <WorkPermitCase key={row.id} data={data} reference={reference} agency={agency} licence={licence} onBack={()=>setCaseId("")} editWp={()=>openApplication(row)} wpBlob={wpBlob} save={next=>saveForms(row,next)}/>
+      <WorkPermitCase contract={contract} key={row.id} data={data} reference={reference} agency={agency} licence={licence} onBack={contract?contract.close:()=>setCaseId("")} editWp={()=>openApplication(row)} wpBlob={wpBlob} save={next=>saveForms(row,next)}/>
     </Suspense>;
   }
   if (editingPdf) return (
     <Suspense fallback={<p className="p-6">Loading PDF editor...</p>}>
-      <WorkPermitPdfEditor initialPdf={initialPdf} initialDraft={initialDraft} trySupporting={caseAccess?trySupporting:undefined} inCase={!!activeCase} onClose={closePdf} onSave={savePdf}
+      <WorkPermitPdfEditor initialPdf={initialPdf} initialDraft={initialDraft} trySupporting={caseAccess&&!contract?trySupporting:undefined} inCase={!!activeCase} onClose={closePdf} onSave={savePdf}
         saved={pdfRow ? { id: pdfRow.id, reference: pdfRow.application_reference, values: pdfRow.application_data.fillablePdfValues } : undefined} />
     </Suspense>
   );
 
+  if(contract&&!current){
+    return <main className="mx-auto max-w-3xl space-y-4 p-6">
+      <button className="text-sm text-blue-700" onClick={contract.close}>Back to contract</button>
+      <h1 className="text-xl font-semibold">Choose a WP draft</h1>
+      <p>Contract for {contract.worker||"unassigned worker"} / {contract.employer||"unassigned employer"}. Check both names. Linking fills blank contract fields only.</p>
+      {loadingCases?<p>Loading drafts...</p>:contract.applicationId?<div>Linked draft unavailable. <button className="underline" onClick={refresh}>Retry</button></div>:<>
+      <div className="flex flex-wrap gap-2">
+      <input type="search" aria-label="Search WP drafts" className="min-w-0 flex-1 rounded border p-2" placeholder="Worker, employer or WP reference" value={query} onChange={e=>setQuery(e.target.value)}/>
+      <button className="rounded border bg-white px-3 py-2 text-blue-700" onClick={()=>setEditingPdf(true)}>Import WP draft PDF</button></div>
+      {!filtered.length&&<p>No matching drafts. Import a WP draft PDF or try another name.</p>}
+      {filtered.map(row=><div key={row.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-white p-4">
+        <div><strong>{row.application_reference}</strong><p>Worker {row.application_data.maid.fullName||"unassigned"} / Employer {row.application_data.employer.fullName||"unassigned"}</p></div>
+        <button className="rounded bg-teal-700 px-3 py-2 text-sm font-semibold text-white" onClick={()=>{if(confirmPermitNames(contract,row.application_data.maid.fullName,row.application_data.employer.fullName)){contract.link(row.id,row.application_data,row.application_reference);setCaseId(row.id)}}}>Link and auto-fill</button>
+      </div>)}</>}
+    </main>
+  }
   if (current) return <main className="mx-auto max-w-7xl space-y-4 p-4 md:p-6">
     <div className="flex flex-wrap items-start justify-between gap-3"><div><button onClick={() => { setCurrent(null); setReview([]); }} className="mb-2 text-sm text-blue-700">← Work Permit Applications</button><h1 className="text-2xl font-bold text-slate-900">{recordId ? "Edit Work Permit application" : "New Work Permit application"}</h1><p className="text-sm text-slate-500">Review all imported or autofilled information. PDF generation does not submit to MOM.</p></div><div className="flex flex-wrap gap-2"><label className="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm"><FileUp size={16}/>Import PDF<input type="file" accept="application/pdf" hidden onChange={e => { void importPdf(e.target.files?.[0]); e.target.value = ""; }}/></label><button onClick={previewPdf} className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm"><Eye size={16}/>Preview PDF</button><button onClick={() => void downloadPdf()} className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm"><FileDown size={16}/>Generate & Download</button>{recordId && <><button onClick={() => void downloadStoredPdf("source")} className="rounded-md border px-3 py-2 text-sm">Download source PDF</button><button onClick={() => void downloadStoredPdf("generated")} className="rounded-md border px-3 py-2 text-sm">Download saved PDF</button></>}<button onClick={printPdf} className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm"><Printer size={16}/>Print</button><button onClick={shareEmail} className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm"><Mail size={16}/>Email draft</button><button onClick={shareWhatsApp} className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm"><MessageCircle size={16}/>WhatsApp</button><button disabled={busy} onClick={() => void save()} className="inline-flex items-center gap-2 rounded-md bg-emerald-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"><Save size={16}/>{busy ? "Saving…" : "Save Draft"}</button></div></div>
     {!!review.length && <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm"><div className="flex items-center gap-2 font-semibold"><AlertTriangle size={17}/>Import review required</div><ul className="ml-5 list-disc">{review.map((item, i) => <li key={i}>{item}</li>)}</ul>{sourceFile && <p className="mt-1">Source: {sourceFile.name}. Imported signatures are never reused.</p>}</div>}
