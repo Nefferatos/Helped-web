@@ -156,6 +156,15 @@ async function main(mode) {
       await saveSession("session.bin");
       if (setup || retry) fs.rmSync(file(retryFile), {force:true});
       const reviews = results.filter((r) => r.action === "Review").length;
+      const counts = results.reduce((summary, row) => {
+        summary[row.action] = (summary[row.action] || 0) + 1;
+        return summary;
+      }, {});
+      log((mode === "apply" ? "Live run" : "Preview only, no changes saved") +
+        " | New hidden " + (counts["Create hidden"] || 0) +
+        " | Updates " + (counts.Update || 0) +
+        " | Unchanged " + (counts.Unchanged || 0) +
+        " | Review " + reviews);
       log("Completed " + results.length + " profiles, " + reviews + " for review.");
       if (reviews) process.exitCode = 2;
     } finally {

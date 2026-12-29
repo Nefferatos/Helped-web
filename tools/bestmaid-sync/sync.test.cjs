@@ -133,3 +133,13 @@ test("Chrome crawls two pages and syncs through the agency API without live requ
     await browser.close();
   }
 });
+test("equal UTC timestamps pass but a changed record still requires review", async () => {
+  const item = { ...require("../bestmaid-preview/preview").parse(sourceText), id:"100" };
+  const old = {...item.profile, id:1, agencyId:1, isPublic:false, updatedAt:"2026-12-29T12:34:56.123+00:00", photoDataUrls:[], videoDataUrl:""};
+  const check = async updatedAt => {
+    const api = async route => route.startsWith("/maids?") ? {maids:[old],total:1} : {maid:{...old,updatedAt}};
+    return (await sync({ api, items:[item], agencyId:1, state:{} }))[0].action;
+  };
+  assert.equal(await check("2026-12-29T12:34:56.123000Z"), "Unchanged");
+  assert.equal(await check("2026-12-29T12:34:56.123001Z"), "Review");
+});

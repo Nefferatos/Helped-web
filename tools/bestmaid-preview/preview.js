@@ -48,7 +48,8 @@ const BestMaidPreview = (() => {
       restricted = index(/^\(Employer login is required to view this Introduction\)$/i);
     const end = index(/^Last updated On\s+/i),
       history = index(/^Historical Record$/i);
-    const positions = [start, lang, other, skills, jobs, pub, priv, restricted, end, history];
+    const optionalTables = [skills, jobs].filter(i => i !== -1);
+    const positions = [start, lang, other, ...optionalTables, pub, priv, restricted, end, history];
     if (positions.some((v, i) => v < 0 || (i && v <= positions[i - 1])) || priv + 1 !== restricted)
       throw Error(
         "Incomplete page or unfamiliar section order. Include both introductions, last update and historical record.",
@@ -94,7 +95,7 @@ const BestMaidPreview = (() => {
     const preferences = {},
       answers = [];
     let unknown = 0;
-    for (const row of lines.slice(other, skills)) {
+    for (const row of lines.slice(other, optionalTables[0] ?? pub)) {
       const value = row.replace(/^Other Information\s*/i, "");
       const day = value.match(/^Number of off-days per month:\s*(\d+)\b/i);
       if (day) preferences.offDaysPerMonth = day[1];
@@ -107,7 +108,7 @@ const BestMaidPreview = (() => {
     if (answers.length) preferences.otherInformation = Object.fromEntries(answers);
     if (unknown) notes.push(unknown + " unanswered preference questions left unknown");
     notes.push("Skill ratings and photos need separate verification");
-    const jobRows = lines.slice(jobs + 1, pub);
+    const jobRows = jobs < 0 ? [] : lines.slice(jobs + 1, pub);
     const jobsParsed = jobRows.map((row) => row.split("\t").map((v) => v.trim()));
     if (jobsParsed.length && jobsParsed.every((r) => r.length === 6 && /^\d{4}$/.test(r[0]))) {
       profile.employmentHistory = jobsParsed.map(([from, to, country, employer, duties, remarks]) => ({
@@ -154,12 +155,21 @@ const BestMaidPreview = (() => {
   function compare(items, baseline, agencyId) {
     if (!Number.isSafeInteger(agencyId) || agencyId < 1) throw Error("Choose a valid agency.");
     const existing = new Map(),
+      spacedReferences = new Set(),
       counts = new Map();
     for (const row of baseline) {
       const p = row.profile ?? row;
-      if (!Number.isSafeInteger(p.agencyId) || !validReference(p.referenceCode || ""))
+      const ref = typeof p.referenceCode === "string" ? p.referenceCode : "";
+      const compact = ref.replace(/ /g, "");
+      if (!Number.isSafeInteger(p.agencyId) || !validReference(compact))
         throw Error("Each snapshot row needs a numeric agencyId and a referenceCode.");
       if (p.agencyId !== agencyId) continue;
+      // A spaced legacy code may refer to the same person. Never merge it
+      // automatically or create a second record under the compact spelling.
+      if (compact !== ref) {
+        spacedReferences.add(norm(compact));
+        continue;
+      }
       const k = norm(p.referenceCode);
       existing.set(k, [...(existing.get(k) || []), row]);
     }
@@ -174,6 +184,7 @@ const BestMaidPreview = (() => {
       const k = norm(p.referenceCode),
         matches = existing.get(k) || [];
       const review = (reason) => ({ ...item, status: "Review", notes: [reason, ...item.notes] });
+      if (spacedReferences.has(k)) return review("Possible match with a spaced Rinzin reference code");
       if (counts.get(k) > 1 || matches.length > 1) return review("Duplicate reference code");
       if (!p.dateOfBirth || !item.updated) return review("Missing comparison date");
       if (!matches.length) return { ...item, status: "New" };

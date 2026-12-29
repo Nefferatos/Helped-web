@@ -64,3 +64,21 @@ test("rejects merged or incomplete pages, guards restricted text", () => {
   );
   assert.equal(compare([parse(sample.replace("12-Jan", "31-Feb"))], [], 1)[0].status, "Review");
 });
+
+test("spaced Rinzin codes only block possible matches in the same agency", () => {
+  const spaced = { ...record, referenceCode: "ABC -101" };
+  const unrelated = { ...record, referenceCode: "XYZ 002" };
+  const status = rows => compare([item], rows, 1)[0].status;
+  assert.equal(status([unrelated]), "New");
+  assert.equal(status([record, unrelated]), "Unchanged");
+  assert.equal(status([spaced]), "Review");
+  assert.equal(status([spaced, record]), "Review");
+  assert.equal(status([{ ...spaced, agencyId: 2 }]), "New");
+  assert.throws(() => status([{...record, referenceCode: "   "}]));
+});
+test("profiles with no skills or employment table preserve absent history", () => {
+  const parsed = parse(sample.replace(/Maid Skills[\s\S]*?Public Introduction/, "Public Introduction"));
+  assert.equal(parsed.profile.employmentHistory, undefined);
+  assert.equal(parsed.profile.introduction.publicIntro, "Public words");
+  assert.equal(parsed.profile.skillsPreferences.otherInformation["Car wash?"], false);
+});

@@ -3,6 +3,12 @@ const { compare } = require("../bestmaid-preview/preview");
 const { createHash } = require("node:crypto");
 const { isDeepStrictEqual: equal } = require("node:util");
 const key = (s) => s.trim().toUpperCase();
+// The list API serializes UTC as +00:00 and detail records can use Z.
+function sameTimestamp(a,b) {
+  if (a === b) return true;
+  const normalize = s => typeof s === "string" && s.replace(/\+00:00$/, "Z").replace(/(\.\d*?)0+Z$/, "$1Z").replace(/\.Z$/, "Z");
+  return Number.isFinite(Date.parse(a)) && normalize(a) === normalize(b);
+}
 const digest = (v) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const required = [
   "type",
@@ -163,7 +169,7 @@ async function sync({ api, items, agencyId, state, apply = false, save = () => {
       if (
         maid?.id !== old.id ||
         maid.agencyId !== agencyId ||
-        maid.updatedAt !== old.updatedAt ||
+        !sameTimestamp(maid.updatedAt, old.updatedAt) ||
         maid.isPublic !== old.isPublic ||
         maid.referenceCode !== old.referenceCode ||
         maid.dateOfBirth !== old.dateOfBirth ||
