@@ -1,0 +1,233 @@
+﻿<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+  />
+  <title>Maid List • Local comparison</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      background: #f1f5f5;
+      color: #17323c;
+      font:
+        15px/1.55 system-ui,
+        sans-serif;
+      margin: 0;
+    }
+    main {
+      max-width: 1080px;
+      margin: auto;
+      padding: 32px 20px;
+    }
+    header {
+      background: #11363a;
+      color: #fff;
+    }
+    header main {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-block: 20px;
+    }
+    header small {
+      color: #a8e9ce;
+      letter-spacing: 2px;
+    }
+    h1 {
+      font-size: clamp(25px, 4vw, 36px);
+      margin: 0;
+      letter-spacing: -1px;
+    }
+    h2 {
+      font-size: 18px;
+      margin: 0 0 8px;
+    }
+    p {
+      margin: 5px 0;
+      color: #50666e;
+    }
+    section,
+    article {
+      background: white;
+      border-radius: 14px;
+      border: 1px solid #d7e1e3;
+      padding: 21px;
+      margin: 14px 0;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    button,
+    input {
+      font: inherit;
+      padding: 9px 14px;
+      border-radius: 8px;
+      border: 1px solid #a9c3c3;
+      background: white;
+      color: #15494d;
+      font-weight: 600;
+    }
+    button {
+      cursor: pointer;
+    }
+    button:hover {
+      background: #def5ee;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    button.primary {
+      background: #00695c;
+      color: white;
+    }
+    button.primary:hover {
+      background: #005248;
+    }
+    input {
+      width: 86px;
+    }
+    #stats {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin: 22px 0;
+    }
+    #stats div {
+      background: #dfeceb;
+      padding: 12px;
+      border-radius: 12px;
+      font-size: 14px;
+    }
+    strong {
+      display: block;
+      font-size: 25px;
+    }
+    .badge {
+      background: #e0f4e9;
+      color: #06624a;
+      border-radius: 7px;
+      font-size: 13px;
+      font-weight: 650;
+      padding: 4px 10px;
+    }
+    .Review,
+    .warn {
+      color: #945103;
+      background: #fff3dc;
+    }
+    .Changed {
+      color: #18469e;
+      background: #e6efff;
+    }
+    details {
+      margin-top: 10px;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+    }
+    ul {
+      color: #566973;
+    }
+    #status {
+      padding: 10px 0;
+    }
+    #error {
+      color: #a03012;
+    }
+    #stats,
+    article {
+      overflow-wrap: anywhere;
+    }
+    small {
+      font-size: 12px;
+    }
+    textarea {
+      width: 100%;
+      font: inherit;
+      padding: 8px;
+      margin: 10px 0;
+    }
+    button:focus-visible,
+    summary:focus-visible {
+      outline: 3px solid #1688a0;
+    }
+    @media (max-width: 650px) {
+      #stats {
+        grid-template-columns: 1fr 1fr;
+      }
+      header main {
+        flex-wrap: wrap;
+      }
+    }
+  </style>
+  <header>
+    <main><b>Rinzin Agency &nbsp; / &nbsp; Maid List</b><small>LOCAL PREVIEW ONLY</small></main>
+  </header>
+  <main>
+    <h1>BestMaid profile comparison</h1>
+    <p>
+      Check exported profiles for changes. Files stay in this tab. Nothing is uploaded, published or deleted.
+    </p>
+    <section>
+      <h2>1 &nbsp; Choose a comparison list</h2>
+      <div class="row">
+        <label>Agency ID <input id="agency" type="number" min="1" value="1" /></label>
+        <button id="load">Open Maid List JSON</button
+        ><input id="snapshot" hidden type="file" accept=".json" />
+        <button id="remember" disabled>Use current scan as baseline</button>
+      </div>
+      <p id="base">
+        No baseline yet. “New” means unseen in this preview, not confirmed absent from the website.
+      </p>
+    </section>
+    <section>
+      <h2>2 &nbsp; Read profile exports</h2>
+      <p>
+        Use one complete BestMaid page per .txt file. Watch a local folder to rescan every 15 seconds in
+        Chrome or Edge.
+      </p>
+      <div class="row" style="margin-top: 14px">
+        <button class="primary" id="choose">Open text files</button
+        ><input id="files" type="file" accept=".txt" multiple hidden />
+        <button id="watch">Watch folder</button><button id="stop" hidden>Stop watching</button
+        ><button id="demo">Try fictional example</button><button id="clear">Clear</button>
+      </div>
+      <details>
+        <summary>Paste a profile instead</summary>
+        <textarea rows="4" id="text" placeholder="Paste the full profile text here"></textarea
+        ><button id="paste">Preview pasted text</button>
+      </details>
+      <div role="alert" id="error"></div>
+    </section>
+    <div id="stats"></div>
+    <div id="status" role="status"></div>
+    <div id="results"></div>
+    <details>
+      <summary>How matching works</summary>
+      <p>
+        Match by agency ID and reference code. Different names or birth dates, duplicate references, and older
+        exports require review. Missing profiles never imply deletion. Only the fields present in an export
+        are compared. Private introductions and history are compared in memory but their contents stay hidden.
+        No browser login, photo retrieval or database connection is used.
+      </p>
+      <p>
+        A snapshot is an array of website profile objects, or an object containing a maids array. Each record
+        needs a numeric agencyId, referenceCode, fullName and ISO dateOfBirth. Clear or close this page to
+        discard the comparison.
+      </p>
+    </details>
+  </main>
+  <script src="preview.js"></script>
+  <script src="app.js"></script>
+</html>
