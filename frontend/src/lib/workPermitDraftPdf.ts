@@ -11,6 +11,7 @@ const dateDisplay = (value: string) => {
 
 export const makeWorkPermitPdf = (application: WorkPermitApplication, agency: Agency = {}, options: { sample?: boolean } = {}) => {
   const pdf = new jsPDF({ unit: "mm", format: "a4" });
+  if (options.sample) pdf.setProperties({ title: "WP draft - unsigned review sample" });
   const pageWidth = 210;
   const left = 14;
   const right = 196;

@@ -7,7 +7,7 @@ import { adminPath } from "@/lib/routes";
 import { IN_PERSON_CONSENT_TEXT, IN_PERSON_CONSENT_VERSION, type InPersonFieldMapping, type InPersonSignerRole } from "../../../shared/in-person-esignature";
 
 type Doc = { name: string; url: string; category: string };
-type Template = { id: string; source_storage_ref: string; template_key: string; version: number; fields: InPersonFieldMapping[]; required_signer_roles: InPersonSignerRole[]; require_staff_content_review: boolean; document_instances?: Array<{ document_storage_ref: string }> };
+type Template = { reusable?:boolean; id: string; source_storage_ref: string; template_key: string; version: number; fields: InPersonFieldMapping[]; required_signer_roles: InPersonSignerRole[]; require_staff_content_review: boolean; document_instances?: Array<{ document_storage_ref: string }> };
 type Flow = { id: string; doc: Doc; template: Template; roleIndex: number };
 type Session = { id: string; template_id: string; status: string };
 export type SigningDocumentStatus = { status: "MAPPING_REQUIRED" | "NOT_SIGNED" | "PENDING" | "PARTIALLY_SIGNED" | "SIGNED"; sessionId?: string };
@@ -92,6 +92,7 @@ export const InPersonSigningWorkflow = ({ contractRefCode, documents, selectedDo
   const [contentReviewed, setContentReviewed] = useState(false);
   const [documentTotal, setDocumentTotal] = useState(0);
   const [completedInRun, setCompletedInRun] = useState(0);
+  const resumedRef = useRef<Flow[]>([]);
   const sessionKeysRef = useRef(new Map<string, string>());
   const current = flow[0];
   const currentRole = current?.template.required_signer_roles[current.roleIndex];
@@ -116,6 +117,7 @@ export const InPersonSigningWorkflow = ({ contractRefCode, documents, selectedDo
         if (!live) return;
         setTemplates(loadedTemplates);
 
+        const signedBySession = new Map<string, InPersonSignerRole[]>();
         const statuses: Record<string, SigningDocumentStatus> = {};
         for (const doc of documents.filter((item) => /\.pdf$/i.test(item.name))) {
           const template = loadedTemplates.find((item) => item.source_storage_ref === doc.url || item.document_instances?.some((instance) => instance.document_storage_ref === doc.url));
@@ -126,27 +128,31 @@ export const InPersonSigningWorkflow = ({ contractRefCode, documents, selectedDo
           if (latest.status === "COMPLETED") { statuses[doc.url] = { status: "SIGNED", sessionId: latest.id }; continue; }
           if (["IN_PROGRESS", "AWAITING_FINALIZATION", "FINALIZING"].includes(latest.status)) {
             const details = await fetch(`/api/in-person-signing/sessions/${encodeURIComponent(latest.id)}`, { headers: getAgencyAdminAuthHeaders() });
+            if (!details.ok) throw new Error("Could not check existing signatures. Reopen signing to retry.");
             const detailBody = await details.json().catch(() => ({})) as { signatures?: Array<{ signer_role: InPersonSignerRole }> };
-            const signedCount = detailBody.signatures?.length ?? 0;
+            const roles = (detailBody.signatures ?? []).map(record => record.signer_role);
+            signedBySession.set(latest.id, roles);
+            const signedCount = roles.length;
             statuses[doc.url] = { status: signedCount ? "PARTIALLY_SIGNED" : "PENDING", sessionId: latest.id };
           } else statuses[doc.url] = { status: "NOT_SIGNED" };
         }
         onStatusesChange(statuses);
 
-        const activeSessions = sessions.filter((session) => ["IN_PROGRESS", "AWAITING_FINALIZATION", "FINALIZING"].includes(session.status));
+        const activeSessions = sessions.filter((session) => selectedDocuments.some(d=>d.url===session.source_storage_ref) && ["IN_PROGRESS", "AWAITING_FINALIZATION", "FINALIZING"].includes(session.status));
         const resumed: Flow[] = [];
         for (const session of activeSessions) {
           const template = loadedTemplates.find((item) => item.id === session.template_id);
-          const doc = documents.find((item) => item.url === template?.source_storage_ref || template?.document_instances?.some((instance) => instance.document_storage_ref === item.url));
+          const doc = selectedDocuments.find(item=>item.url===session.source_storage_ref);
           if (!template || !doc) continue;
-          const details = await fetch(`/api/in-person-signing/sessions/${encodeURIComponent(session.id)}`, { headers: getAgencyAdminAuthHeaders() });
-          const detailBody = await details.json().catch(() => ({})) as { signatures?: Array<{ signer_role: InPersonSignerRole }> };
-          const signedRoles = new Set(detailBody.signatures?.map((signature) => signature.signer_role) ?? []);
+          const roles = signedBySession.get(session.id);
+          if (!roles) throw new Error("Could not verify the latest session for this PDF.");
+          const signedRoles = new Set(roles);
           let roleIndex = template.required_signer_roles.findIndex((role) => !signedRoles.has(role));
           if (roleIndex < 0) roleIndex = template.required_signer_roles.length;
           resumed.push({ id: session.id, doc, template, roleIndex });
         }
-        if (live && resumed.length) {
+        if (live) resumedRef.current = resumed;
+        if (live && resumed.length && resumed.length === selectedDocuments.length) {
           setFlow((existing) => existing.length ? existing : resumed);
           setDocumentTotal(resumed.length);
         }
@@ -156,22 +162,23 @@ export const InPersonSigningWorkflow = ({ contractRefCode, documents, selectedDo
     };
     if (isOpen) void load();
     return () => { live = false; };
-  }, [contractRefCode, documents, isOpen, onStatusesChange]);
+  }, [contractRefCode, documents, selectedDocuments, isOpen, onStatusesChange]);
 
   useEffect(() => {
     let active = true;
     let objectUrl = "";
+    setPreviewUrl(""); setIdentityChecked(false); setConsentAccepted(false); setTypedSignature(""); setDrawnSignature(""); setFieldValues({});
     if (current) void fetch(`/api/employer-files/view?ref=${encodeURIComponent(current.doc.url)}`, { headers: getAgencyAdminAuthHeaders() })
       .then(async (response) => {
         if (!response.ok) throw new Error("Could not load the complete contract PDF for review.");
         objectUrl = URL.createObjectURL(await response.blob());
-        if (active) setPreviewUrl(objectUrl);
+        if (active) setPreviewUrl(objectUrl); else URL.revokeObjectURL(objectUrl);
       }).catch((error) => toast.error(error instanceof Error ? error.message : "Could not open contract PDF."));
     else setPreviewUrl("");
     return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [current]);
 
-  const templatesFor = (doc: Doc) => templates.find((template) => template.source_storage_ref === doc.url || template.document_instances?.some((instance) => instance.document_storage_ref === doc.url));
+  const templatesFor = (doc: Doc) => templates.find((template) => (!template.reusable && template.source_storage_ref === doc.url) || template.document_instances?.some((instance) => instance.document_storage_ref === doc.url));
   const eligibleSelected = selectedDocuments.filter((doc) => Boolean(templatesFor(doc)));
   const needsContentReview = eligibleSelected.some((doc) => templatesFor(doc)?.require_staff_content_review);
 
@@ -182,6 +189,8 @@ export const InPersonSigningWorkflow = ({ contractRefCode, documents, selectedDo
     try {
       const items: Flow[] = [];
       for (const doc of eligibleSelected) {
+        const resumed = resumedRef.current.find(item => item.doc.url === doc.url);
+        if (resumed) { items.push(resumed); continue; }
         const template = templatesFor(doc)!;
         const idempotencyKey = sessionKeysRef.current.get(doc.url) ?? crypto.randomUUID().replace(/-/g, "");
         sessionKeysRef.current.set(doc.url, idempotencyKey);
@@ -277,15 +286,17 @@ export const InPersonSigningWorkflow = ({ contractRefCode, documents, selectedDo
       </div>
       <button type="button" onClick={onClose} disabled={busy} className="min-h-9 rounded border border-slate-300 px-3 text-xs font-semibold text-slate-700">Close</button>
     </div>
-    {loading ? <p className="mt-3 text-sm text-slate-600" role="status">Checking selected PDFs…</p> : !current ? <>
+    {loading ? <p className="mt-3 text-sm text-slate-600" role="status">Checking selected PDFs…</p> : !current && documentTotal > 0 && completedInRun === documentTotal ? (
+      <p role="status" className="mt-4 font-semibold text-emerald-800">All {documentTotal} selected PDFs signed. Close to view the completed documents.</p>
+    ) : !current ? <>
       <div className="mt-3 flex flex-wrap items-center gap-2 text-xs" aria-live="polite">
         <span className="font-semibold text-slate-800">{selectedDocuments.length} selected</span>
         <span className="text-emerald-800">{eligibleSelected.length} ready</span>
         {selectedDocuments.length > eligibleSelected.length && <span className="text-amber-800">{selectedDocuments.length - eligibleSelected.length} need an approved mapping</span>}
       </div>
-      {selectedDocuments.filter((doc) => !templatesFor(doc)).length > 0 && <p className="mt-2 text-xs text-slate-600">Some selected PDFs cannot be signed yet. Configure their exact source PDF under <Link to={adminPath(`/settings?section=signature-field-mapping&contractRefCode=${encodeURIComponent(contractRefCode)}`)} className="font-semibold text-sky-800 underline">Settings → Contract Templates</Link>.</p>}
+      {selectedDocuments.filter((doc) => !templatesFor(doc)).length > 0 && <p className="mt-2 text-xs text-slate-600">Some selected PDFs cannot be signed yet. Configure their exact source PDF under <Link to={adminPath(`/employment-contracts/${encodeURIComponent(contractRefCode)}/esign`)} className="font-semibold text-sky-800 underline">Prepare e-signature</Link>.</p>}
       {needsContentReview && <label className="mt-3 flex min-h-10 items-start gap-2 text-xs leading-5 text-slate-800"><input type="checkbox" checked={contentReviewed} onChange={(event) => setContentReviewed(event.target.checked)} className="mt-1 h-4 w-4" />I reviewed the selected contracts and confirmed their required content is complete.</label>}
-      <button type="button" onClick={() => void start()} disabled={busy || !eligibleSelected.length || (needsContentReview && !contentReviewed)} className="mt-3 min-h-10 rounded bg-violet-800 px-4 py-2 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-40">{busy ? "Starting…" : "Continue to signing"}</button>
+      <button type="button" onClick={() => void start()} disabled={busy || eligibleSelected.length !== selectedDocuments.length || !eligibleSelected.length || (needsContentReview && !contentReviewed)} className="mt-3 min-h-10 rounded bg-violet-800 px-4 py-2 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-40">{busy ? "Starting…" : "Continue to signing"}</button>
     </> : !currentRole ? <div className="mt-3 rounded border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-950"><p className="font-semibold">All signers completed for {current.doc.name}.</p><button type="button" onClick={() => void finalizeCurrent()} disabled={busy} className="mt-2 min-h-9 rounded bg-emerald-800 px-3 text-xs font-bold text-white disabled:opacity-50">{busy ? "Finalizing…" : "Finalize signed PDF"}</button></div> : <>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
         <div><p className="text-xs font-semibold text-slate-600">Document {documentNumber} of {documentTotal}</p><h4 className="text-sm font-bold text-slate-950">{current.doc.name}</h4></div>
@@ -297,7 +308,7 @@ export const InPersonSigningWorkflow = ({ contractRefCode, documents, selectedDo
       {signerFields.filter((field) => ["TEXT", "CHECKBOX"].includes(field.type)).map((field) => <label key={field.id} className="mt-2 block text-xs font-semibold text-slate-800">{field.label}{field.required ? " *" : ""}{field.type === "CHECKBOX" ? <input type="checkbox" checked={fieldValues[field.id] === "true"} onChange={(event) => setFieldValues((values) => ({ ...values, [field.id]: String(event.target.checked) }))} className="ml-2 h-4 w-4 align-middle" /> : <input value={fieldValues[field.id] ?? ""} onChange={(event) => setFieldValues((values) => ({ ...values, [field.id]: event.target.value }))} className="mt-1 block min-h-10 w-full rounded border border-slate-300 px-2" />}</label>)}
       <label className="mt-3 block text-xs font-semibold text-slate-800">Staff identity check<select value={identityMethod} onChange={(event) => setIdentityMethod(event.target.value)} className="ml-2 min-h-9 rounded border border-slate-300 px-2">{["NRIC", "PASSPORT", "WORK_PERMIT", "OTHER"].map((value) => <option key={value} value={value}>{value.replace(/_/g, " ")}</option>)}</select></label>
       <label className="mt-2 flex min-h-10 items-start gap-2 text-xs leading-5 text-slate-800"><input type="checkbox" checked={identityChecked} onChange={(event) => setIdentityChecked(event.target.checked)} className="mt-1 h-4 w-4" />I personally checked this signer’s identity in person. No ID number is recorded.</label>
-      <fieldset className="mt-2"><legend className="text-xs font-bold text-slate-800">Signature</legend><label className="mr-4 inline-flex min-h-10 items-center gap-1 text-xs"><input type="radio" checked={method === "DRAWN"} onChange={() => setMethod("DRAWN")} />Draw</label><label className="inline-flex min-h-10 items-center gap-1 text-xs"><input type="radio" checked={method === "TYPED"} onChange={() => setMethod("TYPED")} />Type name</label>{method === "DRAWN" ? <SketchPad onChange={setDrawnSignature} /> : <><input value={typedSignature} onChange={(event) => setTypedSignature(event.target.value.slice(0, 120))} className="block min-h-10 w-full rounded border border-slate-300 px-2" placeholder="Type the signer’s full name" /><p className="mt-1 font-serif text-xl">{typedSignature}</p></>}</fieldset>
+      <fieldset className="mt-2"><legend className="text-xs font-bold text-slate-800">Signature</legend><label className="mr-4 inline-flex min-h-10 items-center gap-1 text-xs"><input type="radio" checked={method === "DRAWN"} onChange={() => setMethod("DRAWN")} />Draw</label><label className="inline-flex min-h-10 items-center gap-1 text-xs"><input type="radio" checked={method === "TYPED"} onChange={() => setMethod("TYPED")} />Type name</label>{method === "DRAWN" ? <SketchPad key={current.id+currentRole} onChange={setDrawnSignature} /> : <><input value={typedSignature} onChange={(event) => setTypedSignature(event.target.value.slice(0, 120))} className="block min-h-10 w-full rounded border border-slate-300 px-2" placeholder="Type the signer’s full name" /><p className="mt-1 font-serif text-xl">{typedSignature}</p></>}</fieldset>
       <label className="mt-3 flex min-h-10 items-start gap-2 text-xs leading-5 text-slate-800"><input type="checkbox" checked={consentAccepted} onChange={(event) => setConsentAccepted(event.target.checked)} className="mt-1 h-4 w-4" /><span>{IN_PERSON_CONSENT_TEXT}</span></label>
       <button type="button" onClick={() => void openEmployerDocument(current.doc, false).catch((error) => toast.error(error instanceof Error ? error.message : "Could not open the contract."))} className="mt-2 min-h-9 rounded border border-slate-300 px-3 text-xs font-semibold">Open full document</button>
       <button type="button" onClick={() => void submitSigner()} disabled={busy || !identityChecked || !consentAccepted || !currentName || !previewUrl} className="ml-2 mt-2 min-h-9 rounded bg-emerald-700 px-4 text-xs font-bold text-white disabled:opacity-40">{busy ? "Saving…" : current.roleIndex + 1 < current.template.required_signer_roles.length ? "Confirm signature · Next signer" : "Confirm signature · Next document"}</button>

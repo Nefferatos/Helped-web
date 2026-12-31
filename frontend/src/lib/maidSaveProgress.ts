@@ -154,6 +154,7 @@ export const startMaidSaveTask = ({
     photoDataUrls: undefined,
     videoDataUrl: inlineVideo ? undefined : normalizedVideo,
     hasPhoto: undefined,
+    ...(shouldCreate && normalizedPhotos.length ? { isPublic: false } : {}),
   };
 
   const promise = new Promise<MaidProfile>((resolve, reject) => {
@@ -283,7 +284,7 @@ export const startMaidSaveTask = ({
           const galleryResponse = await sendJsonRequest<{ error?: string; maid?: MaidProfile }>({
             requestUrl: `/api/maids/${encodeURIComponent(persistedMaid.referenceCode)}/photo-gallery`,
             requestMethod: "PUT",
-            requestBody: { photoDataUrls: normalizedPhotos },
+            requestBody: { photoDataUrls: normalizedPhotos, publishWithPhoto: payload.isPublic === true },
             timeoutMs: MEDIA_REQUEST_TIMEOUT_MS,
             uploadStage: "Finalizing photos...",
             onUploadProgress: (loaded, total, lengthComputable) => {

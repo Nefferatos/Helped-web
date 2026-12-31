@@ -62,8 +62,8 @@ describe("ClientReviewRequest", () => {
     const iframe = screen.getByTitle(/map showing our office/i) as HTMLIFrameElement;
     const src = iframe.getAttribute("src") ?? "";
     expect(src).toContain("output=embed");
-    expect(src).toContain("Jalan+Kukoh");
-    expect(src).toContain("161003");
+    expect(src).toContain("Aljunied+Avenue+2");
+    expect(src).toContain("380118");
     // Keyless on purpose — API keys must never reach the browser bundle.
     expect(src).not.toContain("key=");
     expect(iframe).toHaveAttribute("loading", "lazy");
@@ -80,7 +80,7 @@ describe("ClientReviewRequest", () => {
     render(<ClientReviewRequest />);
 
     expect(rateLink()).toHaveAttribute("href", expect.stringContaining("/maps/search/"));
-    expect(screen.getByText(/write a review/i)).toBeInTheDocument();
+    expect(rateLink()).toHaveAttribute("target", "_blank");
   });
 
   it("keeps asking on repeat visits until the customer answers", () => {

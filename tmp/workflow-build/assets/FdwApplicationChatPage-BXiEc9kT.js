@@ -1,0 +1,1 @@
+import{j as s}from"./react-vendor-GT99tIwz.js";import{e as t,N as o}from"./router-D5dd3fo2.js";const i=()=>{const[r]=t(),a=new URLSearchParams(r);a.delete("mode");const e=a.toString();return s.jsx(o,{to:`/apply-as-maid${e?`?${e}`:""}`,replace:!0})};export{i as default};

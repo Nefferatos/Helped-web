@@ -8,7 +8,7 @@ import { adminPath } from "@/lib/routes";
 
 type ContractFile = { name: string; url: string; category: string };
 type Contract = { documents?: Array<{ category?: string; fileName?: string; fileUrl?: string }>; employer?: Record<string, unknown> };
-type Mapping = { id: string; template_key: string; version: number; required_signer_roles?: string[] };
+type Mapping = { reusable?:boolean; id: string; template_key: string; version: number; required_signer_roles?: string[] };
 type SigningRequest = {
   request?: { id: string; status: string };
   documents?: Array<{ id: string; source_name: string; status: string }>;
@@ -70,7 +70,7 @@ export default function ContractESignSetupPage() {
 
   useEffect(() => { documents.forEach((file) => void loadMapping(file)); }, [documents, loadMapping]);
 
-  const allMapped = documents.length > 0 && documents.every((file) => !!mappings[file.url]);
+  const allMapped = documents.length > 0 && documents.every((file) => !!mappings[file.url] && !mappings[file.url]?.reusable);
   const employerName = clean(employer.name);
   const employerEmail = clean(employer.email);
   const employerPhone = clean(employer.mobileNumber);
@@ -181,7 +181,7 @@ export default function ContractESignSetupPage() {
         return <article key={file.url} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex min-w-0 items-start gap-3"><span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-100 text-sm font-bold text-blue-900">{index + 1}</span><div className="min-w-0"><h2 className="break-words font-bold text-slate-950">{file.name}</h2><p className="text-xs text-slate-600">{file.category}</p></div></div>
-            <div className="flex items-center gap-2">{mapping ? <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800"><CheckCircle2 className="h-3.5 w-3.5" /> Mapping v{mapping.version}</span> : <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-900"><CircleAlert className="h-3.5 w-3.5" /> Mapping required</span>}<button type="button" onClick={() => setOpenEditor(openEditor === file.url ? null : file.url)} className="rounded-lg border border-violet-300 bg-violet-50 px-3 py-2 text-xs font-bold text-violet-900">{mapping ? "Edit mapping" : "Assign template"}</button></div>
+            <div className="flex items-center gap-2">{mapping ? <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800"><CheckCircle2 className="h-3.5 w-3.5" /> {mapping.reusable?"Blank master":"Mapping"} v{mapping.version}</span> : <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-900"><CircleAlert className="h-3.5 w-3.5" /> Mapping required</span>}<button type="button" onClick={() => setOpenEditor(openEditor === file.url ? null : file.url)} className="rounded-lg border border-violet-300 bg-violet-50 px-3 py-2 text-xs font-bold text-violet-900">{mapping ? "Edit mapping" : "Assign template"}</button></div>
           </div>
           {openEditor === file.url && <InPersonTemplateEditor contractRefCode={refCode} file={file} onActivated={() => void loadMapping(file)} />}
         </article>;
@@ -189,7 +189,7 @@ export default function ContractESignSetupPage() {
     </section>}
 
     <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
-      <div className="text-sm text-slate-700">{allMapped ? "All selected forms have an active mapping." : "Every selected form needs its own active signature mapping before sending."}{allMapped && !employerOnlyMappings && <p className="mt-1 font-semibold text-amber-800">Each mapping must require exactly one employer signature for this send.</p>}{(!employerName || !employerEmail || !employerPhone) && <p className="mt-1 font-semibold text-amber-800">Complete the employer name, email, and WhatsApp number in the contract before sending.</p>}</div>
+      <div className="text-sm text-slate-700">{allMapped ? "All selected forms have an active mapping." : "Only completed case PDFs can be sent. Generate blank masters on the contract page for in-person signing."}{allMapped && !employerOnlyMappings && <p className="mt-1 font-semibold text-amber-800">Each mapping must require exactly one employer signature for this send.</p>}{(!employerName || !employerEmail || !employerPhone) && <p className="mt-1 font-semibold text-amber-800">Complete the employer name, email, and WhatsApp number in the contract before sending.</p>}</div>
       <button type="button" disabled={!canSend || sending || testing || loading} onClick={() => void sendToEmployer()} className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">{sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />} Send to employer via WhatsApp</button>
     </section>
 

@@ -17,7 +17,8 @@ describe("public maid profile projection", () => {
     });
 
     expect(profile.photoDataUrl).toBe(previewUrl);
-    expect(profile.photoDataUrls).toEqual([previewUrl]);
+    expect(profile.photoDataUrls).toEqual([previewUrl, "/api/maids/M-123/photo-preview?photo=1"]);
+    expect(JSON.stringify(profile)).not.toContain("original.jpg");
     expect(profile.hasPhoto).toBe(true);
   });
 
@@ -34,13 +35,14 @@ describe("public maid profile projection", () => {
     ]);
   });
 
-  it("uses a remotely transformable source instead of an inline original", () => {
+  it("preserves photo indexes and never exposes inline originals", () => {
     expect(
       getMaidPreviewSource({
         photoDataUrl: "",
         photoDataUrls: ["data:image/jpeg;base64,private-source", "https://storage.example/photo.jpg"],
       }),
-    ).toBe("https://storage.example/photo.jpg");
+    ).toBe("");
+    expect(getMaidPreviewSource({ photoDataUrls: ["data:image/jpeg;base64,private-source", "https://storage.example/photo.jpg"] }, 1)).toBe("https://storage.example/photo.jpg");
     expect(
       getMaidPreviewSource({ photoDataUrl: "data:image/jpeg;base64,private-source" }),
     ).toBe("");
@@ -95,17 +97,18 @@ describe("public maid profile projection", () => {
       religion: "Christian",
       maritalStatus: "Single",
       age: expect.any(Number),
-      experienceCount: 1,
+      experienceCount: 0,
       introduction: { publicIntro: "Public introduction" },
-      agencyContact: { companyName: "Agency", phone: "+6512345678" },
+      agencyContact: { companyName: "Agency" },
     });
     expect(publicProfile.dateOfBirth).toBe("1990-04-12");
     expect(publicProfile).not.toHaveProperty("homeAddress");
     expect(publicProfile).not.toHaveProperty("placeOfBirth");
-    expect(publicProfile).not.toHaveProperty("employmentHistory");
+    expect(publicProfile.employmentHistory).toEqual([]);
+    expect(publicProfile.agencyContact).not.toHaveProperty("phone");
     expect(publicProfile).not.toHaveProperty("videoDataUrl");
     expect(publicProfile.photoDataUrl).toBe("");
-    expect(publicProfile.photoDataUrls).toEqual([]);
+    expect(publicProfile.photoDataUrls).toEqual(["/api/maids/M-123/photo-preview?photo=0"]);
     expect(publicProfile.introduction).not.toHaveProperty("passportNo");
     expect(publicProfile.introduction).not.toHaveProperty("allergies");
     expect(publicProfile.agencyContact).not.toHaveProperty("homeCountryContactNumber");

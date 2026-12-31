@@ -1,3 +1,4 @@
+import { MemoryRouter } from "react-router-dom";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AgencyFinancePage from "@/pages/AgencyFinancePage";
@@ -20,10 +21,13 @@ describe("AgencyFinancePage", () => {
       if (url.endsWith("/fee-categories")) return reply({ categories: [] });
       return reply({ error: "Unexpected request" }, 404);
     });
+    if (!AbortSignal.timeout) vi.stubGlobal("AbortSignal", { timeout: () => new AbortController().signal });
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<AgencyFinancePage />);
-    await screen.findByRole("option", { name: /T-100 · Test Employer/ });
+    window.history.replaceState({}, "", "/?tab=quotations&new=1");
+    render(<MemoryRouter><AgencyFinancePage /></MemoryRouter>);
+    window.history.replaceState({}, "", "/");
+    await screen.findByRole("option", { name: /T-100.*Test Employer/ });
     fireEvent.change(screen.getByLabelText("Employer placement"), { target: { value: "T-100" } });
     fireEvent.change(screen.getByPlaceholderText("Line description"), { target: { value: "Agency service fee" } });
     fireEvent.change(screen.getByLabelText("Unit price (SGD)"), { target: { value: "1400.00" } });

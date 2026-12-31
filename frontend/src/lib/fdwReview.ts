@@ -61,6 +61,7 @@ export async function generate(
   editable: boolean,
   values: Values,
   load: (p: Page) => Promise<Blob>,
+  fitText = false,
 ) {
   const PDFLib = await import("pdf-lib");
 
@@ -76,6 +77,11 @@ export async function generate(
   for (const [index, p] of selected.entries()) {
     const pg = pdf.addPage([p.w, p.h]);
     pg.drawImage(await pdf.embedJpg(await images[index].arrayBuffer()), { x: 0, y: 0, width: p.w, height: p.h });
+    // The sample scan has a preprinted amount in the WP application fee cell.
+    // Do not carry that sample charge into another contract.
+    if (p.n === 4 && fitText) {
+      pg.drawRectangle({ x: 434.5, y: p.h - 273, width: 58, height: 7.4, color: rgb(1, 1, 1) });
+    }
     for (const f of list(p)) {
       const val = read(values, f.k),
         opt = {
@@ -89,8 +95,12 @@ export async function generate(
           textColor: rgb(0, 0, 0),
         };
       if (f.box) {
-        const b = form.createCheckBox(f.k);
         const mark = supportingInk(f);
+        if (!editable && fitText) {
+          if (val) pg.pushOperators(PDFLib.pushGraphicsState(), PDFLib.translate(mark.x,p.h-mark.y-mark.h), ...tickAppearance(mark).on, PDFLib.popGraphicsState());
+          continue;
+        }
+        const b = form.createCheckBox(f.k);
         b.addToPage(pg, { ...opt, x: mark.x, y: p.h - mark.y - mark.h, width: mark.w, height: mark.h });
         if (val) b.check();
         b.updateAppearances(() => tickAppearance(mark));
@@ -101,9 +111,14 @@ export async function generate(
         } catch {
           throw Error("Use Latin characters in " + label(f.k) + " for this preview.");
         }
-        const size = fieldSize(p.n, f);
-        if (width * size > f.w - 2)
+        const usual = fieldSize(p.n, f);
+        const size = fitText && width ? Math.min(usual, (f.w - 2) / width) : usual;
+        if (size < Math.min(5, usual) || width * size > f.w - 1.99)
           throw Error("Please shorten " + label(f.k) + " on " + docs[p.n] + ", page " + p.i + ".");
+        if (!editable && fitText) {
+          if (val) pg.drawText(String(val),{font,size,x:f.x+1,y:opt.y+(f.h-size)/2+size*0.15});
+          continue;
+        }
         const field = form.getFieldMaybe(f.k) ? form.getTextField(f.k) : form.createTextField(f.k);
         field.addToPage(pg, { ...opt, font });
         field.setFontSize(size);

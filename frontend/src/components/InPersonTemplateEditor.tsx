@@ -1,3 +1,4 @@
+import { bindingLabels } from "../../../shared/contract-bindings";
 import { useEffect, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist";
 import PdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?worker";
@@ -42,11 +43,12 @@ export const InPersonTemplateEditor = ({ contractRefCode, file, onActivated }: P
   const [zoom, setZoom] = useState(1);
   const [fields, setFields] = useState<InPersonFieldMapping[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
+  const [reusable,setReusable]=useState(false);
   const [templateKey, setTemplateKey] = useState(file.name.replace(/\.pdf$/i, "").slice(0, 100));
   const [templateId, setTemplateId] = useState("");
   const [templateStatus, setTemplateStatus] = useState<"NEW" | "PENDING_REVIEW" | "APPROVED">("NEW");
-  const [pendingTemplates, setPendingTemplates] = useState<Array<{ id: string; template_key: string; version: number; fields?: InPersonFieldMapping[]; field_mappings?: InPersonFieldMapping[] }>>([]);
-  const [approvedTemplates, setApprovedTemplates] = useState<Array<{ id: string; template_key: string; version: number; fields?: InPersonFieldMapping[]; field_mappings?: InPersonFieldMapping[] }>>([]);
+  const [pendingTemplates, setPendingTemplates] = useState<Array<{ id: string; template_key: string; version: number; reusable?:boolean; fields?: InPersonFieldMapping[]; field_mappings?: InPersonFieldMapping[] }>>([]);
+  const [approvedTemplates, setApprovedTemplates] = useState<Array<{ id: string; template_key: string; version: number; reusable?:boolean; fields?: InPersonFieldMapping[]; field_mappings?: InPersonFieldMapping[] }>>([]);
   const [requireContentReview, setRequireContentReview] = useState(true);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -97,6 +99,7 @@ export const InPersonTemplateEditor = ({ contractRefCode, file, onActivated }: P
         const active = approved.slice().sort((left, right) => right.version - left.version)[0];
         if (saved) {
           setTemplateId(saved.id);
+          setReusable(!!saved.reusable);
           setTemplateStatus("PENDING_REVIEW");
           setTemplateKey(saved.template_key);
           setFields(restoreSavedFields(saved.fields ?? saved.field_mappings));
@@ -104,6 +107,7 @@ export const InPersonTemplateEditor = ({ contractRefCode, file, onActivated }: P
           setTemplateId("");
           setTemplateStatus("NEW");
           setTemplateKey(active.template_key);
+          setReusable(!!active.reusable);
           setFields(restoreSavedFields(active.fields ?? active.field_mappings));
         }
       }).catch((error) => { if (live) toast.error(error instanceof Error ? error.message : "Could not load saved signature mappings."); });
@@ -171,13 +175,13 @@ export const InPersonTemplateEditor = ({ contractRefCode, file, onActivated }: P
     try {
       const response = await fetch("/api/in-person-signing/templates", {
         method: "POST", headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
-        body: JSON.stringify({ contractRefCode, fileUrl: file.url, templateKey: templateKey.trim(), fields, requireStaffContentReview: requireContentReview }),
+        body: JSON.stringify({ contractRefCode, fileUrl: file.url, templateKey: templateKey.trim(), reusable, fields, requireStaffContentReview: requireContentReview }),
       });
       const body = await response.json().catch(() => ({})) as { error?: string; template?: { id: string } };
       if (!response.ok || !body.template?.id) throw new Error(body.error || "Could not save the mapping.");
       setTemplateId(body.template.id);
-      setTemplateStatus("APPROVED");
-      toast.success("Mapping saved and ready to use.");
+      setTemplateStatus("PENDING_REVIEW");
+      toast.success("Mapping submitted. A different staff member must approve it.");
       onActivated?.();
     } catch (error) { toast.error(error instanceof Error ? error.message : "Could not save the mapping."); }
     finally { setBusy(false); }
@@ -186,7 +190,8 @@ export const InPersonTemplateEditor = ({ contractRefCode, file, onActivated }: P
   const approveTemplate = async () => {
     setBusy(true);
     try {
-      const response = await fetch(`/api/in-person-signing/templates/${encodeURIComponent(templateId)}/approve`, { method: "POST", headers: getAgencyAdminAuthHeaders() });
+      if(reusable && !window.confirm("I checked every page. This is a blank master without personal data, signatures or completed values.")) return;
+      const response = await fetch(`/api/in-person-signing/templates/${encodeURIComponent(templateId)}/approve`, { method: "POST", headers: {...getAgencyAdminAuthHeaders(),"Content-Type":"application/json"},body:JSON.stringify({blankVerified:reusable}) });
       const body = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) throw new Error(body.error || "Could not approve the mapping.");
       setTemplateStatus("APPROVED");
@@ -258,7 +263,7 @@ export const InPersonTemplateEditor = ({ contractRefCode, file, onActivated }: P
           <button type="button" onClick={() => { setSelected(field.id); setPageIndex(field.pageIndex); }} className="font-semibold">{field.label}</button>
           <div className="mt-1 flex flex-wrap items-center gap-2">
             <input aria-label={`Field label ${field.id}`} value={field.label} maxLength={120} onChange={(event) => setFields((current) => current.map((row) => row.id === field.id ? { ...row, label: event.target.value } : row))} className="min-w-0 flex-1 rounded border px-1.5 py-1" />
-            {field.type === "TEXT" && <select aria-label={`Contract data for ${field.label}`} value={field.dataBinding ?? ""} onChange={(event) => setFields((current) => current.map((row) => row.id === field.id ? { ...row, dataBinding: (event.target.value || undefined) as InPersonFieldMapping["dataBinding"] } : row))} className="max-w-full rounded border px-1.5 py-1"><option value="">Signing-time text</option><option value="EMPLOYER_NAME">Employer name</option><option value="HELPER_NAME">Helper name</option><option value="CONTRACT_REFERENCE">Contract reference</option><option value="AGENCY_NAME">Agency name</option></select>}
+            {field.type === "TEXT" && <select aria-label={`Contract data for ${field.label}`} value={field.dataBinding ?? ""} onChange={(event) => setFields((current) => current.map((row) => row.id === field.id ? { ...row, dataBinding: (event.target.value || undefined) as InPersonFieldMapping["dataBinding"] } : row))} className="max-w-full rounded border px-1.5 py-1"><option value="">Signing-time text</option>{Object.entries(bindingLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>}
             <label><input type="checkbox" checked={field.required} onChange={(event) => setFields((current) => current.map((row) => row.id === field.id ? { ...row, required: event.target.checked } : row))} /> Required</label>
             <button type="button" onClick={() => setFields((current) => current.filter((row) => row.id !== field.id))} className="text-red-700">Remove</button>
           </div>
@@ -268,13 +273,14 @@ export const InPersonTemplateEditor = ({ contractRefCode, file, onActivated }: P
           <button type="button" disabled={busy} onClick={() => void deleteSavedMapping(template)} className="shrink-0 rounded border border-rose-300 bg-white px-2 py-1 text-xs font-bold text-rose-800 disabled:opacity-50">Delete draft</button>
         </div>)}
         {approvedTemplates.map((template) => <div key={template.id} className="flex items-center gap-2 rounded border border-emerald-300 bg-emerald-50 p-2">
-          <button type="button" disabled={busy} onClick={() => { setTemplateId(""); setTemplateStatus("NEW"); setTemplateKey(template.template_key); setFields(restoreSavedFields(template.fields ?? template.field_mappings)); toast.message(`Copied active version ${template.version}. Saving creates a new active version.`); }} className="min-w-0 flex-1 text-left text-xs font-semibold text-emerald-950">Copy active {template.template_key} v{template.version} to new version</button>
+          <button type="button" disabled={busy} onClick={() => { setTemplateId(""); setTemplateStatus("NEW"); setTemplateKey(template.template_key); setFields(restoreSavedFields(template.fields ?? template.field_mappings)); toast.message(`Copied active version ${template.version}. Saving submits a new version for approval.`); }} className="min-w-0 flex-1 text-left text-xs font-semibold text-emerald-950">Copy active {template.template_key} v{template.version} to new version</button>
           <button type="button" disabled={busy} onClick={() => void deleteSavedMapping(template, true)} className="shrink-0 rounded border border-rose-300 bg-white px-2 py-1 text-xs font-bold text-rose-800 disabled:opacity-50">Delete mapping</button>
         </div>)}
         <p className="text-[11px] leading-4 text-slate-600">{templateStatus === "NEW" && fields.length > 0 ? "Saved mapping fields are loaded below. Saving creates a new immutable version." : "This mapping belongs to this exact PDF. Remote e-sign applies the signature, printed name, and signing date to the saved positions in the document the employer reviews."}</p>
         <label className="block text-xs"><input type="checkbox" checked={requireContentReview} onChange={(event) => setRequireContentReview(event.target.checked)} /> Require staff to confirm content review</label>
         {templateStatus === "NEW" && fields.length > 0 && <button type="button" disabled={busy} onClick={() => { if (window.confirm("Discard the unsaved draft mapping?")) resetDraft(); }} className="w-full rounded border border-rose-300 px-3 py-2 text-sm font-bold text-rose-800 disabled:opacity-50">Discard current draft</button>}
-        <button type="button" disabled={busy || fields.length === 0} onClick={() => void saveTemplate()} className="w-full rounded bg-violet-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-40">Save and activate mapping</button>
+        <label className="block text-sm"><input type="checkbox" checked={reusable} disabled={templateStatus==="PENDING_REVIEW"} onChange={e=>setReusable(e.target.checked)}/> Blank master for reuse across cases. Verify that all pages are free of personal details and signatures.</label>
+        <button type="button" disabled={busy || fields.length === 0} onClick={() => void saveTemplate()} className="w-full rounded bg-violet-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-40">Submit mapping for approval</button>
         {templateId && templateStatus === "PENDING_REVIEW" && <button type="button" disabled={busy} onClick={() => void approveTemplate()} className="w-full rounded border border-emerald-700 px-3 py-2 text-sm font-bold text-emerald-900 disabled:opacity-40">Activate saved mapping</button>}
       </div>
     </div>

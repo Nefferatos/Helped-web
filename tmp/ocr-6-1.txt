@@ -1,0 +1,16 @@
+﻿Worker particulars
+Work permit no.
+Worker name
+Date of birth
+Sex
+FIN
+Passport no.
+Citizenship
+Employment History
+Employer
+Industry
+Start date
+End date
+SAMPLE 1 UNSIGNED 1 FOR LAYOUT REVIEW ONLY
+Duration
+6? 1/1

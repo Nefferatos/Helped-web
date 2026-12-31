@@ -205,6 +205,19 @@ export function textLayout(f: Field) {
 }
 export type Values = Map<string, string | boolean>;
 export async function readDraft(file: File) {
+  return parseDraftFile(file, false);
+}
+
+// The contract importer needs facts only. Avoid rendering signatures and background images.
+export async function readDraftValues(file: File) {
+  return parseDraftFile(file, true);
+}
+
+async function parseDraftFile(file: File, fieldsOnly: true): Promise<Values>;
+async function parseDraftFile(file: File, fieldsOnly: false): Promise<{
+  base: HTMLCanvasElement; source: HTMLCanvasElement; values: Values; fields: Field[];
+}>;
+async function parseDraftFile(file: File, fieldsOnly: boolean) {
   GlobalWorkerOptions.workerSrc = worker;
   if (file.size > 10 * 1024 * 1024) throw Error("Choose a PDF under 10 MB.");
   const task = getDocument({
@@ -237,14 +250,6 @@ export async function readDraft(file: File) {
           !ann.some((a) => a.subtype === "FreeText")))
     )
       throw Error(unsupported);
-    async function render(mode) {
-      const c = document.createElement("canvas"),
-        viewport = page.getViewport({ scale: 3 });
-      c.width = Math.ceil(viewport.width);
-      c.height = Math.ceil(viewport.height);
-      await page.render({ canvasContext: c.getContext("2d"), viewport, annotationMode: mode }).promise;
-      return c;
-    }
     const fixed = new Set<string>();
     for (const a of ann) {
       const [x, , , y] = v.convertToViewportRectangle(a.rect);
@@ -256,17 +261,6 @@ export async function readDraft(file: File) {
       )
         fixed.add(a.id);
     }
-    const base = saved ? await render(0) : await renderTemplate(await file.arrayBuffer(), fixed);
-    const source = await render(1);
-    const ctx = base.getContext("2d");
-    ctx.scale(2, 2);
-    // The date-required heading is printed on the template, separate from its field.
-    ctx.fillStyle = "white";
-    ctx.fillRect(480, 136, 372, 41);
-    // Flatten the signing row from the rendered original, including legacy date
-    // widgets. Stop above the editable marriage ticks on the right.
-    ctx.drawImage(source, 80, 2076, 1612, 256, 40, 1038, 806, 128);
-    ctx.drawImage(source, 680, 2332, 476, 28, 340, 1166, 238, 14);
     const values = new Map<string, string | boolean>();
     if (saved) {
       for (const f of fields) {
@@ -280,10 +274,22 @@ export async function readDraft(file: File) {
           values.set("Strike monthly", true);
         const [x, b, r, y] = v.convertToViewportRectangle(a.rect);
         if (a.subtype === "Ink") {
-          const cx = (x + r) / 2,
-            cy = (b + y) / 2;
-          const hit = fields.find((f) => f.box && Math.abs(cx - f.x - 6) < 12 && Math.abs(cy - f.y - 6) < 10);
-          if (hit) values.set(hit.name, true);
+          // One ink annotation may contain ticks on different rows, e.g. citizenship and education.
+          const mark = (cx: number, cy: number) => {
+            const hit = fields.find(f => f.box && Math.abs(cx - f.x - 6) < 12 && Math.abs(cy - f.y - 6) < 10);
+            if (hit) values.set(hit.name, true);
+          };
+          if (a.inkLists?.length > 1) {
+            for (const stroke of a.inkLists) {
+              let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+              for (let i = 0; i + 1 < stroke.length; i += 2) {
+                const [px, py] = v.convertToViewportPoint(stroke[i], stroke[i+1]);
+                left = Math.min(left, px); right = Math.max(right, px);
+                top = Math.min(top, py); bottom = Math.max(bottom, py);
+              }
+              if (right-left <= 45 && bottom-top <= 40) mark((left+right)/2,(top+bottom)/2);
+            }
+          } else mark((x+r)/2,(b+y)/2);
           continue;
         }
         if (a.subtype !== "FreeText") continue;
@@ -303,6 +309,26 @@ export async function readDraft(file: File) {
       }
     }
 
+    if (fieldsOnly) return values;
+    async function render(mode) {
+      const c = document.createElement("canvas"),
+        viewport = page.getViewport({ scale: 3 });
+      c.width = Math.ceil(viewport.width);
+      c.height = Math.ceil(viewport.height);
+      await page.render({ canvasContext: c.getContext("2d"), viewport, annotationMode: mode }).promise;
+      return c;
+    }
+    const base = saved ? await render(0) : await renderTemplate(await file.arrayBuffer(), fixed);
+    const source = await render(1);
+    const ctx = base.getContext("2d");
+    ctx.scale(2, 2);
+    // The date-required heading is printed on the template, separate from its field.
+    ctx.fillStyle = "white";
+    ctx.fillRect(480, 136, 372, 41);
+    // Flatten the signing row from the rendered original, including legacy date
+    // widgets. Stop above the editable marriage ticks on the right.
+    ctx.drawImage(source, 80, 2076, 1612, 256, 40, 1038, 806, 128);
+    ctx.drawImage(source, 680, 2332, 476, 28, 340, 1166, 238, 14);
     return { base, source, values, fields };
   } finally {
     await task.destroy();

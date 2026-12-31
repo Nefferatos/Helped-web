@@ -1,8 +1,9 @@
+import { contractBindings } from "../../shared/contract-bindings";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import type { ExecutionContext, KVNamespace } from "@cloudflare/workers-types";
+import type { ExecutionContext, KVNamespace, ScheduledController } from "@cloudflare/workers-types";
 import JSZip from "jszip";
-import { createGeneratedInPersonContractPdf, createMappedInPersonSignedPdf, createMappedRemoteSignedPdf, createSignedPdf, getPdfPageCount, getPdfPageRotations, type InPersonPdfFieldValue, type RemotePdfSigner } from "./esignature-pdf";
+import { createGeneratedInPersonContractPdf, createMappedInPersonSignedPdf, createMappedRemoteSignedPdf, createSignedPdf, getPdfPageCount, inspectSigningSource, type InPersonPdfFieldValue, type RemotePdfSigner } from "./esignature-pdf";
 import {
   IN_PERSON_CONSENT_TEXT,
   IN_PERSON_CONSENT_VERSION,
@@ -476,6 +477,9 @@ interface AtsHistoryRecord {
 }
 
 interface AtsApplicationProfileRecord {
+  medicalStatus?: string;
+  passportStatus?: string;
+  certificationStatus?: string;
   id: string;
   applicationId: string;
   maidReferenceCode?: string;
@@ -515,6 +519,7 @@ interface AtsApplicationProfileRecord {
 }
 
 interface AtsApplicationRecord {
+  createdAt?: string;
   id: string;
   agencyId: number;
   profileId: string;
@@ -2884,8 +2889,9 @@ const updateMaidVisibilityInSupabaseNormalized = async (
   config: SupabaseAppDataConfig,
   referenceCode: string,
   isPublic: boolean,
+  agencyId?: number,
 ) => {
-  const existing = await getMaidFromSupabaseNormalized(config, referenceCode);
+  const existing = await getMaidFromSupabaseNormalized(config, referenceCode, { agencyId });
   if (!existing) return null;
 
   const updatedAt = now();
@@ -2898,6 +2904,8 @@ const updateMaidVisibilityInSupabaseNormalized = async (
   const params = new URLSearchParams();
   params.set("app_id", `eq.${config.rowId}`);
   params.set("reference_code", `eq.${normalizeReferenceCode(referenceCode)}`);
+  params.set("agency_id", "eq." + existing.agencyId);
+  params.set("record_id", "eq." + existing.id);
   params.set("select", "payload");
 
   const response = await fetch(
@@ -2922,28 +2930,34 @@ const updateMaidVisibilityInSupabaseNormalized = async (
   }
 
   const rows = (await response.json()) as SupabaseMaidRow[];
-  return rows[0]?.payload ? normalizeMaid(rows[0].payload) : payload;
+  if (!rows[0]?.payload) throw new Error("Maid update was not confirmed");
+  bustAppDataCache();
+  return normalizeMaid(rows[0].payload);
 };
 
 const updateMaidMediaInSupabaseNormalized = async (
   config: SupabaseAppDataConfig,
   referenceCode: string,
   media: Pick<MaidRecord, "photoDataUrl" | "photoDataUrls" | "photoThumbnailDataUrls" | "photoPortraitDataUrls" | "hasPhoto" | "videoDataUrl">,
-  currentMaid?: MaidRecord,
+  currentMaid: MaidRecord,
+  publishWithPhoto = false,
 ) => {
-  const existing = currentMaid ?? await getMaidFromSupabaseNormalized(config, referenceCode);
+  const existing = currentMaid;
   if (!existing) return null;
 
   const updatedAt = now();
   const payload: MaidRecord = {
     ...existing,
     ...media,
+    ...(publishWithPhoto && media.hasPhoto ? { isPublic: true } : {}),
     updatedAt,
   };
   const table = encodeURIComponent("helped_maids");
   const params = new URLSearchParams();
   params.set("app_id", `eq.${config.rowId}`);
   params.set("reference_code", `eq.${normalizeReferenceCode(referenceCode)}`);
+  params.set("agency_id", "eq." + existing.agencyId);
+  params.set("record_id", "eq." + existing.id);
   params.set("select", "payload");
 
   const response = await fetch(
@@ -2956,6 +2970,7 @@ const updateMaidMediaInSupabaseNormalized = async (
       }),
       body: JSON.stringify({
         has_photo: payload.hasPhoto,
+        ...(publishWithPhoto && media.hasPhoto ? { is_public: true } : {}),
         updated_at: updatedAt,
         payload,
       }),
@@ -2968,7 +2983,9 @@ const updateMaidMediaInSupabaseNormalized = async (
   }
 
   const rows = (await response.json()) as SupabaseMaidRow[];
-  return rows[0]?.payload ? normalizeMaid(rows[0].payload) : payload;
+  if (!rows[0]?.payload) throw new Error("Maid update was not confirmed");
+  bustAppDataCache();
+  return normalizeMaid(rows[0].payload);
 };
 
 const updateMaidVisibilityInSupabaseAppData = async (
@@ -3062,7 +3079,7 @@ const upsertMaidInSupabaseNormalized = async (
   options: { create: boolean; referenceCode?: string },
 ) => {
   const referenceCode = normalizeReferenceCode(options.referenceCode ?? payload.referenceCode);
-  const existing = options.create ? null : await getMaidFromSupabaseNormalized(config, referenceCode);
+  const existing = options.create ? null : await getMaidFromSupabaseNormalized(config, referenceCode, {agencyId: payload.agencyId ?? 1});
   if (!options.create && !existing) return null;
 
   if (options.create) {
@@ -3081,15 +3098,23 @@ const upsertMaidInSupabaseNormalized = async (
     updatedAt: timestamp,
   };
   const table = encodeURIComponent("helped_maids");
+  // A concurrently allocated ID must fail on insert, never replace another profile.
+  const query = new URLSearchParams({ select: "payload" });
+  if (existing) {
+    query.set("app_id", "eq." + config.rowId);
+    query.set("record_id", "eq." + existing.id);
+    query.set("agency_id", "eq." + maid.agencyId);
+    query.set("reference_code", "eq." + referenceCode);
+  }
   const response = await fetch(
-    `${config.baseUrl}/rest/v1/${table}?on_conflict=app_id,record_id&select=payload`,
+    `${config.baseUrl}/rest/v1/${table}?${query}`,
     {
-      method: "POST",
+      method: existing ? "PATCH" : "POST",
       headers: supabaseHeaders(config, {
         "content-type": "application/json",
-        prefer: "resolution=merge-duplicates,return=representation",
+        prefer: "return=representation",
       }),
-      body: JSON.stringify([{
+      body: JSON.stringify({
         app_id: config.rowId,
         record_id: maid.id,
         agency_id: maid.agencyId,
@@ -3103,7 +3128,7 @@ const upsertMaidInSupabaseNormalized = async (
         created_at: maid.createdAt,
         updated_at: maid.updatedAt,
         payload: maid,
-      }]),
+      }),
     },
   );
 
@@ -3116,7 +3141,12 @@ const upsertMaidInSupabaseNormalized = async (
   }
 
   const rows = (await response.json()) as SupabaseMaidRow[];
-  return rows[0]?.payload ? normalizeMaid(rows[0].payload) : maid;
+  if (rows.length !== 1 || !rows[0].payload || rows[0].payload.id !== maid.id ||
+      rows[0].payload.agencyId !== maid.agencyId || rows[0].payload.referenceCode !== maid.referenceCode) {
+    throw new Error("Could not confirm the saved maid profile. Refresh before retrying.");
+  }
+  bustAppDataCache();
+  return normalizeMaid(rows[0].payload);
 };
 
 const savePublicAtsApplicationToSupabaseNormalized = async (
@@ -3285,6 +3315,15 @@ const ensureExternalSyncPrivateBucket = async (config: SupabaseStorageConfig) =>
   if (!response.ok) throw new Error("Private file storage bucket could not be verified");
   const bucketInfo = (await response.json()) as { public?: boolean };
   if (bucketInfo.public !== false) throw new Error("External sync storage bucket must be private");
+};
+
+// A metadata match alone must not sign another agency's object or a private biodata source.
+const placementObject = (ref: string, bucket: string, agencyId: number) => {
+  const prefix = `storage://${bucket}/placement-documents/agency-${agencyId}/`;
+  if (!ref.startsWith(prefix)) return null;
+  const name = ref.slice(prefix.length);
+  if (!name || name === "." || name === ".." || /[/\\]/.test(name)) return null;
+  return `placement-documents/agency-${agencyId}/${name}`;
 };
 
 const createExternalSyncSignedUrl = async (
@@ -4330,7 +4369,7 @@ const safeApi =
     try {
       return await handler(c);
     } catch (error) {
-      console.error("API handler error", c.req.method, c.req.path, error);
+      console.error("API handler error", c.req.method, c.req.routePath);
       const message =
         error instanceof Error ? error.message : "Internal Server Error";
       if (/marketing_message_deliveries/i.test(message) && /PGRST205|PGRST204|schema cache|could not find the table|relation .* does not exist/i.test(message)) {
@@ -4403,7 +4442,7 @@ const safeApi =
   };
 
 app.onError((error, c) => {
-  console.error("Unhandled API error", c.req.method, c.req.path, error);
+  console.error("Unhandled API error", c.req.method, c.req.routePath);
   return jsonError("Internal Server Error", 500);
 });
 
@@ -10154,7 +10193,7 @@ app.get(
       ? new Request(`${new URL(c.req.url).origin}/__maid-photo-cache/${encodeURIComponent(referenceCode)}/${maid.agencyId}/${photoIndex}?v=${encodeURIComponent(maid.updatedAt)}&size=card`)
       : null;
     if (photoCacheKey) {
-      const cachedPhoto = await caches.default.match(photoCacheKey).catch(() => undefined);
+      const cachedPhoto = await (caches as CacheStorage & { default: Cache }).default.match(photoCacheKey).catch(() => undefined);
       if (cachedPhoto) {
         return new Response(cachedPhoto.body, {
           headers: {
@@ -10183,7 +10222,7 @@ app.get(
         "x-content-type-options": "nosniff",
       },
     });
-    if (photoCacheKey) c.executionCtx.waitUntil(caches.default.put(photoCacheKey, cachedImageResponse.clone()).catch(() => undefined));
+    if (photoCacheKey) c.executionCtx.waitUntil((caches as CacheStorage & { default: Cache }).default.put(photoCacheKey, cachedImageResponse.clone()).catch(() => undefined));
     return new Response(cachedImageResponse.body, {
       headers: {
         "content-type": cachedImageResponse.headers.get("content-type") || "image/webp",
@@ -10328,20 +10367,20 @@ app.get(
       authData = resolved.authData;
       const actor = resolved.actor;
       isAdminRequest = actor?.type === "admin";
-      adminAgencyId = actor?.type === "admin" ? Number(actor.agencyId) || 1 : undefined;
+      adminAgencyId = actor?.type === "admin" ? Number(actor.admin.agencyId) || 1 : undefined;
     }
     const visibility = isAdminRequest ? c.req.query("visibility") : "public"
     const noPhotos = c.req.query("noPhotos") === "1" || c.req.query("noPhotos") === "true"
     const agencyIdQuery = c.req.query("agencyId")
-    const agencyId =
+    const agencyId = adminAgencyId ?? (
       agencyIdQuery && Number.isInteger(Number(agencyIdQuery))
         ? Number(agencyIdQuery)
-        : undefined
+        : undefined)
     const page = parsePositiveInt(c.req.query("page"))
     const pageSize = parsePositiveInt(c.req.query("pageSize"))
     const offset = parsePositiveInt(c.req.query("offset")) ?? 0
     const limit = pageSize ?? parsePositiveInt(c.req.query("limit"))
-    const stripPhotos = <T extends { photoDataUrl?: string; photoDataUrls?: string[]; photoThumbnailDataUrls?: string[]; photoPortraitDataUrls?: string[] }>(list: T[]): T[] =>
+    const stripPhotos = (list: readonly { photoDataUrl?: string; photoDataUrls?: string[]; photoThumbnailDataUrls?: string[]; photoPortraitDataUrls?: string[] }[]) =>
       noPhotos ? list.map((m) => ({ ...m, photoDataUrl: "", photoDataUrls: [], photoThumbnailDataUrls: [], photoPortraitDataUrls: [] })) : list
     const supabase = getSupabaseAppDataConfig(c.env)
     if (supabase) {
@@ -10410,7 +10449,7 @@ app.get(
           pageSize: limit ?? maids.length,
         })
       } catch (error) {
-        console.warn("Fast maid list path failed; falling back to app data", error)
+        console.warn("Fast maid list path failed; falling back to app data")
         if (isNormalizedSupabaseEnabled(c.env)) {
           return c.json({ error: "Maid list is temporarily unavailable. Please retry shortly." }, 503);
         }
@@ -10818,7 +10857,7 @@ app.post(
         const cacheKey = maid.updatedAt
           ? new Request(`${new URL(c.req.url).origin}/__maid-photo-cache/${encodeURIComponent(referenceCode)}/${maid.agencyId}/${photoIndex}?v=${encodeURIComponent(maid.updatedAt)}&size=${variant}`)
           : null;
-        let image = cacheKey ? await caches.default.match(cacheKey).catch(() => undefined) : undefined;
+        let image = cacheKey ? await (caches as CacheStorage & { default: Cache }).default.match(cacheKey).catch(() => undefined) : undefined;
         if (!image) {
           image = await fetch(url, {
             redirect: "manual",
@@ -10836,7 +10875,7 @@ app.post(
                 "x-content-type-options": "nosniff",
               },
             });
-            c.executionCtx.waitUntil(caches.default.put(cacheKey, cacheCopy).catch(() => undefined));
+            c.executionCtx.waitUntil((caches as CacheStorage & { default: Cache }).default.put(cacheKey, cacheCopy).catch(() => undefined));
           }
         }
         const bytes = new Uint8Array(await image.arrayBuffer());
@@ -10873,7 +10912,7 @@ app.post(
           : await batchMaidPhotosFromSupabaseAppView(supabase, refs);
         return c.json({ photos });
       } catch (error) {
-        console.warn("Fast maid photos-batch failed; falling back to app data", error);
+        console.warn("Fast maid photos-batch failed; falling back to app data");
         if (isNormalizedSupabaseEnabled(c.env)) {
           return c.json({ error: "Maid photos are temporarily unavailable. Please retry shortly." }, 503);
         }
@@ -10903,7 +10942,7 @@ app.get(
     const identity = actor?.type === "admin" && Number.isSafeInteger(requestedId) && requestedId > 0
       ? {
           id: requestedId,
-          agencyId: Number((actor as AgencyAdminRecord).agencyId) || 1,
+          agencyId: Number(actor.admin.agencyId) || 1,
           ...(c.req.query("isPublic") === "true" ? { isPublic: true } : c.req.query("isPublic") === "false" ? { isPublic: false } : {}),
         }
       : undefined;
@@ -10925,6 +10964,7 @@ app.get(
           if (hasRequestedIdentity) return c.json({ error: "Maid record not found" }, 404);
           return c.json({ error: "Maid not found" }, 404);
         }
+        if (actor?.type === "admin" && (maid.agencyId ?? 1) !== actor.admin.agencyId) return c.json({ error: "Maid not found" }, 404);
         if (!maid.isPublic && actor?.type !== "admin") {
           return c.json({ error: "Maid not found" }, 404);
         }
@@ -10934,7 +10974,7 @@ app.get(
             : toPublicMaidProfile(withPublicMaidPhotoPreviews([maid])[0] as unknown as Record<string, unknown>),
         });
       } catch (error) {
-        console.warn("Fast maid lookup path failed; falling back to app data", error);
+        console.warn("Fast maid lookup path failed; falling back to app data");
         if (isNormalizedSupabaseEnabled(c.env)) {
           return c.json({ error: "Maid profile is temporarily unavailable. Please retry shortly." }, 503);
         }
@@ -10946,6 +10986,7 @@ app.get(
       (item) =>
         item.referenceCode ===
           normalizeReferenceCode(c.req.param("referenceCode"))
+        && (actor?.type !== "admin" || (item.agencyId ?? 1) === actor.admin.agencyId)
         && (!identity || (
           item.id === identity.id
           && (Number(item.agencyId) || 1) === identity.agencyId
@@ -10969,8 +11010,11 @@ app.get(
 app.post(
   "/api/maids",
   requireAgencyAdminAuth,
+  canManageAgencyRecords,
   safeApi(async (c) => {
     const body = await parseBody<Record<string, unknown>>(c.req.raw);
+    const owner = (c.get("agencyAdmin") as AgencyAdminRecord).agencyId;
+    if (body) body.agencyId = owner;
     if (!body) {
       return c.json({ error: "Invalid JSON body" }, 400);
     }
@@ -11028,26 +11072,31 @@ app.post(
 app.post(
   "/api/maids/:referenceCode/private-biodata",
   requireAgencyAdminAuth,
+  canManageAgencyRecords,
   safeApi(async (c) => {
     const admin = c.get("agencyAdmin") as AgencyAdminRecord;
     const referenceCode = normalizeReferenceCode(c.req.param("referenceCode"));
     if (!referenceCode) return c.json({ error: "Maid reference number is required" }, 400);
 
+    if (Number(c.req.header("content-length")) > 10 * 1024 * 1024 + 65536)
+      return c.json({ error: "The biodata file must be under 10 MB" }, 413);
     const formData = await c.req.raw.formData().catch(() => null);
-    if (!formData) return c.json({ error: "Choose the source PDF to upload" }, 400);
+    if (!formData) return c.json({ error: "Choose the biodata file to upload" }, 400);
     const file = formData.get("file");
-    if (!(file instanceof File) || !file.name.trim()) return c.json({ error: "Choose the source PDF to upload" }, 400);
-    if (file.size < 1 || file.size > 10 * 1024 * 1024) return c.json({ error: "The source PDF must be under 10 MB" }, 400);
-    if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) return c.json({ error: "Choose a PDF file" }, 400);
-    const header = new Uint8Array(await file.slice(0, 5).arrayBuffer());
-    if (String.fromCharCode(...header) !== "%PDF-") return c.json({ error: "The uploaded PDF file is invalid" }, 400);
+    if (!(file instanceof File) || !file.name.trim()) return c.json({ error: "Choose the biodata file to upload" }, 400);
+    if (file.size < 1 || file.size > 10 * 1024 * 1024) return c.json({ error: "The biodata file must be under 10 MB" }, 400);
+    const header = new Uint8Array(await file.slice(0,8).arrayBuffer());
+    const mime=String.fromCharCode(...header.slice(0,5))==="%PDF-"?"application/pdf":
+      [137,80,78,71,13,10,26,10].every((v,i)=>header[i]===v)?"image/png":
+      header[0]===255 && header[1]===216 && header[2]===255?"image/jpeg":"";
+    if (!mime || (file.type && mime!==file.type)) return c.json({error:"Choose a valid PDF, JPEG or PNG."},400);
 
     const appDataConfig = getSupabaseAppDataConfig(c.env);
     const storage = getExternalSyncStorageConfig(c.env);
     if (!appDataConfig || !storage) return c.json({ error: "Private document storage is not configured" }, 503);
-    const data = await loadData(c.env, { readOnly: true });
-    const maid = data.maids.find((item) => normalizeReferenceCode(item.referenceCode) === referenceCode
-      && (Number(item.agencyId) || 1) === admin.agencyId);
+    const maid = isNormalizedSupabaseEnabled(c.env)
+      ? await getMaidFromSupabaseNormalized(appDataConfig,referenceCode,{agencyId:admin.agencyId})
+      : (await loadData(c.env,{readOnly:true})).maids.find(m=>m.referenceCode===referenceCode && (m.agencyId??1)===admin.agencyId);
     if (!maid) return c.json({ error: "Maid profile not found for this agency" }, 404);
 
     const uploaded = await uploadOperationFileToPrivateStorage(storage, file, admin.agencyId, "maid-biodata");
@@ -11060,7 +11109,7 @@ app.post(
         entity_id: referenceCode,
         category: "biodata_source",
         original_name: sanitizeStoragePathSegment(file.name, "biodata.pdf"),
-        mime_type: "application/pdf",
+        mime_type: mime,
         size_bytes: file.size,
         storage_ref: uploaded.storageRef,
         uploaded_by: "Agency admin · Add Maid PDF autofill",
@@ -11081,8 +11130,11 @@ app.post(
 app.put(
   "/api/maids/:referenceCode",
   requireAgencyAdminAuth,
+  canManageAgencyRecords,
   safeApi(async (c) => {
     const body = await parseBody<Record<string, unknown>>(c.req.raw);
+    const owner = (c.get("agencyAdmin") as AgencyAdminRecord).agencyId;
+    if (body) body.agencyId = owner;
     if (!body) {
       return c.json({ error: "Invalid JSON body" }, 400);
     }
@@ -11097,8 +11149,9 @@ app.put(
     if (config) {
       try {
         const existing = isNormalizedSupabaseEnabled(c.env)
-          ? await getMaidFromSupabaseNormalized(config, referenceCode)
-          : null;
+          ? await getMaidFromSupabaseNormalized(config, referenceCode, {agencyId: owner})
+          : await getMaidFromSupabaseAppView(config, referenceCode);
+        if (!existing || (existing.agencyId ?? 1) !== owner) return c.json({error:"Maid not found"},404);
         const payload = await persistMaidMediaFields(
           c.env,
           toMaidRecordPayload({
@@ -11128,7 +11181,7 @@ app.put(
         const message = error instanceof Error ? error.message : String(error);
         const missingUpdateRpc = /\(404\):.*PGRST202|could not find the function .*update_app_maid/i.test(message);
         if (!missingUpdateRpc) {
-          console.error("Maid update failed without legacy fallback", error);
+          console.error("Maid update failed without legacy fallback");
           return c.json(
             { error: "The maid profile could not be saved right now. Please wait a moment, refresh the profile, and try again." },
             503,
@@ -11141,7 +11194,7 @@ app.put(
 
     const data = await loadData(c.env);
     const index = data.maids.findIndex(
-      (maid) => maid.referenceCode === referenceCode,
+      (maid) => maid.referenceCode === referenceCode && (maid.agencyId ?? 1) === owner,
     );
     if (index === -1) {
       return c.json({ error: "Maid not found" }, 404);
@@ -11439,7 +11492,7 @@ app.patch(
         await saveNewMaidCardOrderAtTop(config, existing);
         return c.json({ maid: existing });
       } catch (error) {
-        console.warn("Fast maid bring-to-top path failed; falling back to app data", error);
+        console.warn("Fast maid bring-to-top path failed; falling back to app data");
       }
     }
 
@@ -11518,39 +11571,31 @@ app.patch(
 app.patch(
   "/api/maids/:referenceCode/visibility",
   requireAgencyAdminAuth,
+  canManageAgencyRecords,
   safeApi(async (c) => {
+    const owner = (c.get("agencyAdmin") as AgencyAdminRecord).agencyId;
     const body = await parseBody<{ isPublic?: boolean }>(c.req.raw);
     if (typeof body?.isPublic !== "boolean") {
       return c.json({ error: "isPublic boolean is required" }, 400);
     }
 
     const config = getSupabaseAppDataConfig(c.env);
-    if (config) {
+    if (config && isNormalizedSupabaseEnabled(c.env)) {
       try {
-        const maid = isNormalizedSupabaseEnabled(c.env)
-          ? await updateMaidVisibilityInSupabaseNormalized(
-              config,
-              c.req.param("referenceCode"),
-              body.isPublic,
-            )
-          : await updateMaidVisibilityInSupabaseAppData(
-              config,
-              c.req.param("referenceCode"),
-              body.isPublic,
-            );
+        const maid = await updateMaidVisibilityInSupabaseNormalized(config, c.req.param("referenceCode"), body.isPublic, owner);
         if (!maid) {
           return c.json({ error: "Maid not found" }, 404);
         }
         return c.json({ maid });
       } catch (error) {
-        console.warn("Fast maid visibility path failed; falling back to app data", error);
+        return c.json({error: "Maid update could not be confirmed. Retry after refreshing."}, 500);
       }
     }
 
     const data = await loadData(c.env);
     const index = data.maids.findIndex(
       (maid) =>
-        maid.referenceCode ===
+        (maid.agencyId ?? 1) === owner && maid.referenceCode ===
         normalizeReferenceCode(c.req.param("referenceCode")),
     );
     if (index === -1) {
@@ -11570,7 +11615,9 @@ app.patch(
 app.patch(
   "/api/maids/:referenceCode/photo",
   requireAgencyAdminAuth,
+  canManageAgencyRecords,
   safeApi(async (c) => {
+    const owner = (c.get("agencyAdmin") as AgencyAdminRecord).agencyId;
     const body = await parseBody<{ photoDataUrl?: string }>(c.req.raw);
     if (typeof body?.photoDataUrl !== "string") {
       return c.json({ error: "photoDataUrl string is required" }, 400);
@@ -11580,7 +11627,7 @@ app.patch(
     const config = getSupabaseAppDataConfig(c.env);
     if (config && isNormalizedSupabaseEnabled(c.env)) {
       try {
-        const existing = await getMaidFromSupabaseNormalized(config, referenceCode);
+        const existing = await getMaidFromSupabaseNormalized(config, referenceCode, { agencyId: owner });
         if (!existing) {
           return c.json({ error: "Maid not found" }, 404);
         }
@@ -11602,17 +11649,18 @@ app.patch(
             hasPhoto: Boolean(photoDataUrl),
             videoDataUrl: existing.videoDataUrl,
           },
+          existing,
         );
         return c.json({ maid });
       } catch (error) {
-        console.warn("Fast maid photo path failed; falling back to app data", error);
+        return c.json({error: "Maid update could not be confirmed. Retry after refreshing."}, 500);
       }
     }
 
     const data = await loadData(c.env);
     const index = data.maids.findIndex(
       (maid) =>
-        maid.referenceCode ===
+        (maid.agencyId ?? 1) === owner && maid.referenceCode ===
         referenceCode,
     );
     if (index === -1) {
@@ -11643,7 +11691,9 @@ app.patch(
 app.patch(
   "/api/maids/:referenceCode/photos",
   requireAgencyAdminAuth,
+  canManageAgencyRecords,
   safeApi(async (c) => {
+    const owner = (c.get("agencyAdmin") as AgencyAdminRecord).agencyId;
     const body = await parseBody<{ photoDataUrl?: string }>(c.req.raw);
     if (typeof body?.photoDataUrl !== "string" || !body.photoDataUrl.trim()) {
       return c.json({ error: "photoDataUrl string is required" }, 400);
@@ -11653,7 +11703,7 @@ app.patch(
     const config = getSupabaseAppDataConfig(c.env);
     if (config && isNormalizedSupabaseEnabled(c.env)) {
       try {
-        const existing = await getMaidFromSupabaseNormalized(config, referenceCode);
+        const existing = await getMaidFromSupabaseNormalized(config, referenceCode, { agencyId: owner });
         if (!existing) {
           return c.json({ error: "Maid not found" }, 404);
         }
@@ -11686,17 +11736,18 @@ app.patch(
             hasPhoto: photos.length > 0,
             videoDataUrl: existing.videoDataUrl,
           },
+          existing,
         );
         return c.json({ maid });
       } catch (error) {
-        console.warn("Fast maid photos path failed; falling back to app data", error);
+        return c.json({error: "Maid update could not be confirmed. Retry after refreshing."}, 500);
       }
     }
 
     const data = await loadData(c.env);
     const index = data.maids.findIndex(
       (maid) =>
-        maid.referenceCode ===
+        (maid.agencyId ?? 1) === owner && maid.referenceCode ===
         referenceCode,
     );
     if (index === -1) {
@@ -11738,7 +11789,9 @@ app.patch(
 app.patch(
   "/api/maids/:referenceCode/photo-gallery/:photoIndex",
   requireAgencyAdminAuth,
+  canManageAgencyRecords,
   safeApi(async (c) => {
+    const owner = (c.get("agencyAdmin") as AgencyAdminRecord).agencyId;
     const body = await parseBody<{ photoDataUrl?: string }>(c.req.raw);
     if (typeof body?.photoDataUrl !== "string" || !body.photoDataUrl.trim()) {
       return c.json({ error: "photoDataUrl string is required" }, 400);
@@ -11752,7 +11805,7 @@ app.patch(
     const config = getSupabaseAppDataConfig(c.env);
     if (config && isNormalizedSupabaseEnabled(c.env)) {
       try {
-        const existing = await getMaidFromSupabaseNormalized(config, referenceCode);
+        const existing = await getMaidFromSupabaseNormalized(config, referenceCode, { agencyId: owner });
         if (!existing) return c.json({ error: "Maid not found" }, 404);
         const photos = Array.isArray(existing.photoDataUrls)
           ? [...existing.photoDataUrls]
@@ -11772,12 +11825,12 @@ app.patch(
         }, existing);
         return c.json({ maid });
       } catch (error) {
-        console.warn("Fast maid photo slot update failed; falling back to app data", error);
+        return c.json({error: "Maid update could not be confirmed. Retry after refreshing."}, 500);
       }
     }
 
     const data = await loadData(c.env);
-    const index = data.maids.findIndex((maid) => maid.referenceCode === referenceCode);
+    const index = data.maids.findIndex((maid) => (maid.agencyId ?? 1) === owner && maid.referenceCode === referenceCode);
     if (index === -1) return c.json({ error: "Maid not found" }, 404);
     const existing = data.maids[index];
     const photos = Array.isArray(existing.photoDataUrls)
@@ -11804,8 +11857,10 @@ app.patch(
 app.put(
   "/api/maids/:referenceCode/photo-gallery",
   requireAgencyAdminAuth,
+  canManageAgencyRecords,
   safeApi(async (c) => {
-    const body = await parseBody<{ photoDataUrls?: string[]; photoThumbnailDataUrls?: string[]; photoPortraitDataUrls?: string[] }>(c.req.raw);
+    const owner = (c.get("agencyAdmin") as AgencyAdminRecord).agencyId;
+    const body = await parseBody<{ publishWithPhoto?: boolean; photoDataUrls?: string[]; photoThumbnailDataUrls?: string[]; photoPortraitDataUrls?: string[] }>(c.req.raw);
     if (!Array.isArray(body?.photoDataUrls)) {
       return c.json({ error: "photoDataUrls array is required" }, 400);
     }
@@ -11814,7 +11869,7 @@ app.put(
     const config = getSupabaseAppDataConfig(c.env);
     if (config && isNormalizedSupabaseEnabled(c.env)) {
       try {
-        const existing = await getMaidFromSupabaseNormalized(config, referenceCode);
+        const existing = await getMaidFromSupabaseNormalized(config, referenceCode, { agencyId: owner });
         if (!existing) {
           return c.json({ error: "Maid not found" }, 404);
         }
@@ -11847,10 +11902,12 @@ app.put(
             hasPhoto: photoDataUrls.length > 0,
             videoDataUrl: existing.videoDataUrl,
           },
+          existing,
+          body.publishWithPhoto === true,
         );
         return c.json({ maid });
       } catch (error) {
-        console.warn("Normalized maid photo gallery save failed", error);
+        console.warn("Normalized maid photo gallery save failed");
         // The normalized table is the source of truth when this mode is on.
         // Writing the legacy app_data blob here can return success even though
         // the profile GET still reads helped_maids and loses the new photos.
@@ -11863,7 +11920,7 @@ app.put(
     const data = await loadData(c.env);
     const index = data.maids.findIndex(
       (maid) =>
-        maid.referenceCode ===
+        (maid.agencyId ?? 1) === owner && maid.referenceCode ===
         referenceCode,
     );
     if (index === -1) {
@@ -11890,6 +11947,7 @@ app.put(
 
     data.maids[index] = {
       ...data.maids[index],
+      ...(body.publishWithPhoto === true && photoDataUrls.length ? { isPublic: true } : {}),
       photoDataUrls,
       photoDataUrl: photoDataUrls[0] ?? "",
       photoThumbnailDataUrls,
@@ -11905,7 +11963,9 @@ app.put(
 app.patch(
   "/api/maids/:referenceCode/video",
   requireAgencyAdminAuth,
+  canManageAgencyRecords,
   safeApi(async (c) => {
+    const owner = (c.get("agencyAdmin") as AgencyAdminRecord).agencyId;
     const body = await parseBody<{ videoDataUrl?: string }>(c.req.raw);
     if (typeof body?.videoDataUrl !== "string") {
       return c.json({ error: "videoDataUrl string is required" }, 400);
@@ -11915,7 +11975,7 @@ app.patch(
     const config = getSupabaseAppDataConfig(c.env);
     if (config && isNormalizedSupabaseEnabled(c.env)) {
       try {
-        const existing = await getMaidFromSupabaseNormalized(config, referenceCode);
+        const existing = await getMaidFromSupabaseNormalized(config, referenceCode, { agencyId: owner });
         if (!existing) {
           return c.json({ error: "Maid not found" }, 404);
         }
@@ -11937,17 +11997,18 @@ app.patch(
             hasPhoto: existing.hasPhoto,
             videoDataUrl,
           },
+          existing,
         );
         return c.json({ maid });
       } catch (error) {
-        console.warn("Fast maid video path failed; falling back to app data", error);
+        return c.json({error: "Maid update could not be confirmed. Retry after refreshing."}, 500);
       }
     }
 
     const data = await loadData(c.env);
     const index = data.maids.findIndex(
       (maid) =>
-        maid.referenceCode ===
+        (maid.agencyId ?? 1) === owner && maid.referenceCode ===
         referenceCode,
     );
     if (index === -1) {
@@ -12383,6 +12444,23 @@ app.get(
   }),
 );
 
+// Signing decisions must see contract edits from other Worker isolates.
+async function loadCurrentContract(env: Bindings, agencyId: number, refCode: string) {
+  const config = getSupabaseAppDataConfig(env);
+  if (config && isNormalizedSupabaseEnabled(env)) {
+    const rows = await fetchSupabaseTableRows<{payload: EmployerContractRecord}>(config, "helped_query_employers", {
+      select: "payload",
+      filters: { app_id: config.rowId, ref_code: refCode, ...(agencyId === 1 ? {} : { agency_id: agencyId }) },
+      filterExpressions: agencyId === 1 ? { or: "(agency_id.eq.1,agency_id.is.null)" } : undefined,
+      limit: 2,
+    });
+    const contract = rows.length === 1 ? rows[0].payload : undefined;
+    return contract?.refCode === refCode && (contract.agencyId ?? 1) === agencyId ? contract : undefined;
+  }
+  const current = config ? await loadDataFromSupabase(config, { readOnly: true }) : await loadData(env, { readOnly: true });
+  return current.employers.find(row => row.refCode === refCode && (row.agencyId ?? 1) === agencyId);
+}
+
 app.get(
   "/api/employers/:refCode",
   requireAgencyAdminAuth,
@@ -12390,12 +12468,7 @@ app.get(
   safeApi(async (c) => {
     const admin = c.get("agencyAdmin") as AgencyAdminRecord | undefined;
     if (!admin) return c.json({ error: "Unauthorized" }, 401);
-    const data = await loadData(c.env);
-    const refCode = toTrimmedString(c.req.param("refCode"));
-    const employer =
-      data.employers.find(
-        (item) => item.refCode === refCode && (item.agencyId ?? 1) === admin.agencyId,
-      ) ?? null;
+    const employer = await loadCurrentContract(c.env, admin.agencyId, toTrimmedString(c.req.param("refCode")));
     if (!employer) {
       return c.json({ error: "Employer not found" }, 404);
     }
@@ -12506,7 +12579,7 @@ app.post(
       if (error instanceof Error && error.message === "CONTRACT_IMPORT_RPC_MISSING") {
         return c.json({ error: "Contract import storage is not installed yet. Apply supabase/20261205_bulk_contract_import_fast_path.sql, then try again." }, 503);
       }
-      console.error("Bulk contract import save failed", error);
+      console.error("Bulk contract import save failed");
       return c.json(
         { error: "The contract service is temporarily unavailable. Refresh the contracts list before retrying; some contracts may already have been saved." },
         503,
@@ -12533,7 +12606,7 @@ app.post(
     try {
       await saveData(c.env, data);
     } catch (error) {
-      console.error("Bulk contract import save failed", error);
+      console.error("Bulk contract import save failed");
       return c.json(
         { error: "The contract service is temporarily unavailable. Refresh the contracts list before retrying; some contracts may already have been saved." },
         503,
@@ -12600,6 +12673,19 @@ app.post(
       return c.json({ error: "Enter the case or agency registration number before saving this employer." }, 400);
     }
 
+    const selectedId = toNullableNumber(maidPayload.id ?? maidPayload.maidId ?? agencyPayload.maidId);
+    if (selectedId && toTrimmedString(maidPayload.referenceCode)) {
+      const ref = toTrimmedString(maidPayload.referenceCode);
+      const cfg = getSupabaseAppDataConfig(c.env);
+      const profile = cfg && isNormalizedSupabaseEnabled(c.env)
+        ? await getMaidFromSupabaseNormalized(cfg,ref,{id:selectedId,agencyId:admin.agencyId})
+        : (await loadData(c.env,{readOnly:true})).maids.find(m=>m.id===selectedId && m.referenceCode===ref && (m.agencyId??1)===admin.agencyId);
+      if (!profile) return c.json({error:"Reselect the worker to confirm the agency and reference."},409);
+      maidPayload.maidId=selectedId;
+    } else {
+      delete maidPayload.id;
+      delete maidPayload.maidId;
+    }
     const directSave = await saveEmployerContractFast(
       c.env,
       admin.agencyId,
@@ -13459,7 +13545,7 @@ const sendSigningLinkWhatsApp = async (
       ? { ok: true, messageId: String(messageId) }
       : { ok: false, error: String(result.message || "WaSender did not confirm API acceptance.").slice(0, 300) };
   } catch (error) {
-    console.error("E-sign WaSender send failed:", errMsg(error));
+    console.error("E-sign WaSender delivery failed");
     return { ok: false, error: "The Worker could not confirm WaSender API acceptance." };
   }
 };
@@ -13563,6 +13649,16 @@ const issueSecureSigningLinkGrant = async (
     p_grant_hash: grantHash,
   });
   if (result !== "granted") throw new Error("SIGNING_GRANT_INVALID");
+  // Validate the grant and expiry persisted by this RPC, not the pre-RPC snapshot.
+  const [current] = await fetchSupabaseTableRows<Pick<typeof resolved.signer, "grant_hash" | "grant_expires_at">>(
+    config, "signing_request_signers", {
+      select: "grant_hash,grant_expires_at",
+      filters: { id: resolved.signer.id, agency_id: resolved.signer.agency_id, token_hash: resolved.tokenHash },
+      limit: 1,
+    });
+  if (!current) throw new Error("SIGNING_GRANT_INVALID");
+  resolved.signer.grant_hash = current.grant_hash;
+  resolved.signer.grant_expires_at = current.grant_expires_at;
   return rawToken;
 };
 
@@ -13683,7 +13779,7 @@ const createEmployerSigningRequest = async (
         limit: 1,
       },
     );
-    if (!template || template.source_sha256 !== sourceSha256) {
+    if (!template || template.reusable || template.fields.some(field=>field.dataBinding) || template.source_sha256 !== sourceSha256) {
       throw new Error(`Approve a field mapping for ${contractDocument.fileName} before sending it for remote e-signature`);
     }
     const seenRoles = new Set<SigningRole>();
@@ -14414,6 +14510,7 @@ type InPersonTemplateRow = {
   source_sha256: string;
   page_count: number;
   fields: InPersonFieldMapping[];
+  reusable?: boolean;
   required_signer_roles: InPersonSignerRole[];
   require_staff_content_review: boolean;
   created_by: string;
@@ -14421,6 +14518,7 @@ type InPersonTemplateRow = {
 };
 
 type InPersonDocumentInstanceRow = {
+  case_sha256?:string;
   id: string;
   agency_id: number;
   contract_ref_code: string;
@@ -14433,6 +14531,7 @@ type InPersonDocumentInstanceRow = {
 };
 
 type InPersonSessionRow = {
+  case_sha256?:string;
   id: string;
   agency_id: number;
   contract_ref_code: string;
@@ -14783,6 +14882,23 @@ app.get("/api/agency-finance/receipts", requireAgencyAdminAuth, canReviewAgencyR
   return c.json({ receipts: receipts.map((receipt) => ({ ...receipt, payment: payments.find((payment) => payment.id === receipt.payment_id) ?? null, invoice: invoices.find((invoice) => invoice.id === receipt.invoice_id) ?? null })) });
 }));
 
+// Request explicit offsets so a large template library cannot hide later cases.
+async function listSigningRows<T extends { id: string }>(
+  config: SupabaseAppDataConfig, table: string,
+  options: { filters: Record<string, string | number>; filterExpressions?: Record<string, string>; orderBy: string; limit: number },
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (;;) {
+    const batch = await fetchSupabaseTableRows<T>(config, table, {
+      ...options,
+      filterExpressions: rows.length ? { ...options.filterExpressions, offset: String(rows.length) } : options.filterExpressions,
+    });
+    if (batch.length && rows.some(row => row.id === batch[0].id)) throw new Error("Signing list changed. Refresh records.");
+    rows.push(...batch);
+    if (batch.length < options.limit) return rows;
+  }
+}
+
 app.get("/api/in-person-signing/templates", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const config = getSupabaseAppDataConfig(c.env);
@@ -14791,17 +14907,30 @@ app.get("/api/in-person-signing/templates", requireAgencyAdminAuth, canReviewAge
   const requestedStatus = c.req.query("status");
   const fileUrl = toTrimmedString(c.req.query("fileUrl"));
   const status = requestedStatus && ["APPROVED", "PENDING_REVIEW"].includes(requestedStatus) ? requestedStatus : contractRefCode ? "APPROVED" : undefined;
-  const rows = await fetchSupabaseTableRows<InPersonTemplateRow>(config, "in_person_signing_templates", {
+  const rows = await listSigningRows<InPersonTemplateRow>(config, "in_person_signing_templates", {
     filters: { agency_id: admin.agencyId, ...(status ? { status } : {}), ...(fileUrl ? { source_storage_ref: fileUrl } : {}) },
     orderBy: "template_key.asc,version.desc", limit: 200,
   });
-  const instances = contractRefCode && !fileUrl ? await fetchSupabaseTableRows<InPersonDocumentInstanceRow>(config, "in_person_contract_document_instances", {
-    filters: { agency_id: admin.agencyId, contract_ref_code: contractRefCode }, orderBy: "created_at.desc", limit: 200,
+  const instances = contractRefCode && !fileUrl ? await listSigningRows<InPersonDocumentInstanceRow>(config, "in_person_contract_document_instances", {
+    filters: { agency_id: admin.agencyId, contract_ref_code: contractRefCode }, orderBy: "created_at.desc,id.desc", limit: 200,
   }) : [];
   const visibleRows = requestedStatus === "APPROVED" && !contractRefCode && !fileUrl
     ? rows.filter((template, index, all) => all.find((candidate) => candidate.template_key === template.template_key)?.id === template.id)
     : rows;
-  return c.json({ templates: visibleRows.map((template) => ({ ...template, document_instances: instances.filter((instance) => instance.template_id === template.id && instance.template_version === template.version) })) });
+  c.header("Cache-Control", "private, no-store");
+  let review;
+  if (contractRefCode && c.req.query("review") === "1" && !fileUrl && status === "APPROVED" && rows.some(t => t.reusable)) {
+    const contract = await loadCurrentContract(c.env, admin.agencyId, contractRefCode);
+    if (!contract) return c.json({error:"Employer contract unavailable. Refresh the case."},404);
+    const data = await loadData(c.env, {readOnly:true});
+    const values = contractBindings(contract.refCode, contract.maid, contract.employer, contract.agency, data.companyProfile as unknown as Record<string,unknown>);
+    const keys = new Set(rows.filter(t => t.reusable).flatMap(t => t.fields.map(f => f.dataBinding)));
+    review = {
+      hash: await signingCaseHash(contract,data),
+      values: Object.fromEntries(Object.entries(values).filter(([key]) => keys.has(key as keyof typeof values))),
+    };
+  }
+  return c.json({ review, templates: visibleRows.map((template) => ({ ...template, document_instances: instances.filter((instance) => instance.template_id === template.id && instance.template_version === template.version) })) });
 }));
 
 app.get("/api/in-person-signing/sessions", requireAgencyAdminAuth, canReviewAgencyRecords, safeApi(async (c) => {
@@ -14809,9 +14938,9 @@ app.get("/api/in-person-signing/sessions", requireAgencyAdminAuth, canReviewAgen
   const config = getSupabaseAppDataConfig(c.env);
   if (!config) return c.json({ error: "Signing storage is not configured." }, 503);
   const contractRefCode = toTrimmedString(c.req.query("contractRefCode"));
-  const sessions = await fetchSupabaseTableRows<InPersonSessionRow>(config, "in_person_signing_sessions", {
+  const sessions = await listSigningRows<InPersonSessionRow>(config, "in_person_signing_sessions", {
     filters: { agency_id: admin.agencyId, ...(contractRefCode ? { contract_ref_code: contractRefCode } : {}) },
-    filterExpressions: { status: "in.(IN_PROGRESS,FINALIZING,COMPLETED)" }, orderBy: "created_at.desc", limit: 100,
+    filterExpressions: { status: "in.(IN_PROGRESS,AWAITING_FINALIZATION,FINALIZING,COMPLETED)" }, orderBy: "created_at.desc,id.desc", limit: 100,
   });
   return c.json({ sessions });
 }));
@@ -14821,37 +14950,37 @@ app.post("/api/in-person-signing/templates", requireAgencyAdminAuth, canManageAg
   const config = getSupabaseAppDataConfig(c.env);
   const storage = getSupabaseStorageConfig(c.env);
   if (!config || !storage) return c.json({ error: "Signing storage is not configured." }, 503);
-  const body = await parseBody<{ contractRefCode?: string; fileUrl?: string; templateKey?: string; fields?: InPersonFieldMapping[]; requireStaffContentReview?: boolean }>(c.req.raw);
+  const body = await parseBody<{ contractRefCode?: string; fileUrl?: string; templateKey?: string; reusable?: boolean; fields?: InPersonFieldMapping[]; requireStaffContentReview?: boolean }>(c.req.raw);
   const contractRefCode = toTrimmedString(body?.contractRefCode);
   const fileUrl = toTrimmedString(body?.fileUrl);
   const templateKey = toTrimmedString(body?.templateKey);
   if (!contractRefCode || !fileUrl || !templateKey || templateKey.length > 100 || !Array.isArray(body?.fields)) return c.json({ error: "Choose a contract PDF, a template name of 100 characters or fewer, and field mappings." }, 400);
-  const data = await loadData(c.env, { readOnly: true });
-  const contract = data.employers.find((row) => row.refCode === contractRefCode && (row.agencyId ?? 1) === admin.agencyId);
+  const contract = await loadCurrentContract(c.env, admin.agencyId, contractRefCode);
   const document = contract?.documents.find((row) => row.fileUrl === fileUrl);
   if (!contract || !document) return c.json({ error: "The selected PDF does not belong to this agency contract." }, 404);
+  if (/^Review \d+ - /i.test(document.fileName)) return c.json({error:"Review copies cannot be signed. Use an approved blank master."},400);
   const sourceBytes = await fetchPrivateEmployerContractObject(storage, fileUrl, admin.agencyId);
   if (!sourceBytes) return c.json({ error: "The selected contract PDF could not be read from private storage." }, 502);
-  const pageCount = await getPdfPageCount(sourceBytes);
-  if ((await getPdfPageRotations(sourceBytes)).some((angle) => angle !== 0)) return c.json({ error: "Normalize rotated PDF pages before creating a template mapping. Rotated field coordinates cannot yet be approved safely." }, 400);
+  const { pageCount, error: sourceError } = await inspectSigningSource(sourceBytes, body.reusable === true);
+  if (sourceError) return c.json({error:sourceError},400);
   const mappingError = validateInPersonFieldMappings(body.fields, pageCount);
   if (mappingError) return c.json({ error: mappingError }, 400);
   const sourceSha256 = await sha256Bytes(sourceBytes);
   const existing = await fetchSupabaseTableRows<InPersonTemplateRow>(config, "in_person_signing_templates", {
     filters: { agency_id: admin.agencyId, template_key: templateKey }, orderBy: "version.desc", limit: 1,
   });
+  if (!body.reusable && body.fields.some(f=>f.dataBinding)) return c.json({error:"Use database bindings only on a verified blank master."},400);
   const roles = [...new Set(body.fields.filter((field) => field.type === "SIGNATURE" && field.required).map((field) => field.signerRole).filter((role): role is InPersonSignerRole => Boolean(role)))];
   const rows = await inPersonTableMutation<InPersonTemplateRow>(config, "in_person_signing_templates", "POST", {
     agency_id: admin.agencyId, template_key: templateKey, version: (existing[0]?.version ?? 0) + 1,
     source_storage_ref: fileUrl, source_name: document.fileName, source_sha256: sourceSha256,
     page_count: pageCount, fields: body.fields, required_signer_roles: roles,
     require_staff_content_review: body.requireStaffContentReview !== false,
-    status: "APPROVED", created_by: String(admin.id),
-    approved_by: String(admin.id), approved_at: new Date().toISOString(),
+    status: "PENDING_REVIEW", created_by: String(admin.id), reusable: body.reusable === true,
   });
   await inPersonTableMutation(config, "in_person_signing_audit_events", "POST", {
-    agency_id: admin.agencyId, template_id: rows[0].id, event_type: "TEMPLATE_MAPPING_CREATED_AND_ACTIVATED",
-    actor_id: String(admin.id), payload: { templateId: rows[0].id, sourceSha256, status: "APPROVED" },
+    agency_id: admin.agencyId, template_id: rows[0].id, event_type: "TEMPLATE_MAPPING_SUBMITTED",
+    actor_id: String(admin.id), payload: { templateId: rows[0].id, sourceSha256, status: "PENDING_REVIEW" },
   }).catch(() => undefined);
   return c.json({ template: rows[0] }, 201);
 }));
@@ -14865,6 +14994,9 @@ app.post("/api/in-person-signing/templates/:templateId/approve", requireAgencyAd
     filters: { id: c.req.param("templateId"), agency_id: admin.agencyId, status: "PENDING_REVIEW" }, limit: 1,
   });
   if (!template) return c.json({ error: "Reviewable template not found." }, 404);
+  if (String(template.created_by) === String(admin.id)) return c.json({error:"Another staff member must review this mapping."},403);
+  if (template.reusable && (await parseBody<{blankVerified?:boolean}>(c.req.raw))?.blankVerified !== true)
+    return c.json({error:"Verify this template is blank and has no personal details or signatures."},400);
   const sourceBytes = await fetchPrivateEmployerContractObject(storage, template.source_storage_ref, admin.agencyId);
   if (!sourceBytes || await sha256Bytes(sourceBytes) !== template.source_sha256) return c.json({ error: "The template source PDF changed; create a new template version." }, 409);
   const mappingError = validateInPersonFieldMappings(template.fields, template.page_count);
@@ -14904,43 +15036,43 @@ app.delete("/api/in-person-signing/templates/:templateId", requireAgencyAdminAut
   return c.json({ discarded: true, archived: wasApproved, templateId: template.id });
 }));
 
+const signingCaseHash = (contract:EmployerContractRecord, data:AppData) =>
+  sha256Hex(JSON.stringify(contractBindings(contract.refCode,contract.maid,contract.employer,contract.agency,data.companyProfile as unknown as Record<string,unknown>)));
+
 app.post("/api/in-person-signing/templates/:templateId/generate", requireAgencyAdminAuth, canManageAgencyRecords, safeApi(async (c) => {
   const admin = c.get("agencyAdmin") as AgencyAdminRecord;
   const config = getSupabaseAppDataConfig(c.env);
   const storage = getSupabaseStorageConfig(c.env);
   if (!config || !storage) return c.json({ error: "Signing storage is not configured." }, 503);
-  const body = await parseBody<{ contractRefCode?: string }>(c.req.raw);
+  const body = await parseBody<{ contractRefCode?: string; reviewedHash?: string }>(c.req.raw);
   const contractRefCode = toTrimmedString(body?.contractRefCode);
   if (!contractRefCode) return c.json({ error: "Choose an employer contract first." }, 400);
   const [template] = await fetchSupabaseTableRows<InPersonTemplateRow>(config, "in_person_signing_templates", {
     filters: { id: c.req.param("templateId"), agency_id: admin.agencyId, status: "APPROVED" }, limit: 1,
   });
-  if (!template) return c.json({ error: "An approved template version is required." }, 409);
+  if (!template?.reusable) return c.json({ error: "An approved blank template is required." }, 409);
   const [latestApproved] = await fetchSupabaseTableRows<InPersonTemplateRow>(config, "in_person_signing_templates", {
     filters: { agency_id: admin.agencyId, template_key: template.template_key, status: "APPROVED" }, orderBy: "version.desc", limit: 1,
   });
   if (latestApproved?.id !== template.id) return c.json({ error: "Choose the latest approved template version. Older versions remain available for their existing contracts." }, 409);
   const data = await loadData(c.env, { readOnly: true });
-  const contract = data.employers.find((row) => row.refCode === contractRefCode && (row.agencyId ?? 1) === admin.agencyId);
+  const contract = await loadCurrentContract(c.env, admin.agencyId, contractRefCode);
   if (!contract) return c.json({ error: "Employer contract not found in this agency." }, 404);
+  if (body?.reviewedHash !== undefined && body.reviewedHash !== await signingCaseHash(contract,data))
+    return c.json({error:"Saved case changed. Refresh and review the selected documents again."},409);
   const templateBytes = await fetchPrivateEmployerContractObject(storage, template.source_storage_ref, admin.agencyId);
   if (!templateBytes || await sha256Bytes(templateBytes) !== template.source_sha256) return c.json({ error: "The approved template source changed. Create and approve a new version." }, 409);
   try {
-    const bindings: Record<"EMPLOYER_NAME" | "HELPER_NAME" | "CONTRACT_REFERENCE" | "AGENCY_NAME", string> = {
-      EMPLOYER_NAME: toTrimmedString(contract.employer.name),
-      HELPER_NAME: toTrimmedString(contract.maid.name),
-      CONTRACT_REFERENCE: contractRefCode,
-      AGENCY_NAME: toTrimmedString(data.companyProfile.company_name),
-    };
+    const bindings = contractBindings(contractRefCode, contract.maid, contract.employer, contract.agency, data.companyProfile as unknown as Record<string,unknown>);
     const bytes = await createGeneratedInPersonContractPdf({ sourceBytes: templateBytes, templateKey: template.template_key, templateVersion: template.version, contractRefCode, bindings, fields: template.fields });
     if (await getPdfPageCount(bytes) !== template.page_count) return c.json({ error: "The generated document layout differs from its approved template." }, 409);
     const documentSha256 = await sha256Bytes(bytes);
-    const objectPath = `${admin.agencyId}/${contractRefCode}/in-person-generated/${crypto.randomUUID()}.pdf`;
+    const objectPath = `contracts/agency-${admin.agencyId}/in-person-generated/${crypto.randomUUID()}.pdf`;
     const storageRef = await uploadPrivateEmployerContractObject(storage, objectPath, bytes, "application/pdf");
     const documentName = `${template.template_key}-${contractRefCode}.pdf`.replace(/[^\w.-]+/g, "_").slice(0, 180);
     const [instance] = await inPersonTableMutation<InPersonDocumentInstanceRow>(config, "in_person_contract_document_instances", "POST", {
       agency_id: admin.agencyId, contract_ref_code: contractRefCode, template_id: template.id,
-      template_version: template.version, document_storage_ref: storageRef, document_name: documentName,
+      template_version: template.version, case_sha256:await signingCaseHash(contract,data), document_storage_ref: storageRef, document_name: documentName,
       document_sha256: documentSha256, template_source_sha256: template.source_sha256, created_by: String(admin.id),
     });
     await inPersonTableMutation(config, "in_person_signing_audit_events", "POST", {
@@ -14971,31 +15103,45 @@ app.post("/api/in-person-signing/sessions", requireAgencyAdminAuth, canManageAge
   if (!template) return c.json({ error: "This document has no approved in-person template mapping." }, 409);
   if (template.require_staff_content_review && body.contentReviewConfirmed !== true) return c.json({ error: "Staff must confirm the contract content was reviewed and completed." }, 400);
   const data = await loadData(c.env, { readOnly: true });
-  const contract = data.employers.find((row) => row.refCode === contractRefCode && (row.agencyId ?? 1) === admin.agencyId);
+  const contract = await loadCurrentContract(c.env, admin.agencyId, contractRefCode);
   const [instance] = documentStorageRef ? await fetchSupabaseTableRows<InPersonDocumentInstanceRow>(config, "in_person_contract_document_instances", {
     filters: { agency_id: admin.agencyId, contract_ref_code: contractRefCode, template_id: template.id, template_version: String(template.version), document_storage_ref: documentStorageRef }, limit: 1,
   }) : [];
-  const isOriginalTemplateDocument = documentStorageRef === template.source_storage_ref && contract?.documents.some((row) => row.fileUrl === documentStorageRef);
+  const isOriginalTemplateDocument = !template.reusable && !template.fields.some(f=>f.dataBinding) && documentStorageRef === template.source_storage_ref && contract?.documents.some((row) => row.fileUrl === documentStorageRef);
   if (!contract || !documentStorageRef || (!instance && !isOriginalTemplateDocument)) return c.json({ error: "This PDF was not generated from the selected approved template version." }, 409);
+  const caseHash=await signingCaseHash(contract,data);
+  if(instance && instance.case_sha256 !== caseHash) return c.json({error:"The saved case changed. Regenerate this PDF before signing."},409);
+  if(!contract.employer.name || !contract.maid.name || (template.required_signer_roles.includes("AGENCY") && !toTrimmedString(contract.agency.agencyWitness)))
+    return c.json({error:"Complete the employer, worker and required representative details before signing."},400);
   const sourceBytes = await fetchPrivateEmployerContractObject(storage, documentStorageRef, admin.agencyId);
   const sourceSha256 = sourceBytes ? await sha256Bytes(sourceBytes) : "";
   if (!sourceBytes || (instance ? sourceSha256 !== instance.document_sha256 : sourceSha256 !== template.source_sha256)) return c.json({ error: "The contract PDF integrity check failed." }, 409);
   const existing = await fetchSupabaseTableRows<InPersonSessionRow>(config, "in_person_signing_sessions", {
     filters: { agency_id: admin.agencyId, idempotency_key: idempotencyKey }, limit: 1,
   });
-  if (existing[0]) return c.json({ session: existing[0], idempotentReplay: true });
+  if (existing[0]) {
+    const prior=existing[0];
+    if (prior.template_id!==template.id || prior.contract_ref_code!==contractRefCode || prior.source_storage_ref!==documentStorageRef)
+      return c.json({error:"This signing key belongs to a different document."},409);
+    return c.json({session:prior,idempotentReplay:true});
+  }
+  const [prior] = await fetchSupabaseTableRows<InPersonSessionRow>(config,"in_person_signing_sessions",{
+    filters:{agency_id:admin.agencyId,contract_ref_code:contractRefCode,source_storage_ref:documentStorageRef},
+    filterExpressions:{status:"in.(IN_PROGRESS,AWAITING_FINALIZATION,FINALIZING,COMPLETED)"}, orderBy:"created_at.desc",limit:1
+  });
+  if (prior) {
+    if(prior.template_id!==template.id) return c.json({error:"Another mapping was used for this document. Create a new version."},409);
+    return c.json({session:prior,idempotentReplay:true});
+  }
   const rows = await inPersonTableMutation<InPersonSessionRow>(config, "in_person_signing_sessions", "POST", {
     agency_id: admin.agencyId, contract_ref_code: contractRefCode, template_id: template.id,
-    document_instance_id: instance?.id ?? null,
+    case_sha256:caseHash, document_instance_id: instance?.id ?? null,
     source_storage_ref: documentStorageRef, source_sha256: sourceSha256,
     source_version: template.version, status: "IN_PROGRESS",
     content_review_confirmed: body.contentReviewConfirmed === true,
     created_by: String(admin.id), idempotency_key: idempotencyKey,
   });
-  await inPersonTableMutation(config, "in_person_signing_audit_events", "POST", {
-    agency_id: admin.agencyId, session_id: rows[0].id, event_type: "SIGNING_SESSION_CREATED",
-    actor_id: String(admin.id), payload: { templateId: template.id, templateVersion: template.version, sourceSha256, contentReviewConfirmed: body.contentReviewConfirmed === true },
-  }).catch(() => undefined);
+  // The audit event commits in the same database transaction.
   return c.json({ session: rows[0], requiredSignerRoles: template.required_signer_roles, template }, 201);
 }));
 
@@ -15035,7 +15181,7 @@ app.post("/api/in-person-signing/sessions/:sessionId/signatures", requireAgencyA
     consentAccepted?: boolean; consentVersion?: string; signatureMethod?: "DRAWN" | "TYPED";
     typedSignature?: string; signatureImageDataUrl?: string; fieldValues?: Record<string, string>;
   }>(c.req.raw);
-  if (!body || !template.required_signer_roles.includes(body.signerRole as InPersonSignerRole)) return c.json({ error: "This role is not required by the approved template." }, 400);
+  if (!body || !body.signatureMethod || !template.required_signer_roles.includes(body.signerRole as InPersonSignerRole)) return c.json({ error: "This role is not required by the approved template." }, 400);
   const signatureError = validateInPersonSignature({
     consentAccepted: body.consentAccepted === true, consentVersion: body.consentVersion ?? "",
     identityMethod: body.identityMethod ?? "", identityChecked: body.identityChecked === true,
@@ -15044,13 +15190,15 @@ app.post("/api/in-person-signing/sessions/:sessionId/signatures", requireAgencyA
   });
   if (signatureError) return c.json({ error: signatureError }, 400);
   const data = await loadData(c.env, { readOnly: true });
-  const contract = data.employers.find((row) => row.refCode === session.contract_ref_code && (row.agencyId ?? 1) === admin.agencyId);
+  const contract = await loadCurrentContract(c.env, admin.agencyId, session.contract_ref_code);
   if (!contract) return c.json({ error: "The agency contract could not be found." }, 404);
+  if(session.case_sha256 && await signingCaseHash(contract,data)!==session.case_sha256)
+    return c.json({error:"Case details changed. Review a new document version."},409);
   const signerName = body.signerRole === "EMPLOYER"
     ? toTrimmedString(contract.employer?.name)
     : body.signerRole === "HELPER"
       ? toTrimmedString(contract.maid?.name)
-      : toTrimmedString(admin.agencyName) || toTrimmedString(admin.username);
+      : toTrimmedString((contract.agency as Record<string,unknown>)?.agencyWitness);
   if (!signerName) return c.json({ error: "The contract is missing the selected signer's name." }, 409);
   if (body.signatureMethod === "TYPED" && toTrimmedString(body.typedSignature) !== signerName) {
     return c.json({ error: "A typed signature must match the signer's full name saved on this contract." }, 400);
@@ -15060,11 +15208,12 @@ app.post("/api/in-person-signing/sessions/:sessionId/signatures", requireAgencyA
   const fieldValues = body.fieldValues ?? {};
   if (!fieldValues || typeof fieldValues !== "object" || Array.isArray(fieldValues)) return c.json({ error: "Template field values are invalid." }, 400);
   for (const [fieldId, value] of Object.entries(fieldValues)) {
-    const field = template.fields.find((entry) => entry.id === fieldId && entry.signerRole === body.signerRole && ["TEXT", "CHECKBOX"].includes(entry.type));
+    const field = template.fields.find((entry) => !entry.dataBinding && entry.id === fieldId && entry.signerRole === body.signerRole && ["TEXT", "CHECKBOX"].includes(entry.type));
     if (!field || typeof value !== "string" || value.length > 500 || (field.type === "CHECKBOX" && value !== "true" && value !== "false")) return c.json({ error: "A submitted field is not allowed by the approved template." }, 400);
   }
   for (const field of template.fields.filter((entry) => entry.signerRole === body.signerRole && entry.required && ["TEXT", "CHECKBOX"].includes(entry.type))) {
-    if (typeof fieldValues[field.id] !== "string" || (field.type === "TEXT" && !fieldValues[field.id].trim())) return c.json({ error: `Complete required field: ${field.label}` }, 400);
+    if (field.dataBinding) continue;
+    if (typeof fieldValues[field.id] !== "string" || (field.type === "CHECKBOX" ? fieldValues[field.id] !== "true" : !fieldValues[field.id].trim())) return c.json({ error: `Complete required field: ${field.label}` }, 400);
   }
   const signedAt = new Date().toISOString();
   let signatureStorageRef: string | null = null;
@@ -15089,10 +15238,7 @@ app.post("/api/in-person-signing/sessions/:sessionId/signatures", requireAgencyA
       source_sha256: session.source_sha256, signed_at: signedAt,
     });
     signatureRecordInserted = true;
-    await inPersonTableMutation(config, "in_person_signing_audit_events", "POST", {
-      agency_id: admin.agencyId, session_id: session.id, event_type: "SIGNER_COMPLETED",
-      actor_id: String(admin.id), payload: { signerRole: body.signerRole, signatureMethod: body.signatureMethod, identityCheckMethod: body.identityMethod, sourceSha256: session.source_sha256 },
-    });
+    // The audit event commits in the same database transaction.
     return c.json({ signature: rows[0] }, 201);
   } catch (error) {
     if (signatureStorageRef && !signatureRecordInserted) await deletePrivateEmployerContractObject(storage, signatureStorageRef).catch(() => undefined);
@@ -15119,6 +15265,18 @@ app.post("/api/in-person-signing/sessions/:sessionId/finalize", requireAgencyAdm
     filters: { session_id: session.id, agency_id: admin.agencyId }, orderBy: "signed_at.asc",
   });
   if (!template.required_signer_roles.every((role) => signatures.some((entry) => entry.signer_role === role))) return c.json({ error: "All required signers must finish before finalization." }, 409);
+  for (const field of template.fields) {
+    if (!field.required || field.dataBinding || !["TEXT", "CHECKBOX"].includes(field.type)) continue;
+    const value = signatures.find(row => row.signer_role === field.signerRole)?.field_values?.[field.id];
+    if (typeof value !== "string" || (field.type === "CHECKBOX" ? value !== "true" : !value.trim())) {
+      return c.json({error: "Missing required signing information. Review the document before finalizing."},409);
+    }
+  }
+  if(session.case_sha256){
+    const data=await loadData(c.env,{readOnly:true});
+    const contract = await loadCurrentContract(c.env, admin.agencyId, session.contract_ref_code);
+    if(!contract || await signingCaseHash(contract,data)!==session.case_sha256) return c.json({error:"Case changed before finalization. Review a new document version."},409);
+  }
   if (session.status === "FINALIZING" && (!session.finalization_claimed_at || Date.parse(session.finalization_claimed_at) > Date.now() - 5 * 60_000)) {
     return c.json({ error: "Another finalization is active. Retry after five minutes if its worker stopped." }, 409);
   }
@@ -15166,17 +15324,14 @@ app.post("/api/in-person-signing/sessions/:sessionId/finalize", requireAgencyAdm
     const finalSha256 = await sha256Bytes(signedBytes);
     finalStorageRef = await uploadSignedPdf(storage, admin.agencyId, session.id, session.id, signedBytes);
     const completed = await inPersonTableMutation<InPersonSessionRow>(config, "in_person_signing_sessions", "PATCH", {
-      status: "COMPLETED", final_storage_ref: finalStorageRef, final_sha256: finalSha256,
+      status: "COMPLETED", finalized_by:String(admin.id), final_storage_ref: finalStorageRef, final_sha256: finalSha256,
       completed_at: new Date().toISOString(),
     }, { id: session.id, agency_id: String(admin.agencyId), status: "FINALIZING" });
     if (!completed.length) throw new Error("SIGNING_FINALIZATION_STATE_CHANGED");
-    await inPersonTableMutation(config, "in_person_signing_audit_events", "POST", {
-      agency_id: admin.agencyId, session_id: session.id, event_type: "SESSION_COMPLETED",
-      actor_id: String(admin.id), payload: { sourceSha256: session.source_sha256, finalSha256 },
-    });
+    // The audit event commits in the same database transaction.
     return c.json({ session: completed[0], finalSha256 });
   } catch (error) {
-    if (finalStorageRef) await deletePrivateEmployerContractObject(storage, finalStorageRef).catch(() => undefined);
+    // A lost completion response can still mean the transaction committed. Retain the private object for reconciliation.
     await inPersonTableMutation(config, "in_person_signing_sessions", "PATCH", { status: "IN_PROGRESS", finalization_claimed_at: null }, {
       id: session.id, agency_id: String(admin.agencyId), status: "FINALIZING",
     }).catch(() => undefined);
@@ -15216,6 +15371,7 @@ app.post(
     if (!config || !storageConfig) {
       return c.json({ error: "Signing storage is not configured." }, 503);
     }
+    if(!Array.isArray(body.documents)||!body.documents.length) return c.json({error:"Select at least one document to e-sign"},400);
     if (!c.env.WASENDER_API_KEY?.trim()) {
       return c.json({ error: "WhatsApp signing delivery is not configured. Set the WASENDER_API_KEY Worker secret before creating a request." }, 503);
     }
@@ -17025,13 +17181,13 @@ type ClientPlacementRow = PlacementBoardRow & { agency_id: number; employer_id?:
 type ClientEmployerLinkRow = {
   record_id: number;
   agency_id: number | null;
-  payload: EmployerRecord;
+  payload: EmployerContractRecord;
 };
 
 const loadClientEmployerRecords = async (
   config: SupabaseAppDataConfig,
   client: ClientRecord,
-): Promise<EmployerRecord[]> => {
+): Promise<EmployerContractRecord[]> => {
   const email = normalizeEmail(client.email);
   const supabaseUserId = toTrimmedString(client.supabaseUserId);
   if (!email && !supabaseUserId) return [];
@@ -17049,7 +17205,7 @@ const loadClientEmployerRecords = async (
     limit: 1000,
   }));
   const rows = (await Promise.all(queries)).flat();
-  const unique = new Map<number, EmployerRecord>();
+  const unique = new Map<number, EmployerContractRecord>();
   for (const row of rows) {
     const record = row.payload;
     const employer = record?.employer && typeof record.employer === "object"
@@ -17643,9 +17799,11 @@ app.get("/api/client/placements/:placementId/documents/:documentId/url", require
     filters: { id: documentId, agency_id: placement.agency_id, entity_type: "placement", entity_id: placementId, employer_visible: true }, limit: 1,
   });
   if (!document) return c.json({ error: "Document not found" }, 404);
-  const prefix = `storage://${storage.bucket}/`;
-  if (!document.storage_ref.startsWith(prefix)) return c.json({ error: "Document storage reference is invalid" }, 409);
-  return c.json({ signedUrl: await createExternalSyncSignedUrl(storage, document.storage_ref.slice(prefix.length)), expiresIn: 900 });
+  const objectPath = placementObject(document.storage_ref, storage.bucket, placement.agency_id);
+  if (!objectPath) return c.json({ error: "Document storage reference is invalid" }, 409);
+  c.header("Cache-Control", "private, no-store");
+  const signedUrl = await createExternalSyncSignedUrl(storage, objectPath);
+  return c.json({ signedUrl, expiresIn: 900 });
 }));
 
 app.post("/api/client/placements/:placementId/documents", requireClientAuth, safeApi(async (c) => {
@@ -18372,9 +18530,10 @@ app.get("/api/operations-board/placements/:placementId/documents/:documentId/url
   });
   const document = documents[0];
   if (!document) return c.json({ error: "Document not found" }, 404);
-  const prefix = `storage://${storage.bucket}/`;
-  if (!document.storage_ref.startsWith(prefix)) return c.json({ error: "Document storage reference is invalid" }, 409);
-  const signedUrl = await createExternalSyncSignedUrl(storage, document.storage_ref.slice(prefix.length));
+  const objectPath = placementObject(document.storage_ref, storage.bucket, admin.agencyId);
+  if (!objectPath) return c.json({ error: "Document storage reference is invalid" }, 409);
+  c.header("Cache-Control", "private, no-store");
+  const signedUrl = await createExternalSyncSignedUrl(storage, objectPath);
   return c.json({ signedUrl, expiresIn: 900 });
 }));
 
@@ -22743,14 +22902,14 @@ app.post(
     }
     const data = await loadData(c.env, { readOnly: true });
     const rosterNamesReply = answerAgencyMaidRosterQuestion(
-      (Array.isArray(data.maids) ? data.maids : []) as Array<Record<string, unknown>>,
+      data.maids.map(maid => ({ ...maid })),
       admin.agencyId,
       recentUserMessages,
       lastUserMessage,
     );
     if (rosterNamesReply) return c.json({ reply: rosterNamesReply, actions: [] });
     const rosterCountReply = answerAgencyMaidCountQuestion(
-      (Array.isArray(data.maids) ? data.maids : []) as Array<Record<string, unknown>>,
+      data.maids.map(maid => ({ ...maid })),
       admin.agencyId,
       lastUserMessage,
     );
@@ -33300,7 +33459,7 @@ app.post("/api/ats/presets", requireAgencyAdminAuth, canManageAgencyRecords, asy
 });
 
 app.post("/api/pdf-autofill", requireAgencyAdminAuth, async (c) => {
-  console.log("[pdf-autofill] Handler entered");
+  c.header("Cache-Control", "private, no-store");
   const openaiKey = c.env.OPENAI_API_KEY?.trim() || c.env.CLINE_API_KEY?.trim();
   const anthropicKey = c.env.ANTHROPIC_API_KEY?.trim() || c.env.CLAUDE_API_KEY?.trim();
   const makePdfWebhookUrl = c.env.MAKE_PDF_AUTOFILL_WEBHOOK_URL?.trim();
@@ -33394,17 +33553,17 @@ app.post("/api/pdf-autofill", requireAgencyAdminAuth, async (c) => {
       try {
         result = JSON.parse(rawBody) as { content?: unknown; finish_reason?: unknown; error?: unknown };
       } catch {
-        console.error(`[pdf-autofill] Make webhook returned non-JSON (status ${response.status}):`, rawBody.slice(0, 500));
+        console.error(`[pdf-autofill] Make webhook returned non-JSON (status ${response.status}):`, rawBody.length);
         if (canFallbackFromMake && response.status >= 500) fallbackFromMake = true;
         else return c.json({ error: `Make ${autofillServiceName} autofill failed with HTTP ${response.status}. Check the matching Make scenario's execution history.` }, 502);
       }
       if (!fallbackFromMake && (!response.ok || typeof result.error === "string")) {
-        console.error(`[pdf-autofill] Make webhook returned error: status=${response.status}, body=`, rawBody.slice(0, 500));
+        console.error(`[pdf-autofill] Make webhook returned error: status=${response.status}, body=`, rawBody.length);
         if (canFallbackFromMake && response.status >= 500) fallbackFromMake = true;
-        else return c.json({ error: typeof result.error === "string" ? result.error : `Make ${autofillServiceName} autofill failed (${response.status})` }, 502);
+        else return c.json({ error: `Make ${autofillServiceName} autofill failed (${response.status})` }, 502);
       }
       if (!fallbackFromMake && (typeof result.content !== "string" || !result.content.trim())) {
-        console.error("[pdf-autofill] Make webhook returned empty content:", rawBody.slice(0, 500));
+        console.error("[pdf-autofill] Make webhook returned empty content:", rawBody.length);
         if (canFallbackFromMake && response.status >= 500) fallbackFromMake = true;
         else return c.json({ error: `Make ${autofillServiceName} autofill returned an empty response` }, 502);
       }
@@ -33413,7 +33572,7 @@ app.post("/api/pdf-autofill", requireAgencyAdminAuth, async (c) => {
           finish_reason: typeof result.finish_reason === "string" ? result.finish_reason : "stop",
         });
     } catch (error) {
-      console.error("[pdf-autofill] Make webhook error:", error instanceof Error ? error.message : String(error));
+      console.error("[pdf-autofill] Make webhook request failed");
       if (canFallbackFromMake) fallbackFromMake = true;
       else {
         const message = error instanceof Error && error.name === "TimeoutError"
@@ -33456,8 +33615,7 @@ app.post("/api/pdf-autofill", requireAgencyAdminAuth, async (c) => {
         finish_reason: "stop",
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "PDF autofill failed";
-      return c.json({ error: msg }, 500);
+      return c.json({ error: "PDF autofill failed. Try again later." }, 500);
     }
   }
 
@@ -33499,7 +33657,7 @@ app.post("/api/pdf-autofill", requireAgencyAdminAuth, async (c) => {
 
   if (!res.ok || data.error?.message) {
     return c.json(
-      { error: data.error?.message ?? `Claude error ${res.status}` },
+      { error: `Document processing failed (${res.status})` },
       (res.ok ? 500 : res.status) as 400 | 429 | 500 | 503,
     );
   }
@@ -34950,13 +35108,13 @@ const whatsappPhone = (value: unknown) => {
   return digits.length >= 8 && digits.length <= 15 ? `+${digits}` : "";
 };
 const whatsappDailyReviewPhone = (env: Bindings) => whatsappPhone(env.WHATSAPP_DAILY_REVIEW_PHONE) || "+6580730757";
-const WHATSAPP_MEDIA_COUNTRY_PREFIXES: Array<[string, string]> = [
+const WHATSAPP_MEDIA_COUNTRY_PREFIXES = ([
   ["855", "KH"], ["977", "NP"], ["880", "BD"], ["971", "AE"], ["966", "SA"], ["974", "QA"],
   ["673", "BN"], ["856", "LA"], ["65", "SG"], ["63", "PH"], ["62", "ID"], ["91", "IN"],
   ["95", "MM"], ["60", "MY"], ["92", "PK"], ["94", "LK"], ["66", "TH"], ["84", "VN"],
   ["86", "CN"], ["81", "JP"], ["82", "KR"], ["61", "AU"], ["64", "NZ"], ["44", "GB"],
   ["33", "FR"], ["49", "DE"], ["39", "IT"], ["34", "ES"], ["31", "NL"],
-].sort((left, right) => right[0].length - left[0].length);
+] satisfies Array<[string, string]>).sort((left, right) => right[0].length - left[0].length);
 const whatsappCountryFromPhone = (value: unknown) => {
   const digits = String(value ?? "").replace(/\D/g, "");
   return WHATSAPP_MEDIA_COUNTRY_PREFIXES.find(([prefix]) => digits.startsWith(prefix))?.[1] ?? "";

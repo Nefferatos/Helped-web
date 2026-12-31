@@ -37,7 +37,7 @@ describe("fictional Work Permit PDF artifacts", () => {
       const bytes = Buffer.from(pdf.output("arraybuffer"));
       expect(bytes.subarray(0, 5).toString("ascii")).toBe("%PDF-");
       expect(pdf.getNumberOfPages()).toBeGreaterThanOrEqual(1);
-      writeFileSync(path.join(output, name), bytes);
+      if (process.env.WRITE_ESIGN_FIXTURES === "1") writeFileSync(path.join(output, name), bytes);
     }
   });
 });

@@ -937,7 +937,7 @@ const MaidProfilePage = () => {
     ["Private Info", String(skillsPreferences.privateInfo || "N/A")],
   ];
 
-  const additionalFdwRows: Array<[string, string]> = [
+  const additionalFdwRows = ([
     ["Landed house", String(fdwIntake.canWorkInLandedHouse ?? "")],
     ["Indian family", String(fdwIntake.canWorkForIndianFamily ?? "")],
     ["Vegetarian family", String(fdwIntake.canWorkForVegetarianFamily ?? "")],
@@ -945,7 +945,7 @@ const MaidProfilePage = () => {
     ["Children's ages when joining in Singapore", String(fdwIntake.sgExperienceChildrenAgesAtJoining ?? "")],
     ["Singapore household background", String(fdwIntake.sgExperienceFamilyType ?? "")],
     ["Singapore household food preference", String(fdwIntake.sgExperienceFoodType ?? "")],
-  ].filter(([, value]) => value.trim());
+  ] satisfies Array<[string, string]>).filter(([, value]) => value.trim());
 
   /* ── nav link styles ── */
   const navLink = "text-blue-700 underline text-sm font-medium cursor-pointer hover:text-blue-900 transition-colors whitespace-nowrap";

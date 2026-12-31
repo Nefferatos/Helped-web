@@ -188,6 +188,9 @@ type AgencyContactForm = {
   licenseNo: string;
   contactPerson: string;
   phone: string;
+  finNo: string;
+  workPermitNo: string;
+  helperEmail: string;
   passportNo: string;
   homeCountryContactNumber: string;
 };
@@ -256,7 +259,7 @@ const toSkillsPreferences = (value: unknown): SkillsPreferencesForm => {
     indianMaidCategory: typeof obj.indianMaidCategory === "string" ? obj.indianMaidCategory : "",
     availabilityRemark: typeof obj.availabilityRemark === "string" ? obj.availabilityRemark : "",
     privateInfo: typeof obj.privateInfo === "string" ? obj.privateInfo : "",
-    offDaysPerMonth: typeof obj.offDaysPerMonth === "string" ? obj.offDaysPerMonth : "2",
+    offDaysPerMonth: typeof obj.offDaysPerMonth === "string" || typeof obj.offDaysPerMonth === "number" ? String(obj.offDaysPerMonth) : "",
     availabilityInterviewOptions: Array.isArray(obj.availabilityInterviewOptions)
       ? (obj.availabilityInterviewOptions as unknown[]).filter((i): i is string => typeof i === "string")
       : [],
@@ -377,20 +380,23 @@ const toIntroduction = (value: unknown): IntroductionForm => {
     availability: typeof obj.availability === "string" ? obj.availability : "",
     contractEnds: typeof obj.contractEnds === "string" ? obj.contractEnds : "",
     presentSalary: typeof obj.presentSalary === "string" ? obj.presentSalary : "",
-    expectedSalary: typeof obj.expectedSalary === "string" ? obj.expectedSalary : "",
-    offdayCompensation: typeof obj.offdayCompensation === "string" ? obj.offdayCompensation : "",
+    expectedSalary: typeof obj.expectedSalary === "string" || typeof obj.expectedSalary === "number" ? String(obj.expectedSalary) : "",
+    offdayCompensation: typeof obj.offdayCompensation === "string" || typeof obj.offdayCompensation === "number" ? String(obj.offdayCompensation) : "",
     agesOfChildren: typeof obj.agesOfChildren === "string" ? obj.agesOfChildren : "",
     maidLoan: typeof obj.maidLoan === "string" ? obj.maidLoan : "",
   };
 };
 
-const toAgencyContact = (value: unknown): AgencyContactForm => {
+export const toAgencyContact = (value: unknown): AgencyContactForm => {
   const obj = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
   return {
     companyName: typeof obj.companyName === "string" ? obj.companyName : "",
     licenseNo: typeof obj.licenseNo === "string" ? obj.licenseNo : "",
     contactPerson: typeof obj.contactPerson === "string" ? obj.contactPerson : "",
     phone: typeof obj.phone === "string" ? obj.phone : "",
+    finNo: typeof obj.finNo === "string" ? obj.finNo : "",
+    workPermitNo: typeof obj.workPermitNo === "string" || typeof obj.workPermitNo === "number" ? String(obj.workPermitNo) : "",
+    helperEmail: typeof obj.helperEmail === "string" ? obj.helperEmail : "",
     passportNo: typeof obj.passportNo === "string" ? obj.passportNo : "",
     homeCountryContactNumber:
       typeof obj.homeCountryContactNumber === "string" ? obj.homeCountryContactNumber : "",
@@ -2197,6 +2203,14 @@ const PrivateInfoTab = ({ form, setForm, onSave, onSaveAndClose, isSaving }: Tab
         }
       />
 
+      {([["finNo","FIN"],["workPermitNo","Work permit number"],["helperEmail","Helper email"]] as const).map(([key,label]) => (
+        <Field key={key} label={label}>
+          <StyledInput value={form.agencyContact[key]} onChange={(e) => {
+            const value = e.target.value;
+            setForm(p => p ? {...p, agencyContact:{...p.agencyContact,[key]:value}} : p);
+          }} />
+        </Field>
+      ))}
       <Field label="Passport Number">
         <StyledInput
           placeholder="e.g. R8833831 · Expiry: 28/01/2028"

@@ -79,7 +79,7 @@ describe("e-signature route flow", () => {
       signer_role: "EMPLOYER",
       signer_name: "Dummy Employer",
       signer_email: "employer@example.com",
-      auth_method: "PORTAL_PLUS_EMAIL_OTP",
+      auth_method: "EMAIL_OTP",
       identity_provider: "HELPED_PORTAL",
       portal_identity_subject: null,
       signing_order: 1,
@@ -170,6 +170,7 @@ describe("e-signature route flow", () => {
             name: "Dummy Agency",
           },
           employer: {
+            mobileNumber: "+6580000000",
             name: "Dummy Employer",
             email: "employer@example.com",
           },
@@ -273,7 +274,18 @@ describe("e-signature route flow", () => {
         return jsonResponse({ public: false }, 200);
       }
 
-      if (url.includes("api.resend.com/emails")) {
+      if (url.includes("/rest/v1/in_person_signing_templates")) return jsonResponse([{
+        id: "fictional", version: 1, source_sha256: sourceHash, required_signer_roles: ["EMPLOYER"],
+        fields: [{id:"employer", label:"Signature", type:"SIGNATURE", signerRole:"EMPLOYER", required:true, pageIndex:0, x:0.15,y:0.6,width:0.3,height:0.08}],
+      }]);
+      if (url.includes("/rpc/grant_employer_signing_link_access")) {
+        const payload = JSON.parse(String(init?.body));
+        expect(payload.p_token_hash).toBe(tokenHash);
+        expect(payload.p_grant_hash).toBe(await sha256Hex(tokenHash + ":" + rawToken));
+        signerState = { ...signerState, grant_hash: payload.p_grant_hash, grant_expires_at: new Date(Date.now()+600000).toISOString() };
+        return jsonResponse("granted");
+      }
+      if (url.includes("www.wasenderapi.com/api/send-message")) {
         const body = JSON.parse(String(init?.body ?? "{}")) as {
           text?: string;
         };
@@ -413,7 +425,7 @@ describe("e-signature route flow", () => {
             identity_provider: "HELPED_PORTAL",
             identity_subject: "3",
             identity_email_hash: "a".repeat(64),
-            auth_method: "PORTAL_PLUS_EMAIL_OTP",
+            auth_method: "EMAIL_OTP",
             auth_verified_at: "2026-12-23T00:00:00Z",
             user_agent_hash: null,
             submitted_ip_hash: null,
@@ -437,6 +449,7 @@ describe("e-signature route flow", () => {
       SUPABASE_APP_DATA_ID: "default",
       SUPABASE_USE_NORMALIZED: "false",
       ESIGN_LEGAL_REVIEW_APPROVED: "true",
+      WASENDER_API_KEY: "fictional",
       RESEND_API_KEY: "dummy-resend-key",
       RESEND_FROM: "sender@example.com",
       APP_PUBLIC_URL: "https://helped.test",
@@ -488,7 +501,7 @@ describe("e-signature route flow", () => {
         }),
       },
     );
-    expect(createResponse.status).toBe(201);
+    expect(createResponse.status, await createResponse.clone().text()).toBe(201);
     expect(rawToken).toMatch(/^[A-Za-z0-9_-]{43,60}$/);
 
     const statusResponse = await fetchWorker(
@@ -496,29 +509,7 @@ describe("e-signature route flow", () => {
     );
     expect(statusResponse.status).toBe(200);
 
-    const sendCodeResponse = await fetchWorker(
-      `/api/public/signing/${rawToken}/employer/send-code`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer client-token",
-        },
-      },
-    );
-    expect(sendCodeResponse.status).toBe(200);
-    expect(otpCode).toMatch(/^\d{6}$/);
-
-    const verifyResponse = await fetchWorker(
-      `/api/public/signing/${rawToken}/employer/verify`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer client-token",
-        },
-        body: JSON.stringify({ code: otpCode }),
-      },
-    );
-    expect(verifyResponse.status).toBe(200);
+    grant = rawToken;
     expect(grant).toBeTruthy();
 
     const pdfResponse = await fetchWorker(
@@ -563,20 +554,15 @@ describe("e-signature route flow", () => {
     const finalPdfBytes = new Uint8Array(await downloadResponse.arrayBuffer());
     const finalPdf = await PDFDocument.load(finalPdfBytes);
     const finalHash = await sha256Bytes(finalPdfBytes);
-    const artifactPath =
-      "C:/Users/jonri/.copilot/session-state/7cd5cf1e-141c-404c-880f-2cf755431f8a/files/esignature-route-flow.pdf";
-    mkdirSync(
-      "C:/Users/jonri/.copilot/session-state/7cd5cf1e-141c-404c-880f-2cf755431f8a/files",
-      { recursive: true },
-    );
-    writeFileSync(artifactPath, finalPdfBytes);
-
+    if (process.env.WRITE_ESIGN_FIXTURES === "1") {
+      mkdirSync("../artifacts/esign", { recursive: true });
+      writeFileSync("../artifacts/esign/fictional-route-flow.pdf", finalPdfBytes);
+    }
     expect(finalPdf.getPageCount()).toBe(2);
     expect(finalHash).toMatch(/^[0-9a-f]{64}$/);
     console.log("route-flow final PDF", {
       pages: finalPdf.getPageCount(),
       sha256: finalHash,
-      artifactPath,
     });
   }, 30_000);
 });

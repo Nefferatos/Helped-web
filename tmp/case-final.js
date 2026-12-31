@@ -1,0 +1,1 @@
+const {invoices}=await api('/agency-finance/invoices');console.log('matching invoice references',invoices.filter(i=>[i.employer_ref_code,i.contract_ref_code,i.maid_case_reference].some(s=>['03149','6690'].includes(String(s)))).length,'agency invoices inspected',invoices.length)

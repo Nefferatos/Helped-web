@@ -1,3 +1,4 @@
+import { amountReviewMessage } from "@/lib/contractAmounts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "@/components/ui/sonner";
@@ -428,6 +429,9 @@ function BulkContractPdfImport({ open, onClose, existingReferences, onCreated }:
                   {item.status === "ready" && <p className="mt-1 text-xs text-gray-600">Case Ref: <b>{reference}</b> · Employer: {employer || "—"} · Maid: {maid || "—"}</p>}
                   {item.status === "saving" && <p className="mt-1 text-xs text-sky-700">Adding contract to the list…</p>}
                   {item.status === "created" && <p className="mt-1 text-xs font-semibold text-emerald-700">Added to the contracts list</p>}
+                  {item.draft?.reviewAmounts?.length ? (
+                    <p className="mt-1 text-xs text-amber-800">{amountReviewMessage(item.draft.reviewAmounts)}</p>
+                  ) : null}
                   {item.error && <p className="mt-1 text-xs text-red-700">{item.error}</p>}
                 </div>
                 {!isReading && !isSaving && item.status !== "created" && <button type="button" onClick={() => setItems((current) => current.filter((entry) => entry.id !== item.id))} className="rounded p-1 text-gray-400 hover:bg-white hover:text-red-500" aria-label={`Remove ${item.name}`}><X className="h-4 w-4" /></button>}

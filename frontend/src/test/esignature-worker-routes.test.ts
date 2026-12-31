@@ -34,11 +34,11 @@ const authSession = {
   createdAt: "2026-12-23T00:00:00Z",
 };
 
-const createEnv = (legalReviewApproved = false) =>
+const createEnv = (legalReviewApproved = false, testPhone = "") =>
   ({
     ASSETS: { fetch: vi.fn() },
     APP_DATA: {
-      get: vi.fn(async () => JSON.stringify({ __v: 2 })),
+      get: vi.fn(async (key: string) => testPhone && key === "esign-test-recipients:1" ? testPhone : JSON.stringify({ __v: 2 })),
       put: vi.fn(async () => undefined),
       delete: vi.fn(async () => undefined),
       list: vi.fn(async () => ({ keys: [], list_complete: true })),
@@ -261,12 +261,10 @@ describe("Worker e-signature routes", () => {
   });
 
   it("sends a staff-only WhatsApp test without a signer, private fields or signing token", async () => {
-    const env = createEnv(true);
+    const phone = "+639000000000";
+    const env = createEnv(true, phone);
     env.STORAGE_BACKEND = "supabase";
     env.WASENDER_API_KEY = "test-only";
-    const phone = "+639000000000";
-    vi.mocked(env.APP_DATA.get).mockImplementation(async (key: string) =>
-      key === "esign-test-recipients:1" ? phone : JSON.stringify({ __v: 2 }));
     const sends: {to:string;text:string}[] = [];
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).includes("/rest/v1/app_data")) return jsonResponse([{ updated_at:new Date().toISOString(), data: {
@@ -292,7 +290,7 @@ describe("Worker e-signature routes", () => {
     expect(sends[0].text).not.toContain("Private name");
   });
 
-  it("rejects helper signers at request creation", async () => {
+  it("blocks remote delivery without configured WhatsApp transport", async () => {
       vi.stubGlobal("fetch", authMockFetch);
       const response = await fetchWorker(
         "/api/employer-signing-requests",
@@ -322,41 +320,26 @@ describe("Worker e-signature routes", () => {
         },
         createEnv(true),
       );
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(503);
       expect(await response.json()).toEqual({
         error:
-          "Helper electronic signing is disabled. Use a paper-signed upload.",
+          "WhatsApp signing delivery is not configured. Set the WASENDER_API_KEY Worker secret before creating a request.",
       });
   });
 
-  it.each([
-      ["link access", "status", "GET"],
-      ["OTP", "send-code", "POST"],
-      ["submission", "submit", "POST"],
-    ])("rejects helper signer %s", async (_label, action, method) => {
-      vi.stubGlobal("fetch", signingStateFetch());
-      const response = await fetchWorker(
-        `/api/public/signing/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123/${action}`,
-        {
-          method,
-          ...(action === "submit"
-            ? {
-                body: JSON.stringify({
-                  grant: "A".repeat(43),
-                  submissionNonce: "a".repeat(64),
-                  signatureMethod: "TYPED",
-                  typedSignature: "Dummy Helper",
-                  consentAccepted: true,
-                  consentVersion: "esign-consent-v1",
-                }),
-              }
-            : {}),
-        },
-        createEnv(true),
-      );
-      expect(response.status).toBe(404);
+  it("returns only the mapped helper fields on a helper link",async()=>{
+    const state=signingStateFetch();
+    vi.stubGlobal("fetch",async(input:RequestInfo|URL)=>String(input).includes("in_person_signing_templates")
+      ?jsonResponse([{version:1,fields:[{type:"SIGNATURE",signerRole:"HELPER"},{type:"SIGNATURE",signerRole:"EMPLOYER"}]}]):state(input));
+    const response=await fetchWorker("/api/public/signing/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123/status",{},createEnv(true));
+    expect(response.status).toBe(200);
+    expect((await response.json() as {mappedFields:unknown[]}).mappedFields).toEqual([{type:"SIGNATURE",signerRole:"HELPER"}]);
   });
-
+  it.each(["send-code","submit"])("rejects helper link access to employer %s",async(action)=>{
+    vi.stubGlobal("fetch",signingStateFetch());
+    const response=await fetchWorker("/api/public/signing/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123/employer/"+action,{method:"POST"},createEnv(true));
+    expect(response.status).toBe(403);
+  });
   it.each([
     ["expired", { token_expires_at: "2020-01-01T00:00:00Z" }],
     ["revoked", { token_revoked_at: "2026-12-23T00:00:00Z" }],
@@ -381,7 +364,7 @@ describe("Worker e-signature routes", () => {
           signerRow({
             signer_role: "EMPLOYER",
             signer_email: "employer@example.com",
-            auth_method: "PORTAL_PLUS_EMAIL_OTP",
+            auth_method: "EMAIL_OTP",
           }),
         ]);
       }
@@ -427,7 +410,7 @@ describe("Worker e-signature routes", () => {
           signerRow({
             signer_role: "EMPLOYER",
             signer_email: "employer@example.com",
-            auth_method: "PORTAL_PLUS_EMAIL_OTP",
+            auth_method: "EMAIL_OTP",
           }),
         ]);
       }
@@ -502,7 +485,7 @@ describe("Worker e-signature routes", () => {
   ])("rejects %s signature submission", async (_label, rpcError) => {
     const token = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
     const tokenHash = await sha256Hex(token);
-    const grant = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345";
+    const grant = token;
     const grantHash = await sha256Hex(`${tokenHash}:${grant}`);
     const mockFetch: MockFetch = async (input) => {
       const url = String(input);
@@ -514,7 +497,7 @@ describe("Worker e-signature routes", () => {
           signerRow({
             signer_role: "EMPLOYER",
             signer_email: "employer@example.com",
-            auth_method: "PORTAL_PLUS_EMAIL_OTP",
+            auth_method: "EMAIL_OTP",
             token_hash: tokenHash,
             grant_hash: grantHash,
             grant_expires_at: "2030-01-01T00:00:00Z",
@@ -528,6 +511,7 @@ describe("Worker e-signature routes", () => {
       if (url.includes("/rest/v1/signing_request_documents")) {
         return jsonResponse([documentRow()]);
       }
+      if (url.includes("/rest/v1/rpc/grant_employer_signing_link_access")) return jsonResponse("granted");
       if (url.includes("/rest/v1/rpc/submit_employer_signature")) {
         return jsonResponse({ message: rpcError }, 400);
       }
@@ -561,7 +545,7 @@ describe("Worker e-signature routes", () => {
   it("does not finalize when a required helper signature is still missing", async () => {
     const token = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
     const tokenHash = await sha256Hex(token);
-    const grant = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345";
+    const grant = token;
     const grantHash = await sha256Hex(`${tokenHash}:${grant}`);
     let finalizeClaimed = false;
     const mockFetch: MockFetch = async (input) => {
@@ -597,7 +581,7 @@ describe("Worker e-signature routes", () => {
           signerRow({
             signer_role: "EMPLOYER",
             signer_email: "employer@example.com",
-            auth_method: "PORTAL_PLUS_EMAIL_OTP",
+            auth_method: "EMAIL_OTP",
             token_hash: tokenHash,
             grant_hash: grantHash,
             grant_expires_at: "2030-01-01T00:00:00Z",
@@ -611,6 +595,7 @@ describe("Worker e-signature routes", () => {
       if (url.includes("/rest/v1/signing_request_documents")) {
         return jsonResponse([documentRow()]);
       }
+      if (url.includes("/rest/v1/rpc/grant_employer_signing_link_access")) return jsonResponse("granted");
       if (url.includes("/rest/v1/rpc/submit_employer_signature")) {
         return jsonResponse({
           requestId: "00000000-0000-0000-0000-000000000001",

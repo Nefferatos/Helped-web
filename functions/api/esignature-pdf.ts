@@ -1,4 +1,4 @@
-import { PDFDocument, rgb, StandardFonts, type PDFPage } from "pdf-lib";
+import { PDFDocument, PDFName, PDFDict, rgb, StandardFonts, type PDFPage } from "pdf-lib";
 import type { InPersonFieldMapping } from "../../shared/in-person-esignature";
 
 export type SignedPdfSigner = {
@@ -35,13 +35,38 @@ export const getPdfPageCount = async (sourceBytes: Uint8Array<ArrayBuffer>) =>
 export const getPdfPageRotations = async (sourceBytes: Uint8Array<ArrayBuffer>) =>
   (await PDFDocument.load(sourceBytes)).getPages().map((page) => page.getRotation().angle % 360);
 
+/** Reject editor review exports even after renaming. Staff must still check flattened content. */
+export async function inspectSigningSource(bytes: Uint8Array<ArrayBuffer>, reusable: boolean) {
+  const pdf = await PDFDocument.load(bytes);
+  const pages = pdf.getPages();
+  let error = "";
+  if (/unsigned review sample/i.test(pdf.getTitle() ?? "")) {
+    error = "Review samples cannot be signed. Upload a clean original.";
+  } else if (pages.some(page => page.getRotation().angle % 360 !== 0)) {
+    error = "Normalize rotated pages before creating a template mapping.";
+  } else if (reusable) {
+    const filled = pdf.getForm().getFields().some(field => {
+      const value = field.acroField.V()?.toString();
+      return Boolean(value && !["/Off", "()", "<>", "[]"].includes(value));
+    });
+    const annotated = pages.some(page => page.node.Annots()?.asArray().some(ref => {
+      const annotation = pdf.context.lookup(ref);
+      return annotation instanceof PDFDict && ["/FreeText", "/Ink", "/Stamp", "/Text"].includes(
+        annotation.get(PDFName.of("Subtype"))?.toString() ?? ""
+      );
+    }));
+    if (filled || annotated) error = "Remove filled fields and annotations before registering a reusable blank PDF.";
+  }
+  return { pageCount: pages.length, error };
+}
+
 /** Creates one concrete contract instance from a verified approved template. */
 export const createGeneratedInPersonContractPdf = async (input: {
   sourceBytes: Uint8Array<ArrayBuffer>;
   templateKey: string;
   templateVersion: number;
   contractRefCode: string;
-  bindings: Record<"EMPLOYER_NAME" | "HELPER_NAME" | "CONTRACT_REFERENCE" | "AGENCY_NAME", string>;
+  bindings: Partial<Record<import("../../shared/contract-bindings").Binding, string>>;
   fields: InPersonFieldMapping[];
 }) => {
   const pdf = await PDFDocument.load(input.sourceBytes, { updateMetadata: false });
@@ -52,9 +77,11 @@ export const createGeneratedInPersonContractPdf = async (input: {
   for (const field of input.fields) {
     if (!field.dataBinding) continue;
     const page = pdf.getPage(field.pageIndex);
-    const text = input.bindings[field.dataBinding].replace(/[\r\n\t]+/g, " ").slice(0, 160);
+    const text = (input.bindings[field.dataBinding] ?? "").replace(/[\r\n\t]+/g, " ").trim();
+    if (!text && field.required) throw Error("Complete " + field.label + " before generating.");
     if (!text) continue;
-    const fontSize = Math.max(7, Math.min(14, page.getHeight() * field.height * 0.65));
+    const fontSize = Math.min(14, page.getHeight() * field.height * 0.65, (page.getWidth()*field.width-2)/font.widthOfTextAtSize(text,1));
+    if(fontSize<6) throw Error("Enlarge the template box for " + field.label + ".");
     page.drawText(text, {
       x: page.getWidth() * field.x,
       y: page.getHeight() * (1 - field.y - field.height) + 2,
@@ -96,6 +123,7 @@ export const createMappedInPersonSignedPdf = async (input: {
   }>;
 }) => {
   const pdf = await PDFDocument.load(input.sourceBytes);
+  pdf.getForm().flatten();
   const pages = pdf.getPages();
   const valueById = new Map(input.values.map((entry) => [entry.fieldId, entry]));
   const font = await pdf.embedFont(StandardFonts.Helvetica);
@@ -180,6 +208,7 @@ export const createMappedRemoteSignedPdf = async (input: {
   signers: RemotePdfSigner[];
 }) => {
   const pdf = await PDFDocument.load(input.sourceBytes);
+  pdf.getForm().flatten();
   const pages = pdf.getPages();
   const valueById = new Map(input.values.map((entry) => [entry.fieldId, entry]));
   const font = await pdf.embedFont(StandardFonts.Helvetica);
@@ -274,6 +303,7 @@ export const createSignedPdf = async (
   signers: SignedPdfSigner[],
 ) => {
   const pdf = await PDFDocument.load(sourceBytes);
+  pdf.getForm().flatten();
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const signatureFont = await pdf.embedFont(StandardFonts.TimesRomanItalic);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);

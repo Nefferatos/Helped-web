@@ -1,9 +1,32 @@
 ﻿import {afterEach,describe,expect,it,vi} from "vitest";
 import {blankWorkPermitApplication} from "../../../shared/work-permit-application";
-import {contractFromPermit, confirmPermitNames,uploadPermitForms,wpCategory} from "@/lib/contractPermit";
+import {contractFromPermit, confirmPermitNames,uploadPermitForms,wpCategory,mappedWpDraft,permitPay} from "@/lib/contractPermit";
 
 afterEach(()=>{vi.restoreAllMocks()});
 describe("Contract WP forms",()=>{
+  it("maps annotated WP fields separately and leaves incomplete credentials and additional pay for review",()=>{
+    const result=mappedWpDraft({
+      "Maid name":"Example Worker","Maid birth date":"18/03/1999",
+      "Employer name":"Example Employer","Employer birth date":"21/08/1971","Employer PR":true,
+      "Spouse name":"Example Spouse","Spouse birth date":"22/09/1972",Indian:true,
+      "Family 1 Name":"Example Child","Family 1 Birth date":"03/06/2018",
+      Passport:"EX123456",Expiry:"25/06/2031","WP number":"0 39",FIN:"M",Salary:"$650 + $75 and 3 off days",
+    });
+    expect(result.maid).toMatchObject({name:"Example Worker",dateOfBirth:"1999-03-18",nationality:"Indian maid",
+      passportNo:"EX123456",passportExpiryDate:"2031-06-25",salary:"650",numberOfOffDays:"3"});
+    for(const field of ["workPermitNo","finNo","compensationNoOffday","nameOfReplacement"]) expect(result.maid[field]).toBeUndefined();
+    expect(result.employer).toMatchObject({dateOfBirthYear:"1971",residentialStatus:"Singapore Permanent Resident"});
+    expect(result.spouse.dateOfBirthYear).toBe("1972");
+    expect(result.familyMembers[0].dateOfBirthYear).toBe("2018");
+    expect(result.notices.join(" ")).toContain("$75");
+    expect(result.agency.caseReferenceNumber).toBeUndefined();
+  });
+  it("keeps uncertain wages, labels and impossible dates out of the case",()=>{
+    expect(permitPay("700 plus allowances").salary).toBe("");
+    expect(permitPay("$700 + $100").salary).toBe("");
+    expect(permitPay("$700").salary).toBe("700");
+    expect(mappedWpDraft({Passport:". Expiry:", "WP number":"(DRAFT)", "Maid birth date":"31/02/1999"}).maid).toEqual({});
+  });
   it("maps fillable draft fields and leaves compound pay for manual review",()=>{
     const source={...blankWorkPermitApplication(1),id:"example",createdAt:"",updatedAt:"",
       fillablePdfValues:{"Employer mobile":"12345678","Employer ID":"EXAMPLE","Employer birth date":"17/04/1980","WP number":"WP123",Passport:"TEST",Salary:"750 plus allowances",Myanmar:true}};

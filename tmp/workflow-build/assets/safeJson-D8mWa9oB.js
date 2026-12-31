@@ -1,0 +1,1 @@
+const a=async r=>{const t=(await r.text()).trim();if(!t)return{};try{return JSON.parse(t)}catch{return{error:t.startsWith("<!DOCTYPE")||t.startsWith("<html")||t.startsWith("<")?`Server error (${r.status||503}). Please try again in a moment.`:"Server returned an invalid response."}}};export{a as r};

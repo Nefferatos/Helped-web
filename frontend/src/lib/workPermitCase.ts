@@ -1,3 +1,5 @@
+import { contractAmount } from "./contractAmounts";
+export { monthlyAmount } from "./contractAmounts";
 import type { WorkPermitApplication } from "../../../shared/work-permit-application";
 import type { Values } from "./fdwReview";
 
@@ -9,13 +11,6 @@ export const caseGroups = [
 export const caseDocumentIds = caseGroups.flatMap((g) => g.ids);
 export function savedCount(data: WorkPermitApplication) {
   return caseDocumentIds.filter((id) => id === 1 || data.supportingForms?.savedAt?.[id]).length;
-}
-
-// The WP salary line can include allowances and rest days. The contract
-// requests only a monthly SGD amount, so never guess from a compound value.
-export function monthlyAmount(value: unknown) {
-  const match = String(value ?? "").trim().match(/^(?:SGD\s*|S?\$\s*)?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?:\/-)?$/i);
-  return match ? match[1].replace(/,/g, "") + (match[2] ? "." + match[2] : "") : "";
 }
 
 // Inherit WP details until a user edits that value on a supporting form.
@@ -36,7 +31,7 @@ export function inheritedValues(data: WorkPermitApplication, agency: string, lic
     fin: pdf?.FIN ?? maid.fin,
     dob: pdf?.["Maid birth date"] ?? maid.dateOfBirth,
     nationality: maid.citizenship || (nationalities.length===1 && nationalities[0]!=="Other nationality" ? nationalities[0] : ""),
-    salary: monthlyAmount(pdf?.Salary ?? maid.salary),
+    salary: contractAmount("salary", pdf?.Salary ?? maid.salary),
     placement: pdf?.["Placement fee"] ?? maid.placementFee,
     agency,
     licence,

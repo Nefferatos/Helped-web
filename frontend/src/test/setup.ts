@@ -8,7 +8,7 @@ try {
 } catch {
   hasLocalStorage = false;
 }
-if (!hasLocalStorage) {
+if (typeof window !== "undefined" && !hasLocalStorage) {
   const values = new Map<string, string>();
   const storage: Storage = {
     get length() { return values.size; },
@@ -34,7 +34,7 @@ if (typeof globalThis.ResizeObserver === "undefined") {
   globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
 }
 
-Object.defineProperty(window, "matchMedia", {
+if (typeof window !== "undefined") Object.defineProperty(window, "matchMedia", {
   writable: true,
   value: (query: string) => ({
     matches: false,

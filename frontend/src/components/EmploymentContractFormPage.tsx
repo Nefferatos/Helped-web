@@ -1,3 +1,7 @@
+import { refreshedWorkerFields, workerContractFields, caseInputs, type Binding } from "../../../shared/contract-bindings";
+import EmployerPicker from "./EmployerPicker";
+import CaseSigning from "./CaseSigning";
+import { amountReviewMessage, canFillAmount, moneyLabels } from "@/lib/contractAmounts";
 import { lazy, Suspense, useEffect, useMemo, useState, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
@@ -35,7 +39,17 @@ type EmployerContractRecord = {
   notificationDate?: Record<string, unknown>;
   documents?: Array<{ category?: string; fileUrl?: string; fileName?: string }>;
 };
+const resetPartyTerms = {
+  wpApplicationId: "", wpReference: "", invoiceNumber: "", serviceFee: "", deposit: "",
+  sipFee: "", medicalFee: "", transportFee: "", documentFee: "", placementFee: "",
+  insuranceFee: "", handlingInHospitalFee: "", extensionFee: "", discountedFee: "", balanceFee: "",
+  dateOfEmploymentDay: "", dateOfEmploymentMonth: "", dateOfEmploymentYear: "", dateOfEmployment: "",
+};
+
 type MaidSearchResult = {
+  whatsappNumber?: string;
+  contactNumber?: string;
+  phone?: string;
   id?: string | number;
   referenceCode?: string;
   name?: string;
@@ -57,6 +71,7 @@ type EmploymentContractPageMode = "create" | "edit" | "view";
 
 /* ─── constants ─── */
 const PermitForms = lazy(()=>import("@/pages/WorkPermitApplicationsPage"));
+const ContractPackReview = lazy(()=>import("./ContractPackReview"));
 const DOCUMENT_SECTIONS = [
   { title: "Maid Biodata Form", forms: ["Maid Biodata.pdf"] },
   { title: "Official Receipt", forms: ["Official Receipt.pdf"] },
@@ -92,13 +107,14 @@ const getPrimaryPhoto = (maid: Record<string, unknown>) => {
 };
 const todayIsoDate = () => new Date().toISOString().slice(0, 10);
 const getMaidExperienceLabel = (maid: MaidSearchResult) => getExperienceBucket(maid as unknown as import("@/lib/maids").MaidProfile);
-const getMaidPassportNo = (maid: MaidSearchResult) => toText((maid.agencyContact as Record<string, unknown> | undefined)?.passportNo);
 const parseNotificationOfAssessment = (value: string) => {
   const parts = value.trim().split(/\s+/);
   if (parts.length < 2) return { month: "", year: "" };
   return { month: parts[0].toUpperCase(), year: parts[1] };
 };
 const normalizeEmploymentDateParts = (value: string) => {
+  const iso = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (iso) return { day: iso[3], month: iso[2], year: iso[1] };
   const match = value.trim().match(/^(\d{2})-(\d{2})-(\d{4})$/);
   if (match) return { day: match[1], month: match[2], year: match[3] };
   if (/^\d{4}$/.test(value.trim())) return { day: "", month: "", year: value.trim() };
@@ -657,6 +673,9 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const [selectedMaidExperience, setSelectedMaidExperience] = useState("");
   const permitAccess=Number(getStoredAgencyAdmin()?.agencyId)===1;
   const [permitOpen,setPermitOpen]=useState(false);
+  const [packRequest,setPackRequest]=useState(0);
+  const [importNotes, setImportNotes] = useState<string[]>([]);
+  const [generatedReference,setGeneratedReference] = useState("");
   useEffect(()=>{
     if(!permitOpen)return;
     const before=document.body.style.overflow;
@@ -669,6 +688,8 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
 
   const [maid, setMaid] = useState({
     referenceCode: "",
+    maritalStatus:"", education:"", religion:"", provinceState:"", wpWorkerType:"", wpApplicationType:"",
+    dateOfBirth:"", passportExpiryDate:"", homeAddress:"", homeCountryContact:"", contractDuration:"", conditions:"",
     name: "",
     email: "",
     whatsappNumber: "",
@@ -687,7 +708,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     communicationToBuy: "",
   });
 
-  const [agency, setAgency] = useState({ wpApplicationId:"",wpReference:"",caseReferenceNumber: isCreateMode ? "" : refCode || "", contractDate: todayIsoDate(), dateOfEmploymentDay: "", dateOfEmploymentMonth: "", dateOfEmploymentYear: "", invoiceNumber: "", serviceFee: "", deposit: "", sipFee: "", medicalFee: "", transportFee: "", documentFee: "", placementFee: "", insuranceFee: "", agencyWitness: "", maidId: "", handlingInHospitalFee: "", extensionFee: "", discountedFee: "", balanceFee: "" });
+  const [agency, setAgency] = useState({ wpApplicationId:"",wpReference:"",caseReferenceNumber: isCreateMode ? "" : refCode || "", contractDate: todayIsoDate(), dateOfEmploymentDay: "", dateOfEmploymentMonth: "", dateOfEmploymentYear: "", invoiceNumber: "", serviceFee: "", deposit: "", sipFee: "", medicalFee: "", transportFee: "", documentFee: "", placementFee: "", insuranceFee: "", agencyWitness: "", representativeReg:"", employerSourceRef:"", maidId: "", handlingInHospitalFee: "", extensionFee: "", discountedFee: "", balanceFee: "" });
   const [selectedPricePlanId, setSelectedPricePlanId] = useState("");
   const [pricePlans, setPricePlans] = useState<PricePlan[]>([]);
   const [selectedMaidType, setSelectedMaidType] = useState("");
@@ -696,6 +717,18 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const [spouse, setSpouse] = useState({ name: "", gender: "", dateOfBirthDay: "", dateOfBirthMonth: "", dateOfBirthYear: "", nationality: "", residentialStatus: "", nric: "", occupation: "", company: "" });
   const emptyFamilyMember = () => ({ name: "", relationship: "", birthCertIcFin: "", dateOfBirthDay: "", dateOfBirthMonth: "", dateOfBirthYear: "" });
   const [familyMembers, setFamilyMembers] = useState([emptyFamilyMember()]);
+  const packSource=useMemo(()=>({agencyId:getStoredAgencyAdmin()?.agencyId,maid,agency,employer,spouse,familyMembers,documents:Object.values(categoryUploads).flat()}),[maid,agency,employer,spouse,familyMembers,categoryUploads]);
+  const assignDraftReference = useCallback(() => {
+    if (!isCreateMode || agency.caseReferenceNumber.trim()) return;
+    const reference = "WP-" + crypto.randomUUID().slice(0, 8).toUpperCase();
+    setGeneratedReference(reference);
+    setAgency(old => old.caseReferenceNumber.trim() ? old : {...old, caseReferenceNumber:reference});
+  },[agency.caseReferenceNumber,isCreateMode]);
+  const prepareForms=useCallback(()=>{
+    if(!permitAccess)return;
+    setPackRequest(previous=>previous+1);
+    setActiveStep(4);
+  },[permitAccess]);
   const [selectedDocs, setSelectedDocs] = useState<Set<string>>(new Set());
   const [isDownloadingSelected, setIsDownloadingSelected] = useState(false);
 
@@ -722,7 +755,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     if (!plan) return;
     autoAppliedPricePlanRef.current = key;
     setSelectedPricePlanId(plan.id);
-    setAgency((current) => ({ ...current, ...Object.fromEntries(["serviceFee", "deposit", "sipFee", "medicalFee", "transportFee", "documentFee", "placementFee", "insuranceFee"].filter((fee) => plan.fees[fee as keyof PricePlan["fees"]]?.trim()).map((fee) => [fee, plan.fees[fee as keyof PricePlan["fees"]]])) }));
+    setAgency((current) => ({ ...current, ...Object.fromEntries(["serviceFee", "deposit", "sipFee", "medicalFee", "transportFee", "documentFee", "placementFee", "insuranceFee"].filter((fee) => !toText(current[fee as keyof typeof current]) && plan.fees[fee as keyof PricePlan["fees"]]?.trim()).map((fee) => [fee, plan.fees[fee as keyof PricePlan["fees"]]])) }));
   }, [isCreateMode, maid.referenceCode, maid.nationality, pricePlans, selectedMaidType]);
   const handleSelectAll = () => setSelectedDocs(allSelected ? new Set() : new Set(allDocKeys));
   const handleDownloadSelected = async () => {
@@ -770,31 +803,39 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     }
 
     const selectionRequest = ++maidSelectionRequestRef.current;
+    if (maid.referenceCode && maid.referenceCode!==selectedMaid.referenceCode && !window.confirm("Replace this worker and clear the previous terms, fees and linked WP draft?")) return;
     let maidRecord = selectedMaid;
     const authHeaders = getAgencyAdminAuthHeaders();
+    if (!selectedMaid.referenceCode || !authHeaders.Authorization) { toast.error("Sign in to verify the worker profile."); return; }
     if (selectedMaid.referenceCode && authHeaders.Authorization) {
       try {
         // Search results use blurred public previews. Fetch the selected profile
         // with the staff session so its original photo is shown in this contract.
-        const response = await fetch(`/api/maids/${encodeURIComponent(selectedMaid.referenceCode)}`, { headers: authHeaders });
+        const response = await fetch(`/api/maids/${encodeURIComponent(selectedMaid.referenceCode)}`, { headers: authHeaders, cache: "no-store" });
+        if (!response.ok) throw Error();
         if (response.ok) {
           const payload = await response.json() as { maid?: MaidSearchResult };
+          if(!payload.maid || payload.maid.referenceCode!==selectedMaid.referenceCode) throw Error();
           if (payload.maid) {
-            maidRecord = {
-              ...selectedMaid,
-              ...payload.maid,
-              fullName: toText(payload.maid.fullName) || toText(payload.maid.name) || toText(selectedMaid.fullName) || toText(selectedMaid.name),
-            };
+            maidRecord = payload.maid;
           }
         }
       } catch {
-        // Keep the maid details usable if the authenticated profile request fails.
+        toast.error("Could not verify the selected worker. Please retry."); return;
       }
     }
     if (selectionRequest !== maidSelectionRequestRef.current) return;
 
+    if (isMaidAlreadyAssigned(maidRecord, refCode)) {
+      toast.error("This worker has been assigned to another employer. Refresh the list.");
+      return;
+    }
+    const profile = maidRecord as unknown as Record<string,unknown>;
+    const replacing = Boolean(maid.referenceCode && maid.referenceCode !== maidRecord.referenceCode);
+    const refreshing = maid.referenceCode === maidRecord.referenceCode;
+    if (refreshing && !window.confirm("Replace this case’s worker identity and contact details with the saved profile? Existing salary, rest days and compensation will be kept.")) return;
     const introduction = (maidRecord.introduction as Record<string, unknown> | undefined) ?? {};
-    const skillsPreferences = (maidRecord.skillsPreferences as Record<string, unknown> | undefined) ?? {};
+
     setSelectedMaidType(inferMaidType({ ...maidRecord, ...(maidRecord.fdw ? maidRecord.fdw as Record<string, unknown> : {}), ...introduction }));
 
     const photoUrls: string[] = Array.isArray(maidRecord.photoDataUrls)
@@ -806,23 +847,24 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
 
     setMaid((c) => ({
       ...c,
-      referenceCode: toText(maidRecord.referenceCode),
-      name: toText(maidRecord.fullName) || toText(maidRecord.name),
-      whatsappNumber: toText(maidRecord.whatsappNumber) || toText(maidRecord.contactNumber) || toText(maidRecord.phone),
-      nationality: toText(maidRecord.nationality),
-      passportNo: getMaidPassportNo(maidRecord),
-      salary: toText(introduction.expectedSalary),
-      numberOfOffDays: toText(skillsPreferences.offDaysPerMonth),
-      compensationNoOffday: toText(introduction.offdayCompensation),
+      ...(replacing ? { maritalStatus:"", education:"", religion:"", provinceState:"", wpWorkerType:"", wpApplicationType:"", passportExpiryDate:"", contractDuration:"", conditions:"", nameOfReplacement:"", passportOfMaid:"", numberOfTerms:"", communicationToBuy:"" } : {}),
+      ...(refreshing ? refreshedWorkerFields(profile, c) : workerContractFields(profile)),
       photoDataUrl: photoUrls[0] ?? usableSinglePhoto,
       photoDataUrls: photoUrls,
     }));
-    setAgency((c) => ({ ...c, maidId: maidRecord.id ? String(maidRecord.id) : c.maidId }));
+    setAgency((c) => ({ ...c, maidId: maidRecord.id ? String(maidRecord.id) : "", ...(replacing ? resetPartyTerms : {}) }));
+    if (replacing) {
+      autoAppliedPricePlanRef.current = "";
+      setImportNotes([]);
+      setSelectedPricePlanId("");
+      setSelectedDocs(new Set());
+      setPackRequest(0);
+    }
     setSelectedMaidExperience(getMaidExperienceLabel(maidRecord));
     setMaidSearch("");
     setShowMaidResults(false);
     toast.success("Maid details added to the employment form");
-  }, [refCode]);
+  }, [refCode, maid.referenceCode]);
 
   const applyContractDraft = useCallback((data: Record<string, unknown>) => {
     const fillEmpty = <T extends object>(current: T, candidate: unknown): T => {
@@ -833,7 +875,8 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
       for (const key of Object.keys(current)) {
         if(key==="wpApplicationId" || key==="wpReference")continue;
         const value = source[key];
-        if ((typeof existing[key] === "string" && existing[key].trim()) || value == null) continue;
+        if (value == null) continue;
+        if (moneyLabels[key] ? !canFillAmount(key, existing[key], value) : toText(existing[key]).trim()) continue;
         if (typeof value === "string" || typeof value === "number") next[key] = String(value);
       }
       return next as T;
@@ -843,6 +886,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     setAgency((current) => fillEmpty(current, data.agency));
     setEmployer((current) => fillEmpty(current, data.employer));
     setSpouse((current) => fillEmpty(current, data.spouse));
+    prepareForms();
     setNotificationDate((current) => fillEmpty(current, data.notificationDate));
     if (Array.isArray(data.familyMembers) && data.familyMembers.length > 0) {
       const draftMembers = data.familyMembers.filter((member): member is Record<string, unknown> => !!member && typeof member === "object" && !Array.isArray(member));
@@ -855,7 +899,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
       });
     }
     setDirty(true);
-  }, []);
+  }, [prepareForms]);
   const permitWorkspace:ContractWorkspace={
     applicationId:agency.wpApplicationId,
     employer:employer.name,
@@ -864,6 +908,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     link:(id,data,reference)=>{
       setAgency(old=>({...old,wpApplicationId:id,wpReference:reference||"WP-"+id.slice(0,8)}));
       applyContractDraft(contractFromPermit(data));
+      setPermitOpen(false);
       toast.success("WP draft linked. Review the auto-filled fields and save the contract.");
     },
     attach:async files=>{
@@ -885,7 +930,26 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   }, [applyContractDraft, isCreateMode, location.state]);
 
   const handleLocalContractImport = useCallback((data: Record<string, unknown>) => {
+    if (data.wpDraft === true) {
+      const imported = data as {maid?:Record<string,string>;employer?:Record<string,string>};
+      const differs = (a:string,b?:string) => !!a && !!b && a.trim().toLowerCase() !== b.trim().toLowerCase();
+      if (differs(maid.name,imported.maid?.name) || differs(employer.name,imported.employer?.name) ||
+          differs(employer.nric,imported.employer?.nric) ||
+          (/\d{3}/.test(maid.passportNo) && differs(maid.passportNo,imported.maid?.passportNo))) {
+        throw Error("The worker or employer differs from this draft. Open the matching case or start a new contract.");
+      }
+      setMaid(old => ({
+        ...old,
+        workPermitNo: /^\s*\(?draft\)?\s*$/i.test(old.workPermitNo) ? "" : old.workPermitNo,
+        passportNo: /^[.\s]*expiry\s*:?\s*$/i.test(old.passportNo) ? "" : old.passportNo,
+        nameOfReplacement: /^particulars of maid$/i.test(old.nameOfReplacement.trim()) ? "" : old.nameOfReplacement,
+      }));
+      setImportNotes(Array.isArray(data.notices) ? data.notices.filter((n): n is string => typeof n === "string") : []);
+      assignDraftReference();
+    }
     applyContractDraft(data);
+    if (Array.isArray(data.reviewAmounts) && data.reviewAmounts.length)
+      toast.warning(amountReviewMessage(data.reviewAmounts));
     const agencyData = data.agency && typeof data.agency === "object" ? data.agency as Record<string, unknown> : {};
     const contractDateFromPdf = toText(agencyData.contractDate).trim();
     if (contractDateFromPdf) {
@@ -904,7 +968,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     } else {
       toast.success("Contract fields imported locally. Review them before saving.");
     }
-  }, [agency.caseReferenceNumber, applyContractDraft, isCreateMode]);
+  }, [agency.caseReferenceNumber, applyContractDraft, isCreateMode, assignDraftReference, maid.name, maid.passportNo, employer.name, employer.nric]);
 
   /* ── Load contract from API ── */
   useEffect(() => {
@@ -938,7 +1002,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
           const a = r.agency as Record<string, unknown>;
           const norm = normalizeEmploymentDateParts(toText(a.dateOfEmployment));
           const caseReferenceNumber = toText(a.caseReferenceNumber).trim();
-          setAgency((p) => ({ ...p, ...(r.agency as Record<string, unknown>), caseReferenceNumber: /^0+$/.test(caseReferenceNumber) ? "" : caseReferenceNumber, dateOfEmploymentDay: toText(a.dateOfEmploymentDay) || norm.day, dateOfEmploymentMonth: toText(a.dateOfEmploymentMonth) || norm.month, dateOfEmploymentYear: toText(a.dateOfEmploymentYear) || norm.year }));
+          setAgency((p) => ({ ...p, ...(r.agency as Record<string, unknown>), maidId:toText(a.maidId || r.maid?.maidId || r.maid?.id), caseReferenceNumber: /^0+$/.test(caseReferenceNumber) ? "" : caseReferenceNumber, dateOfEmploymentDay: toText(a.dateOfEmploymentDay) || norm.day, dateOfEmploymentMonth: toText(a.dateOfEmploymentMonth) || norm.month, dateOfEmploymentYear: toText(a.dateOfEmploymentYear) || norm.year }));
         }
         if (r.employer) {
           const e = r.employer as Record<string, unknown>;
@@ -1009,7 +1073,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
          */
         const params = new URLSearchParams({ search: term });
         if (refCode) params.set("currentRefCode", refCode);
-        const response = await fetch(`/api/maids?${params.toString()}`, { signal: controller.signal });
+        const response = await fetch(`/api/maids?${params.toString()}`, { signal: controller.signal,headers:getAgencyAdminAuthHeaders() });
         const data = (await response.json().catch(() => ({}))) as { maids?: MaidSearchResult[] };
         if (!response.ok || !Array.isArray(data.maids)) throw new Error();
         if (!cancelled) setMaidResults(data.maids.slice(0, 8));
@@ -1051,6 +1115,21 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     window.setTimeout(() => document.getElementById(elementId)?.scrollIntoView({ behavior: "smooth", block: "center" }), 0);
   };
 
+  const completeCaseField = (key: Binding, value: string) => {
+    if (key === "START_DATE") {
+      const {day,month,year} = normalizeEmploymentDateParts(value);
+      setAgency(old => ({...old, dateOfEmploymentDay:day, dateOfEmploymentMonth:month, dateOfEmploymentYear:year}));
+    } else {
+      const target = caseInputs[key];
+      if (!target) return;
+      const [section, field] = target;
+      if (section === "maid") setMaid(old => ({...old, [field]: value}));
+      if (section === "employer") setEmployer(old => ({...old, [field]: value}));
+      if (section === "agency") setAgency(old => ({...old, [field]: value}));
+    }
+    setDirty(true);
+  };
+
   const submitContract = async () => {
     if (isSubmitting) return;
     if (isCreateMode && (!agency.caseReferenceNumber.trim() || /^0+$/.test(agency.caseReferenceNumber.trim()))) {
@@ -1067,6 +1146,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
 
       const maidPayload = {
         ...maid,
+        id: undefined, maidId:agency.maidId||undefined,
         photoDataUrl: maid.photoDataUrl || (maid.photoDataUrls[0] ?? ""),
         photoDataUrls: maid.photoDataUrls.length
           ? maid.photoDataUrls
@@ -1244,6 +1324,14 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
         {showStepOne && (
           <div className="ecp-section space-y-3">
             <Panel title="The Maid Employed" icon={<User className="h-3.5 w-3.5 text-white" />} color="emerald">
+              {maid.referenceCode && (
+                <div className="mb-2 flex flex-wrap items-center gap-4 text-sm">
+                  <a className="text-teal-800 underline" target="_blank" rel="noopener noreferrer"
+                    href={adminPath("/maid/" + encodeURIComponent(maid.referenceCode) + "/edit")}>Edit saved worker profile</a>
+                  <button type="button" className="rounded border px-3 py-1 text-teal-900"
+                    onClick={() => void applyMaidResult({referenceCode: maid.referenceCode})}>Refresh from saved profile</button>
+                </div>
+              )}
               {/* Maid search bar */}
               <div className="mb-4 flex gap-2">
                 <div className="relative flex-1">
@@ -1346,6 +1434,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                   <Field2 label="Maid's Full Name">
                     <input className={inp} value={maid.name} onChange={(e) => setMaid({ ...maid, name: e.target.value })} placeholder="Full name as per passport" />
                   </Field2>
+                  {([["dateOfBirth","Worker birth date"],["homeAddress","Home address"],["homeCountryContact","Home-country contact"],["contractDuration","Contract duration"],["conditions","Other agreed conditions"]] as const).map(([key,label])=><Field2 key={key} label={label}><input className={inp} value={maid[key]} onChange={e=>setMaid({...maid,[key]:e.target.value})}/></Field2>)}
                   <Field2 label="Helper Email (OTP verification)">
                     <input type="email" maxLength={254} className={inp} value={maid.email} onChange={(e) => setMaid({ ...maid, email: e.target.value })} placeholder="Helper's own email address" />
                   </Field2>
@@ -1369,6 +1458,9 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                   <Field2 label="Passport No.">
                     <input className={inp} value={maid.passportNo} onChange={(e) => setMaid({ ...maid, passportNo: e.target.value })} placeholder="Passport number" />
                   </Field2>
+                  <Field2 label="Passport expiry date">
+                    <input type="date" className={inp} value={maid.passportExpiryDate || ""} onChange={(e) => setMaid({...maid,passportExpiryDate:e.target.value})} />
+                  </Field2>
                   <Field2 label="Monthly Salary">
                     <input className={inp} value={maid.salary} onChange={(e) => setMaid({ ...maid, salary: e.target.value })} placeholder="e.g. $800" />
                   </Field2>
@@ -1376,7 +1468,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                     <input className={inp} value={maid.numberOfOffDays} onChange={(e) => setMaid({ ...maid, numberOfOffDays: e.target.value })} placeholder="e.g. 4" />
                   </Field2>
                   <Field2 label="Compensation (No Offday)">
-                    <input className={inp} value={maid.compensationNoOffday} onChange={(e) => setMaid({ ...maid, compensationNoOffday: e.target.value })} placeholder="0" />
+                    <input className={inp} value={maid.compensationNoOffday} onChange={(e) => setMaid({ ...maid, compensationNoOffday: e.target.value })} placeholder="If agreed" />
                   </Field2>
                   <Field2 label="Name of Maid Replaced">
                     <input className={inp} value={maid.nameOfReplacement} onChange={(e) => setMaid({ ...maid, nameOfReplacement: e.target.value })} placeholder="Previous maid's name" />
@@ -1480,13 +1572,10 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                 </Field2>
                 <div className="col-span-1">
                   <Field2 label="Agency Witness">
-                    <Select value={agency.agencyWitness || undefined} onValueChange={(v) => setAgency({ ...agency, agencyWitness: v })}>
-                      <SelectTrigger className={selTrigger}><SelectValue placeholder="Select witness" /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="Balamurugan S/O Subramaniam (R1218275)">Balamurugan S/O Subramaniam (R1218275)</SelectItem>
-                        <SelectItem value="HO BAH WANG (R1106320)">HO BAH WANG (R1106320)</SelectItem>
-                      </SelectContent>
-                    </Select>
+                    <input className={inp} value={agency.agencyWitness} placeholder="Full name as registered" onChange={e=>setAgency({...agency,agencyWitness:e.target.value})}/>
+                  </Field2>
+                  <Field2 label="EA personnel registration">
+                    <input className={inp} value={agency.representativeReg} onChange={e=>setAgency({...agency,representativeReg:e.target.value})}/>
                   </Field2>
                 </div>
               </div>
@@ -1509,6 +1598,32 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
 
               {/* Employer */}
               <Panel title="Employer Details" icon={<User className="h-3.5 w-3.5 text-white" />} color="violet">
+                {isCreateMode&&<EmployerPicker choose={(details,ref,priorSpouse,members)=>{
+                  const changedEmployer = Boolean(agency.employerSourceRef && agency.employerSourceRef !== ref);
+                  if(!window.confirm(changedEmployer
+                    ? "Replace the employer and household and clear the previous fees, employment dates and WP link?"
+                    : "Use the selected employer and household details? Confirm they are still current."))return;
+                  const keys=["name","gender","dateOfBirthDay","dateOfBirthMonth","dateOfBirthYear","nationality","residentialStatus","nric","addressLine1","addressLine2","postalCode","typeOfResidence","occupation","company","email","residentialPhone","mobileNumber","monthlyCombinedIncome","monthlyContribution"];
+                  setEmployer(old=>({...old,...Object.fromEntries(keys.map(k=>[k,toText(details[k])])),
+                    existingEmployer:"",existingEmployerNric:"",dateOfEmployment:""}));
+                  setSpouse(old=>({...old,...Object.fromEntries(Object.keys(old).map(k=>[k,toText(priorSpouse[k])]))}));
+                  setFamilyMembers(members.length ? members.map(member=>({
+                    ...emptyFamilyMember(),
+                    ...Object.fromEntries(Object.keys(emptyFamilyMember()).map(k=>[k,toText(member[k])])),
+                    birthCertIcFin:toText(member.birthCertIcFin ?? member.birthCert)
+                  })) : [emptyFamilyMember()]);
+                  setAgency(old=>({...old,employerSourceRef:ref,wpApplicationId:"",wpReference:"",
+                    ...(changedEmployer ? resetPartyTerms : {}),
+                  }));
+                  if (changedEmployer) {
+                    setMaid(old => ({...old, wpApplicationType:""}));
+                    setSelectedPricePlanId("");
+                    setSelectedDocs(new Set());
+                    setPackRequest(0);
+                  }
+                  setSaveValidationError(null);
+                  toast.success("Employer details copied. Confirm contact information and household details.");
+                }}/>}
                 <div className="grid grid-cols-2 gap-x-3 gap-y-2.5">
                   <div className="col-span-2">
                     <Field2 label="Full Name" required>
@@ -1747,7 +1862,27 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                 <h3 className="text-[13px] font-bold text-blue-950">Contract Documents &amp; Forms</h3>
                 <span className="ml-auto text-[11px] font-medium text-blue-900">Upload completed PDF or Excel forms</span>
               </div>
+              {refCode && !isCreateMode && !isLoading && <CaseSigning source={packSource} onComplete={completeCaseField} key={refCode} reference={refCode} files={uploadedDocuments} selected={selectedSigningDocuments} employer={employer.name} worker={maid.name} representative={agency.agencyWitness} dirty={dirty}/>}
               {permitAccess && <div className="border-b border-blue-200 bg-slate-50">
+                <div className="flex flex-wrap items-center justify-between gap-3 p-4">
+                  <div><h4 className="font-bold text-blue-950">Prepare contract documents</h4>
+                    <p className="text-sm">Use the current contract, linked WP and matching invoice to preview all forms, including pricing.</p></div>
+                  <button type="button" disabled={isSubmitting} onClick={() => {assignDraftReference(); prepareForms();}}
+                    className="rounded-lg bg-blue-800 px-4 py-2 font-semibold text-white">Auto-fill all 12 documents</button>
+                </div>
+                {generatedReference && generatedReference === agency.caseReferenceNumber && (
+                  <p className="px-4 pb-2 text-sm">Generated case reference <strong>{generatedReference}</strong>. Change it in Agency if this case already has a number.</p>
+                )}
+                {!!importNotes.length && <ul className="mx-4 list-disc rounded bg-amber-50 p-4 pl-8 text-sm text-amber-950">
+                  {importNotes.map(note => <li key={note}>{note}</li>)}
+                </ul>}
+                {packRequest>0&&<Suspense fallback={<p className="p-4">Opening document review…</p>}>
+                  <ContractPackReview key={packRequest} source={packSource} confirmFees={fees=>{setAgency(old=>({...old,...fees}));toast.success("Fees copied. Save the contract to retain them.");}} attach={async files=>{
+                    const drafts=await uploadPermitForms(files,refCode||agency.caseReferenceNumber);
+                    setCategoryUploads(old=>({...old,[wpCategory]:mergeUploadedFiles(old[wpCategory]??[],drafts)}));
+                    setPackRequest(0);setDirty(true);toast.success("Review drafts attached. Save the contract.");
+                  }}/>
+                </Suspense>}
                 <div className="flex flex-wrap items-center gap-3 p-4">
                   <div className="min-w-52 flex-1">
                     <h4 className="font-bold text-slate-900">WP draft &amp; fillable forms</h4>
@@ -1767,7 +1902,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                   </Suspense>
                 </div>,document.body)}
                 {!!categoryUploads[wpCategory]?.length && <>
-                  <p className="px-4 text-sm font-semibold">WP copies for signing</p>
+                  <p className="px-4 text-sm font-semibold">Attached WP and contract documents</p>
                   <p className="px-4 text-xs">These copies stay as added. After edits, add fresh copies and select only the versions to sign. Save the contract before sending.</p>
                   <CategoryFileUpload category={wpCategory} refCode={refCode||agency.caseReferenceNumber||"temp"}
                     uploads={categoryUploads[wpCategory]} onUpload={updater=>updateCategoryUploads(wpCategory,updater)}

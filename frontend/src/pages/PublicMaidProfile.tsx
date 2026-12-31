@@ -1248,7 +1248,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
     fdwIntake.numberOfSisters !== undefined && fdwIntake.numberOfSisters !== "" ? `${fdwIntake.numberOfSisters} sisters` : "",
   ].filter(Boolean).join(", ");
   const displaySiblings = siblingBreakdown ? `${displaySiblingCount} (${siblingBreakdown})` : displaySiblingCount;
-  const additionalFdwRows: Array<[string, string]> = [
+  const additionalFdwRows = ([
     ["Rank in the family", String(fdwIntake.familyBirthOrder ?? "").trim()],
     ["Can work in a landed house?", String(fdwIntake.canWorkInLandedHouse ?? "").trim()],
     ["Can work for an Indian family?", String(fdwIntake.canWorkForIndianFamily ?? "").trim()],
@@ -1257,7 +1257,7 @@ const PublicMaidProfile = ({ embedded = false }: PublicMaidProfileProps) => {
     ["Children's ages when joining a Singapore household", String(fdwIntake.sgExperienceChildrenAgesAtJoining ?? "").trim()],
     ["Singapore household background", String(fdwIntake.sgExperienceFamilyType ?? "").trim()],
     ["Singapore household food preference", String(fdwIntake.sgExperienceFoodType ?? "").trim()],
-  ].filter(([, value]) => value.length > 0);
+  ] satisfies Array<[string, string]>).filter(([, value]) => value.length > 0);
   const offDaysRaw = firstMaidField([skillsPreferences, introduction, agencyContact, rawMaidFields], [
     "offDaysPerMonth", "off_days_per_month", "restDaysPerMonth", "restDayPreference", "offDays", "restDays", "Number of off-days per month", "Rest Days per Month",
   ]) || "2";

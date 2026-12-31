@@ -249,7 +249,6 @@ export const toPublicMaidProfile = (maid: PublicMaidInput) => {
     age: calculateAge(maid.dateOfBirth),
     height: safeMeasurement(maid.height, "cm"),
     weight: safeMeasurement(maid.weight, "kg"),
-    placeOfBirth: safeString(maid, "placeOfBirth"),
     religion: safeString(maid, "religion"),
     maritalStatus: safeString(maid, "maritalStatus"),
     numberOfChildren: typeof maid.numberOfChildren === "number" ? maid.numberOfChildren : undefined,

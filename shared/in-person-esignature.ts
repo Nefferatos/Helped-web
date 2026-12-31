@@ -1,3 +1,4 @@
+import { bindingLabels, type Binding } from "./contract-bindings";
 export type InPersonSignerRole = "EMPLOYER" | "HELPER" | "AGENCY";
 export type InPersonFieldType = "SIGNATURE" | "PRINTED_NAME" | "SIGNING_DATE" | "TEXT" | "CHECKBOX";
 
@@ -14,7 +15,7 @@ export type InPersonFieldMapping = {
   label: string;
   required: boolean;
   /** Trusted data key populated only when generating a document from this approved template. */
-  dataBinding?: "EMPLOYER_NAME" | "HELPER_NAME" | "CONTRACT_REFERENCE" | "AGENCY_NAME";
+  dataBinding?: Binding;
 };
 
 export const IN_PERSON_CONSENT_VERSION = "in-person-esign-consent-v1";
@@ -43,7 +44,7 @@ export const validateInPersonFieldMappings = (
       field.x + field.width > 1 || field.y + field.height > 1) {
       return `Field ${field.label || field.id} must fit within its page.`;
     }
-    if (field.dataBinding && (field.type !== "TEXT" || !["EMPLOYER_NAME", "HELPER_NAME", "CONTRACT_REFERENCE", "AGENCY_NAME"].includes(field.dataBinding))) {
+    if (field.dataBinding && (field.type !== "TEXT" || !Object.prototype.hasOwnProperty.call(bindingLabels, field.dataBinding))) {
       return `Field ${field.label || field.id} has an unsupported contract data binding.`;
     }
     if (!["SIGNATURE", "PRINTED_NAME", "SIGNING_DATE", "TEXT", "CHECKBOX"].includes(field.type)) {
@@ -56,6 +57,7 @@ export const validateInPersonFieldMappings = (
       return `Assign ${field.label} to a supported signer role.`;
     }
   }
+  if (fields.some(f=>f.required && !f.dataBinding && (!f.signerRole || !signatureRoles.has(f.signerRole)))) return "Every required input needs a role with a required signature.";
   if (signatureRoles.size === 0) return "An approved template needs at least one required signature field.";
   return null;
 };

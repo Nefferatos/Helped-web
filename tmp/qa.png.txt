@@ -1,0 +1,10 @@
+﻿FICTIONAL BIODATA
+Name: Test Worker
+Ref: QA321
+Salary: 700
+Passport: Pl 234567
+Nationality: Myanmar
+DOB: 1995-01-12
+Off days: 4
+FIN: Fl 234567X
+Work permit: 12345678

@@ -159,7 +159,7 @@ const MaidProfileFullView = () => {
   const workAreasMap = (maid.workAreas as Record<string, unknown>) || {};
   const workAreas = workAreaOrder.map((area) => [area, ((workAreasMap[area] as Record<string, unknown>) || {})] as const);
   const employment = Array.isArray(maid.employmentHistory) ? maid.employmentHistory : [];
-  const additionalFdwRows: Array<[string, string]> = [
+  const additionalFdwRows = ([
     ["Can work in a landed house?", String(fdwIntake.canWorkInLandedHouse ?? "")],
     ["Can work for an Indian family?", String(fdwIntake.canWorkForIndianFamily ?? "")],
     ["Can work for a vegetarian family?", String(fdwIntake.canWorkForVegetarianFamily ?? "")],
@@ -167,7 +167,7 @@ const MaidProfileFullView = () => {
     ["Children's ages when joining a Singapore household", String(fdwIntake.sgExperienceChildrenAgesAtJoining ?? "")],
     ["Singapore household background", String(fdwIntake.sgExperienceFamilyType ?? "")],
     ["Singapore household food preference", String(fdwIntake.sgExperienceFoodType ?? "")],
-  ].filter(([, value]) => value.trim());
+  ] satisfies Array<[string, string]>).filter(([, value]) => value.trim());
 
   return (
     <div className="page-container">

@@ -277,7 +277,7 @@ describe("in-person template mapping and signing validation", () => {
     expect(validateInPersonSignature({ ...valid, typedSignature: " " })).toMatch(/typed signature/i);
   });
 
-  it("generates two contracts with shared template fields, keeps PDF hashes distinct, and writes a signed sample", async () => {
+  it("generates two contracts with shared template fields, keeps PDF hashes distinct, and optionally writes a signed sample", async () => {
     const original = await PDFDocument.create();
     const originalPage = original.addPage([600, 800]);
     originalPage.drawText("Fictional employment terms", { x: 30, y: 740 });
@@ -318,8 +318,10 @@ describe("in-person template mapping and signing validation", () => {
     });
     const output = await PDFDocument.load(finalBytes);
     expect(output.getPageCount()).toBe(2);
-    mkdirSync("../artifacts/esign", { recursive: true });
-    writeFileSync("../artifacts/esign/fictional-in-person-unsigned-sample.pdf", sourceBytes);
-    writeFileSync("../artifacts/esign/fictional-in-person-signed-sample.pdf", finalBytes);
+    if (process.env.WRITE_ESIGN_FIXTURES === "1") {
+      mkdirSync("../artifacts/esign", { recursive: true });
+      writeFileSync("../artifacts/esign/fictional-in-person-unsigned-sample.pdf", sourceBytes);
+      writeFileSync("../artifacts/esign/fictional-in-person-signed-sample.pdf", finalBytes);
+    }
   });
 });

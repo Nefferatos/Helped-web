@@ -15,7 +15,7 @@ import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
 import { fetchAtsApplication, type AtsApplicationListItem } from "@/lib/ats";
 import { defaultMaidProfile, getDialCodePrefillForNationality, type MaidProfile } from "@/lib/maids";
 import { MAID_LANGUAGE_OPTIONS } from "@/lib/maidLanguages";
-import { startMaidSaveTask } from "@/lib/maidSaveProgress";
+import { readMaidSaveTask, startMaidSaveTask } from "@/lib/maidSaveProgress";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { adminPath } from "@/lib/routes";
 import { compressImage, getImageSizeInMB } from "@/lib/imageCompression";
@@ -1055,6 +1055,7 @@ const AddMaid = () => {
   const [isResolvingDuplicateRef, setIsResolvingDuplicateRef] = useState(false);
   const [maxUnlockedTab, setMaxUnlockedTab] = useState(0);
   const [isCreated, setIsCreated] = useState(false);
+  const savedReference = useRef("");
 
   // Unsaved-changes guard: becomes true once the user edits any form field.
   const [dirty, setDirty] = useState(false);
@@ -1497,6 +1498,9 @@ const AddMaid = () => {
     payload: MaidProfile,
     options?: { skipDuplicateCheck?: boolean; afterSave?: () => Promise<void> },
   ) => {
+    if (savedReference.current && savedReference.current !== payload.referenceCode) {
+      throw new Error("Use the saved reference " + savedReference.current + " to retry this upload.");
+    }
     const shouldCreate = !isCreated;
 
     if (shouldCreate && !options?.skipDuplicateCheck) {
@@ -1518,17 +1522,18 @@ const AddMaid = () => {
     });
 
     if (options?.afterSave) {
-      void promise.then(async () => {
-        try {
-          await options.afterSave?.();
-        } catch (error) {
-          toast.error(error instanceof Error
-            ? `Maid profile saved, but the follow-up action failed. ${error.message}`
-            : "Maid profile saved, but the follow-up action failed.");
+      // Keep the reviewed data and original File mounted until saves finish.
+      const persisted = await promise.catch(error => {
+        if (readMaidSaveTask(taskId)?.persisted) {
+          savedReference.current = payload.referenceCode;
+          setIsCreated(true);
         }
-      }).catch((error) => {
-        toast.error(error instanceof Error ? error.message : "Failed to save the maid profile and its photos.");
+        throw error;
       });
+      savedReference.current = persisted.referenceCode;
+      setIsCreated(true);
+      setFormData(previous => ({ ...previous, id: persisted.id }));
+      await options.afterSave();
     } else {
       void promise.catch(() => undefined);
     }
@@ -1545,51 +1550,26 @@ const AddMaid = () => {
     return true;
   }, [buildUniqueReferenceCode, doesReferenceCodeExist, isCreated, navigate]);
 
-  const handlePdfAutofillSave = useCallback(async (filledProfile: MaidProfile, sourceFile: File) => {
-    const hasProfilePhoto = Boolean(
-      filledProfile.hasPhoto
-      || filledProfile.photoDataUrl?.trim()
-      || filledProfile.photoDataUrls?.some((photo) => typeof photo === "string" && photo.trim()),
-    );
-    const payload: MaidProfile = {
-      ...filledProfile,
-      fullName: String(filledProfile.fullName || "").trim(),
-      referenceCode: String(filledProfile.referenceCode || "").trim(),
-      isPublic: hasProfilePhoto,
-    };
-    if (!payload.fullName || !payload.referenceCode) {
-      toast.error(!payload.fullName
-        ? "The PDF did not provide a maid name. The other fields were filled; enter the maid's full name before saving."
-        : "The PDF did not provide a reference code. Enter a reference code before saving the profile.");
-      return;
-    }
-    try {
-      const saved = await saveWithPayload(payload, {
-        afterSave: async () => {
-          const isPdf = sourceFile.type === "application/pdf" || sourceFile.name.toLowerCase().endsWith(".pdf");
-          if (isPdf) {
-            const upload = new FormData();
-            upload.set("file", sourceFile);
-            const response = await fetch(`/api/maids/${encodeURIComponent(payload.referenceCode)}/private-biodata`, {
-              method: "POST",
-              headers: getAgencyAdminAuthHeaders(),
-              body: upload,
-            });
-            const result = await response.json().catch(() => ({})) as { error?: string };
-            if (!response.ok) {
-              toast.error(`Maid profile was saved, but the source PDF was not archived privately. ${result.error || "Please try uploading it again."}`);
-              return;
-            }
-          }
-          toast.success(isPdf
-            ? `Maid profile saved to ${hasProfilePhoto ? "Public" : "Hidden"}; source PDF saved privately for agency use`
-            : `AI-filled maid profile saved to ${hasProfilePhoto ? "Public" : "Hidden"}`);
-        },
+  const [reviewSource,setReviewSource]=useState<File>();
+  const reviewAutofill=useCallback((_profile:MaidProfile,file:File)=>{
+    setReviewSource(file);
+    setDirty(true);
+    setActiveTab(0);
+    toast.info("Review the extracted details and photo before confirming the save.");
+  },[]);
+  const saveReviewed=useCallback((payload:MaidProfile,skipDuplicateCheck=false)=>saveWithPayload(payload,{
+    skipDuplicateCheck,
+    afterSave:reviewSource ? async()=>{
+      if(!reviewSource || !(/\.(pdf|png|jpe?g)$/i.test(reviewSource.name)||["application/pdf","image/png","image/jpeg"].includes(reviewSource.type)))return;
+      const upload=new FormData();
+      upload.set("file",reviewSource);
+      const response=await fetch("/api/maids/"+encodeURIComponent(payload.referenceCode)+"/private-biodata",{
+        method:"POST",headers:getAgencyAdminAuthHeaders(),body:upload
       });
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not save the AI-filled maid profile");
-    }
-  }, [saveWithPayload]);
+      if(!response.ok)throw Error("Profile saved. Private archival failed. Retry Save with this file still open.");
+      toast.success("Profile saved and source archived privately.");
+    } : undefined
+  }),[reviewSource,saveWithPayload]);
 
   const performSave = useCallback(async () => {
     if (isSaving) return;
@@ -1605,18 +1585,19 @@ const AddMaid = () => {
       return;
     }
 
+    if (reviewSource && payload.isPublic && !window.confirm("Confirm the selected photo shows only the worker. Do not publish an image of a biodata page, ID or other private document.")) return;
     setIsSaving(true);
     setSaveError(null);
     try {
-      await saveWithPayload(payload);
+      await saveReviewed(payload);
     } catch (error) {
-      console.error("[AddMaid] Save failed:", error);
-      setSaveError("Failed to save maid. Please try again.");
+      console.error("[AddMaid] Save failed:");
+      setSaveError(error instanceof Error ? error.message : "Failed to save maid. Please try again.");
       toast.error(error instanceof Error ? error.message : "Failed to save maid");
     } finally {
       setIsSaving(false);
     }
-  }, [buildPayload, activeTab, isSaving, saveWithPayload]);
+  }, [buildPayload, activeTab, isSaving, reviewSource, saveReviewed]);
 
   const handleDuplicateReferenceSkip = useCallback(() => {
     setDuplicateRefDialogOpen(false);
@@ -1644,16 +1625,16 @@ const AddMaid = () => {
       setPendingDuplicatePayload(null);
       setDuplicateRefOriginal("");
       setDuplicateRefSuggestion("");
-      await saveWithPayload(nextPayload, { skipDuplicateCheck: true });
+      await saveReviewed(nextPayload,true);
       toast.success(`Reference code updated to ${duplicateRefSuggestion}`);
     } catch (error) {
-      console.error("[AddMaid] Auto-configure reference code failed:", error);
+      console.error("[AddMaid] Auto-configure reference code failed:");
       setSaveError("Failed to save maid. Please try again.");
       toast.error(error instanceof Error ? error.message : "Failed to save maid");
     } finally {
       setIsResolvingDuplicateRef(false);
     }
-  }, [duplicateRefSuggestion, pendingDuplicatePayload, saveWithPayload]);
+  }, [duplicateRefSuggestion, pendingDuplicatePayload, saveReviewed]);
 
   const handleSubmit = useCallback(() => {
     if (activeTab === tabs.length - 1) {
@@ -1719,7 +1700,10 @@ const AddMaid = () => {
         </div>
 
         {/* PDF Auto-fill Banner */}
-        <PdfAutofillBanner formData={formData} setFormData={setFormData} onAutoPublish={handlePdfAutofillSave} />
+        <PdfAutofillBanner formData={formData} setFormData={setFormData} onAutoPublish={reviewAutofill} />
+        {reviewSource&&<div role="status" className="my-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+          Check details from {reviewSource.name} before saving. {buildPayload().isPublic?"The profile will be public because it includes a photo.":"The profile will remain hidden without a photo."}
+        </div>}
 
         {/* Tab Navigation */}
         <div className="mb-0 flex gap-1 overflow-x-auto rounded-t-2xl border border-b-0 border-slate-200 bg-white p-2 shadow-sm">
@@ -3969,6 +3953,14 @@ const PrivateInfoTab = memo(({ formData, setFormData, onSave, isSaving, onUpload
           }
         />
 
+        {([["finNo","FIN"],["workPermitNo","Work permit number"],["helperEmail","Helper's own email"]] as const).map(([key,label]) => (
+          <Field key={key} label={label}>
+            <StyledInput value={String(agencyContact[key] ?? "")} onChange={e => {
+              const value = e.target.value;
+              setFormData(p => ({...p, agencyContact:{...p.agencyContact,[key]:value}}));
+            }}/>
+          </Field>
+        ))}
         <Field label="Passport Number">
           <StyledInput
             placeholder="e.g. R8833831 · Expiry: 28/01/2028"
