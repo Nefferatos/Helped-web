@@ -1,7 +1,8 @@
 import { contractAmount } from "@/lib/contractAmounts";
 import { applyAgreementAmounts } from "@/lib/agreementAmounts";
 import { scanAgreement } from "@/lib/scanAgreement";
-import { useEffect, useState } from "react";
+import { useEffect, useImperativeHandle, useState, type Ref } from "react";
+import { reviewFileName } from "@/lib/contractPermit";
 import { createPortal } from "react-dom";
 import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
 import {
@@ -54,11 +55,15 @@ function Viewer({ blob, title, close }: { blob: Blob; title: string; close: () =
   );
 }
 
+export type ReviewSelection = { collect: () => File[] };
+
 export default function ContractPackReview({
+  selectionRef,
   source,
   attach,
   confirmFees,
 }: {
+  selectionRef: Ref<ReviewSelection>;
   source: ContractSource;
   attach: (files: File[]) => Promise<void>;
   confirmFees: (fees: Record<string, string>) => void;
@@ -69,16 +74,7 @@ export default function ContractPackReview({
     if (!files) return;
     setBusy(true);
     try {
-      await attach(
-        selected.map(
-          (id) =>
-            new File(
-              [files.get(id)!],
-              "Review " + id + " - " + titles[id].replace(/[^a-z0-9 -]/gi, "") + ".pdf",
-              { type: "application/pdf" },
-            ),
-        ),
-      );
+      await attach(collect());
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not attach drafts.");
     } finally {
@@ -92,6 +88,17 @@ export default function ContractPackReview({
   const [editing, setEditing] = useState(0);
   const [changes, setChanges] = useState<Record<string, string | boolean>>({});
   const [busy, setBusy] = useState(true);
+  const [renderedSource, setRenderedSource] = useState<ContractSource>();
+  function collect(): File[] {
+    if (busy) throw Error("Wait for document preparation to finish, then save.");
+    if (editing) throw Error("Apply or cancel your PDF edits before saving.");
+    if (!selected.length) return [];
+    if (!files || renderedSource !== source || selected.some(id => !files.has(id))) {
+      throw Error("Generate the selected drafts or clear the selection to save the case without them.");
+    }
+    return selected.map(id => new File([files.get(id)!], reviewFileName(id,titles[id]), {type:"application/pdf"}));
+  }
+  useImperativeHandle(selectionRef, () => ({collect}));
   useEffect(() => {
     setBusy(true);
     setError("");
@@ -149,6 +156,7 @@ export default function ContractPackReview({
       if (signal.aborted) return;
       const rendered = await renderContractPack(next, loadPage, original, included);
       if (!signal.aborted) {
+        setRenderedSource(source);
         setPack(next);
         setFiles(rendered);
       }
@@ -191,7 +199,10 @@ export default function ContractPackReview({
       )}
       {error && !files && !busy && (
         <div className="space-y-2">
-          <p>Select documents to retry individually or as a group.</p>
+          <p>Select documents to retry, or clear the selection to save the case without drafts.</p>
+          <button type="button" className={btn} onClick={() => setSelected(selected.length ? [] : caseDocumentIds)}>
+            {selected.length ? "Clear selection" : "Select all"}
+          </button>
           {caseDocumentIds.map((id) => (
             <label key={id} className="block">
               <input
@@ -222,8 +233,9 @@ export default function ContractPackReview({
             {files.size} review drafts for case {pack.data.applicationReference}
           </h4>
           <p className="my-2">
-            Review drafts only. Save the contract after attaching. For signatures use approved blank
-            templates above. Regenerating discards local edits.
+            Saving this contract includes {selected.length} selected review PDFs under their form categories.
+            Uncheck any you do not need. Existing attachments stay in place. For signing, use approved templates.
+            Regenerating discards local preview edits.
           </p>
           <div className="flex flex-wrap gap-2">
             <button

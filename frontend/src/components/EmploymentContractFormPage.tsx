@@ -20,7 +20,8 @@ import {
   Save, Users, Building2, Home, FilePlus2, AlertCircle, Wand2, Lock, RefreshCw,
 } from "lucide-react";
 import { downloadEmployerDocuments, downloadMergedEmployerPdf, openEmployerDocument, printEmployerDocument, printMergedEmployerPdf } from "@/lib/employerPdf";
-import { contractFromPermit, uploadPermitForms, wpCategory, type ContractWorkspace } from "@/lib/contractPermit";
+import type { ReviewSelection } from "./ContractPackReview";
+import { contractFromPermit, uploadPermitForms, wpCategory, reviewCategories, reviewCategory, type ContractWorkspace } from "@/lib/contractPermit";
 import { getStoredAgencyAdmin, getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
 import { findMatchingPricePlan, inferMaidType, loadPricePlans, type PricePlan } from "@/lib/pricePlans";
 import { adminPath } from "@/lib/routes";
@@ -92,6 +93,9 @@ const DOCUMENT_SECTIONS = [
   { title: "Safety Agreement Form Between Maid and Employer", forms: ["Safety Agreement Form Between Maid and Employer - Tagalog.pdf", "Safety Agreement Form Between Maid and Employer - Indonesian.pdf", "Safety Agreement Form Between Maid and Employer - Burmese.pdf", "Safety Agreement Form Between Maid and Employer - Tamil.pdf"] },
   { title: "Existing Employer's Authorisation Form", forms: ["Existing Employer Authorisation for EA for FDW.pdf"] },
 ];
+const reviewOnlySections = Object.values(reviewCategories)
+  .filter(title => !DOCUMENT_SECTIONS.some(section => section.title === title))
+  .map(title => ({title}));
 const GENERATED_FORMS = DOCUMENT_SECTIONS.map((section) => ({ category: section.title }));
 const CATEGORY_NAMES = GENERATED_FORMS.map((f) => f.category);
 const NATIONALITY_OPTIONS = ["Singaporean","Singapore","Indian","Filipino","Indonesian","Myanmar","Sri Lankan","Bangladeshi","Malaysian","Chinese"];
@@ -674,6 +678,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const permitAccess=Number(getStoredAgencyAdmin()?.agencyId)===1;
   const [permitOpen,setPermitOpen]=useState(false);
   const [packRequest,setPackRequest]=useState(0);
+  const reviewSelection = useRef<ReviewSelection>(null);
   const [importNotes, setImportNotes] = useState<string[]>([]);
   const [generatedReference,setGeneratedReference] = useState("");
   useEffect(()=>{
@@ -737,7 +742,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const dirtyArmedRef = useRef(false);
 
   const uploadedDocuments = useMemo(() => Object.values(categoryUploads).flat(), [categoryUploads]);
-  const docKey = (file: UploadedFile) => `${file.category}||${file.name}`;
+  const docKey = fileIdentity;
   const selectedSigningDocuments = useMemo(
     () => uploadedDocuments.filter((file) => selectedDocs.has(docKey(file)) && /\.pdf$/i.test(file.name)),
     [uploadedDocuments, selectedDocs],
@@ -1016,7 +1021,8 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
         }
         if (Array.isArray(r.documents)) {
           setCategoryUploads(r.documents.reduce<Record<string, UploadedFile[]>>((acc, doc) => {
-            const cat = toText(doc.category), url = toText(doc.fileUrl), name = toText(doc.fileName);
+            const url = toText(doc.fileUrl), name = toText(doc.fileName);
+            const cat = reviewCategory(toText(doc.category), name);
             if (!cat || !url || !name) return acc;
             acc[cat] = [...(acc[cat] ?? []), { category: cat, url, name }];
             return acc;
@@ -1130,6 +1136,19 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     setDirty(true);
   };
 
+  const attachReviewDrafts = async (files: File[]) => {
+    const uploaded = await uploadPermitForms(files, refCode || agency.caseReferenceNumber);
+    const drafts = uploaded.map(file => ({...file, category: reviewCategory(file.category, file.name)}));
+    setCategoryUploads(current => {
+      const next = {...current};
+      for (const draft of drafts) next[draft.category] = mergeUploadedFiles(next[draft.category] ?? [], [draft]);
+      return next;
+    });
+    setPackRequest(0);
+    setDirty(true);
+    return drafts;
+  };
+
   const submitContract = async () => {
     if (isSubmitting) return;
     if (isCreateMode && (!agency.caseReferenceNumber.trim() || /^0+$/.test(agency.caseReferenceNumber.trim()))) {
@@ -1144,6 +1163,19 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     try {
       setIsSubmitting(true);
 
+      let documents = uploadedDocuments;
+      if (permitAccess && packRequest) {
+        try {
+          if (!reviewSelection.current) throw Error("Wait for the review panel to load, then save.");
+          const files = reviewSelection.current.collect();
+          if (files.length) documents = mergeUploadedFiles(documents, await attachReviewDrafts(files));
+          else setPackRequest(0);
+        } catch (error) {
+          if (showStepTabs) setActiveStep(4);
+          toast.error(error instanceof Error ? error.message : "Unable to attach selected drafts. Please retry.");
+          return;
+        }
+      }
       const maidPayload = {
         ...maid,
         id: undefined, maidId:agency.maidId||undefined,
@@ -1167,7 +1199,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
         spouse,
         familyMembers,
         notificationDate,
-        documents: uploadedDocuments.map((f) => ({ category: f.category, fileUrl: f.url, fileName: f.name })),
+        documents: documents.map((f) => ({ category: f.category, fileUrl: f.url, fileName: f.name })),
       };
 
       const r = await fetch("/api/employers", {
@@ -1829,8 +1861,8 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
         )}
 
         {/* ═══ STEP 4: DOCUMENTS ═══ */}
-        {showStepFour && (
-          <div className="ecp-section w-full space-y-3">
+        {(showStepFour || packRequest > 0) && (
+          <div hidden={!showStepFour} className="ecp-section w-full space-y-3">
             <div className="rounded-xl border border-amber-100 bg-amber-50 p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
@@ -1860,7 +1892,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
               <div className="flex items-center gap-2 border-b border-blue-300 bg-[#9fc5e8] px-3 py-2 sm:px-4">
                 <FilePlus2 className="h-4 w-4 text-blue-900" />
                 <h3 className="text-[13px] font-bold text-blue-950">Contract Documents &amp; Forms</h3>
-                <span className="ml-auto text-[11px] font-medium text-blue-900">Upload completed PDF or Excel forms</span>
+                <span className="ml-auto text-[11px] font-medium text-blue-900">Saved drafts and uploaded PDF or Excel forms</span>
               </div>
               {refCode && !isCreateMode && !isLoading && <CaseSigning source={packSource} onComplete={completeCaseField} key={refCode} reference={refCode} files={uploadedDocuments} selected={selectedSigningDocuments} employer={employer.name} worker={maid.name} representative={agency.agencyWitness} dirty={dirty}/>}
               {permitAccess && <div className="border-b border-blue-200 bg-slate-50">
@@ -1877,10 +1909,9 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                   {importNotes.map(note => <li key={note}>{note}</li>)}
                 </ul>}
                 {packRequest>0&&<Suspense fallback={<p className="p-4">Opening document review…</p>}>
-                  <ContractPackReview key={packRequest} source={packSource} confirmFees={fees=>{setAgency(old=>({...old,...fees}));toast.success("Fees copied. Save the contract to retain them.");}} attach={async files=>{
-                    const drafts=await uploadPermitForms(files,refCode||agency.caseReferenceNumber);
-                    setCategoryUploads(old=>({...old,[wpCategory]:mergeUploadedFiles(old[wpCategory]??[],drafts)}));
-                    setPackRequest(0);setDirty(true);toast.success("Review drafts attached. Save the contract.");
+                  <ContractPackReview selectionRef={reviewSelection} key={packRequest} source={packSource} confirmFees={fees=>{setAgency(old=>({...old,...fees}));toast.success("Fees copied. Save the contract to retain them.");}} attach={async files=>{
+                    await attachReviewDrafts(files);
+                    toast.success("Review drafts added to their form categories. Save the contract.");
                   }}/>
                 </Suspense>}
                 <div className="flex flex-wrap items-center gap-3 p-4">
@@ -1910,7 +1941,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                 </>}
               </div>}
               <div>
-                {DOCUMENT_SECTIONS.map((section) => (
+                {[...DOCUMENT_SECTIONS, ...reviewOnlySections.filter(s => categoryUploads[s.title]?.length)].map((section) => (
                   <section key={section.title}>
                     <h4 className="border-y border-blue-200 bg-[#c9def2] px-3 py-2 text-[14px] font-extrabold tracking-wide text-black sm:px-4">
                       {section.title}
@@ -1948,7 +1979,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
         {isCreateMode ? (
           <div className="sticky bottom-0 z-40 -mx-4 px-4 pb-4 pt-2">
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white/95 px-4 py-3 shadow-xl backdrop-blur-md">
-              <p className="text-[13px] font-medium text-gray-600">Next moves between sections. Save Contract stores the full record.</p>
+              <p className="text-[13px] font-medium text-gray-600">Save Contract stores the case and selected review PDFs.</p>
               <button type="button" onClick={() => void submitContract()} disabled={isSubmitting}
                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-6 py-2.5 text-[14px] font-bold text-white shadow-md hover:bg-emerald-700 active:scale-95 disabled:opacity-50 disabled:cursor-default transition-all">
                 {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}

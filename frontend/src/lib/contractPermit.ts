@@ -5,6 +5,32 @@ import { inheritedValues } from "./workPermitCase";
 import { getAgencyAdminAuthHeaders } from "./agencyAdminAuth";
 
 export const wpCategory = "Work Permit forms";
+// Review PDFs use the same category strings as the manual upload rows.
+export const reviewCategories: Readonly<Record<number, string>> = {
+  1: "WP draft application",
+  2: "Prescribed Authorisation Form for Employment Agency (EA) for Foreign Domestic Worker",
+  3: "Standard Contract Between Employer & Employment Agency",
+  4: "Pricing schedule",
+  6: "Employment history",
+  7: "Standard Contract Between Maid and Employer",
+  8: "Safety Agreement Form Between Maid and Employer",
+  9: "Rest Day Agreement Form Between Maid and Employer",
+  10: "Orientation checklist",
+  11: "Quit warning",
+  12: "Handing Taking Over Checklist",
+  13: "Quit notice",
+};
+
+export function reviewFileName(id: number, title: string) {
+  return "Review " + id + " - " + title.replace(/[^a-z0-9 -]/gi, "") + ".pdf";
+}
+
+export function reviewCategory(category: string, name: string) {
+  if (category !== wpCategory) return category;
+  const match = /^Review (\d+) - [a-z0-9 -]+\.pdf$/i.exec(name);
+  return match ? reviewCategories[Number(match[1])] ?? category : category;
+}
+
 export type ContractAttachment = { name: string; url: string; category: string };
 export type ContractWorkspace = {
   applicationId: string;

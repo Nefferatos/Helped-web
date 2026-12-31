@@ -1,9 +1,21 @@
-﻿import {afterEach,describe,expect,it,vi} from "vitest";
+import {afterEach,describe,expect,it,vi} from "vitest";
+import {reviewCategory,reviewFileName,reviewCategories} from "@/lib/contractPermit";
 import {blankWorkPermitApplication} from "../../../shared/work-permit-application";
 import {contractFromPermit, confirmPermitNames,uploadPermitForms,wpCategory,mappedWpDraft,permitPay} from "@/lib/contractPermit";
 
 afterEach(()=>{vi.restoreAllMocks()});
 describe("Contract WP forms",()=>{
+  it("places all 12 numbered review files in separate rows and preserves manual categories", () => {
+    expect(Object.keys(reviewCategories)).toHaveLength(12);
+    expect(new Set(Object.values(reviewCategories)).size).toBe(12);
+    const service = reviewFileName(3,"Service agreement");
+    expect(reviewCategory(wpCategory,service)).toBe("Standard Contract Between Employer & Employment Agency");
+    expect(reviewCategory(wpCategory,"Review 7 - Standard employment contract.pdf")).toBe("Standard Contract Between Maid and Employer");
+    expect(reviewCategory(wpCategory,"Review 4 - Pricing schedule.pdf")).toBe("Pricing schedule");
+    expect(reviewCategory("Official Receipt",service)).toBe("Official Receipt");
+    expect(reviewCategory(wpCategory,"Other upload.pdf")).toBe(wpCategory);
+    expect(reviewCategory(wpCategory,"Review 5 - Unknown.pdf")).toBe(wpCategory);
+  });
   it("maps annotated WP fields separately and leaves incomplete credentials and additional pay for review",()=>{
     const result=mappedWpDraft({
       "Maid name":"Example Worker","Maid birth date":"18/03/1999",
