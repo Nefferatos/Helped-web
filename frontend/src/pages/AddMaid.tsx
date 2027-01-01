@@ -21,6 +21,7 @@ import { adminPath } from "@/lib/routes";
 import { compressImage, getImageSizeInMB } from "@/lib/imageCompression";
 import { createMaidPhotoVariants, updateMaidPhotoVariantAt } from "@/lib/maidPhotoVariants";
 import MaidPhotoCropDialog from "@/components/MaidPhotoCropDialog";
+import { preloadMaidPhotoVision } from "@/lib/maidPhotoVision";
 
 import { PdfAutofillBanner } from "./PdfAutofill";
 
@@ -1190,6 +1191,9 @@ const AddMaid = () => {
 
   const handleUploadPhoto = useCallback(() => {
     setIsManagePhotosOpen(true);
+    void preloadMaidPhotoVision().catch((error: unknown) => {
+      toast.error(error instanceof Error ? `AI crop preparation failed: ${error.message}` : "AI crop preparation failed");
+    });
   }, []);
 
   const handleSingleFileSelection = useCallback(
@@ -1375,6 +1379,31 @@ const AddMaid = () => {
       }
     },
     [isUploadingPhoto, photos, savePhotos],
+  );
+
+  const saveCroppedPhotos = useCallback(
+    async (passportFile: File, fullBodyFile: File) => {
+      const readAsDataUrl = (file: File) => new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Failed to read cropped photo"));
+        reader.readAsDataURL(file);
+      });
+      try {
+        const [passportDataUrl, fullBodyDataUrl] = await Promise.all([
+          readAsDataUrl(passportFile),
+          readAsDataUrl(fullBodyFile),
+        ]);
+        const next = [...photos];
+        while (next.length < 2) next.push("");
+        next[0] = passportDataUrl;
+        next[1] = fullBodyDataUrl;
+        await savePhotos(next);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Failed to read cropped photos");
+      }
+    },
+    [photos, savePhotos],
   );
 
   const replacePhotoAt = useCallback((index: number, file?: File) => {
@@ -2229,15 +2258,16 @@ const AddMaid = () => {
         </Dialog>
       <MaidPhotoCropDialog
         file={photoCropRequest?.file ?? null}
-        aspectRatio={photoCropRequest?.index === 1 ? 240 / 400 : 240 / 300}
-        outputWidth={240}
-        outputHeight={photoCropRequest?.index === 1 ? 400 : 300}
-        title={photoCropRequest?.index === 1 ? "full-body photo" : "passport photo"}
+        manualSlot={photoCropRequest?.index ?? 0}
         onCancel={() => setPhotoCropRequest(null)}
-        onSave={(croppedFile) => {
+        onSave={(passportFile, fullBodyFile) => {
           const request = photoCropRequest;
           setPhotoCropRequest(null);
-          if (request) void saveCroppedPhoto(request.index, croppedFile);
+          if (request) void saveCroppedPhotos(passportFile, fullBodyFile);
+        }}
+        onManualUpload={(originalFile, slot) => {
+          setPhotoCropRequest(null);
+          void saveCroppedPhoto(slot, originalFile);
         }}
       />
       </div>

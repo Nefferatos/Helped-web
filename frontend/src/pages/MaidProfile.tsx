@@ -1,6 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
-import { Download, Eye, Check, AlertTriangle, Star, Search, RotateCcw, Camera, Sparkles, X, Plus } from "lucide-react";
+import {
+  Download,
+  Eye,
+  Check,
+  AlertTriangle,
+  Star,
+  Search,
+  RotateCcw,
+  Camera,
+  Sparkles,
+  X,
+  Plus,
+  HeartPulse,
+  Baby,
+  Accessibility,
+  Stethoscope,
+  Soup,
+  PawPrint,
+  House,
+  Globe2,
+  Languages,
+  BookOpen,
+  LockKeyhole,
+  CheckCircle2,
+  ArrowLeftRight,
+} from "lucide-react";
 import { MaidProfile, formatDate } from "@/lib/maids";
 import { toast } from "@/components/ui/sonner";
 import { Button } from "@/components/ui/button";
@@ -20,8 +45,76 @@ import { createMaidProfilePdf } from "@/lib/maidExport";
 import SendMaidToClientDialog from "@/components/SendMaidToClientDialog";
 import MaidPhotoCropDialog from "@/components/MaidPhotoCropDialog";
 import { PASSPORT_BACKGROUNDS, type PassportBgId as PassportBgIdType } from "@/lib/maidPassportFrame";
+import { preloadMaidPhotoVision } from "@/lib/maidPhotoVision";
 
 type LocationState = { fromView?: "public" | "hidden"; maid?: MaidProfile };
+
+type MaidTag = {
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+};
+
+const MAID_TAG_GROUPS: Array<{ label: string; tags: MaidTag[] }> = [
+  {
+    label: "CARE",
+    tags: [
+      { label: "Caregiver", icon: HeartPulse },
+      { label: "Child care", icon: Baby },
+      { label: "Infant care", icon: Baby },
+      { label: "Elderly care", icon: Accessibility },
+      { label: "Disabled care", icon: Accessibility },
+      { label: "Nurse aide", icon: Stethoscope },
+    ],
+  },
+  {
+    label: "SKILLS",
+    tags: [
+      { label: "Cooking", icon: Soup },
+      { label: "Care for pets", icon: PawPrint },
+      { label: "General household", icon: House },
+    ],
+  },
+  {
+    label: "WORKED IN",
+    tags: [
+      { label: "Ex Hong Kong", icon: Globe2 },
+      { label: "Ex Malaysia", icon: Globe2 },
+      { label: "Ex Singapore", icon: Globe2 },
+      { label: "Ex Taiwan", icon: Globe2 },
+      { label: "Ex Middle East", icon: Globe2 },
+    ],
+  },
+  {
+    label: "HELPER TYPE",
+    tags: [
+      { label: "Finished contract", icon: CheckCircle2 },
+      { label: "Transfer", icon: ArrowLeftRight },
+    ],
+  },
+  {
+    label: "LANGUAGE",
+    tags: [
+      { label: "Hokkien", icon: Languages },
+      { label: "Cantonese", icon: Languages },
+      { label: "Mandarin", icon: Languages },
+      { label: "Tamil", icon: Languages },
+      { label: "Punjabi", icon: Languages },
+      { label: "Mizoram", icon: Languages },
+    ],
+  },
+  {
+    label: "RELIGION",
+    tags: [
+      { label: "Buddhist", icon: BookOpen },
+      { label: "Christian", icon: BookOpen },
+      { label: "Muslim", icon: BookOpen },
+    ],
+  },
+  {
+    label: "STATUS",
+    tags: [{ label: "Taken", icon: LockKeyhole }],
+  },
+];
 
 // ── Passport background presets ──────────────────────────────────────────────
 type PassportBgId = PassportBgIdType;
@@ -477,6 +570,20 @@ const MaidProfilePage = () => {
   const [showOtherLanguages, setShowOtherLanguages] = useState(false);
   const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
   const [isBringingToTop, setIsBringingToTop] = useState(false);
+  const [showTagsPanel, setShowTagsPanel] = useState(false);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [isSavingTags, setIsSavingTags] = useState(false);
+
+  useEffect(() => {
+    const storedTags = maid?.skillsPreferences?.profileTags;
+    const tags = Array.isArray(storedTags)
+      ? storedTags.filter((tag): tag is string => typeof tag === "string")
+      : [];
+    if (maid?.status?.trim().toLowerCase() === "taken" && !tags.includes("Taken")) {
+      tags.push("Taken");
+    }
+    setSelectedTags(Array.from(new Set(tags)));
+  }, [maid?.referenceCode, maid?.skillsPreferences?.profileTags, maid?.status]);
 
   useEffect(() => () => {
     if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
@@ -616,6 +723,13 @@ const MaidProfilePage = () => {
     editWindow?.focus();
   };
 
+  const handleOpenManagePhotos = () => {
+    setIsManagePhotosOpen(true);
+    void preloadMaidPhotoVision().catch((error: unknown) => {
+      toast.error(error instanceof Error ? `AI crop preparation failed: ${error.message}` : "AI crop preparation failed");
+    });
+  };
+
   const handleBringToTop = async () => {
     if (!maid || isBringingToTop) return;
     try {
@@ -643,6 +757,47 @@ const MaidProfilePage = () => {
       toast.error(error instanceof Error ? error.message : "Failed to bring maid to top");
     } finally {
       setIsBringingToTop(false);
+    }
+  };
+
+  const toggleTag = (label: string) => {
+    setSelectedTags((current) => (
+      current.includes(label)
+        ? current.filter((tag) => tag !== label)
+        : [...current, label]
+    ));
+  };
+
+  const handleSaveTags = async () => {
+    if (!maid || isSavingTags) return;
+    try {
+      setIsSavingTags(true);
+      const nextStatus = selectedTags.includes("Taken")
+        ? "taken"
+        : maid.status?.trim().toLowerCase() === "taken"
+          ? "available"
+          : maid.status || "available";
+      const payload = {
+        ...maid,
+        status: nextStatus,
+        skillsPreferences: {
+          ...maid.skillsPreferences,
+          profileTags: selectedTags,
+        },
+      };
+      const response = await fetch(`/api/maids/${encodeURIComponent(maid.referenceCode)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
+        body: JSON.stringify(payload),
+      });
+      const data = (await response.json().catch(() => ({}))) as { error?: string; maid?: MaidProfile };
+      if (!response.ok || !data.maid) throw new Error(data.error || "Failed to save tags");
+      setMaid(data.maid);
+      toast.success("Maid tags saved");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to save tags");
+    } finally {
+      setIsSavingTags(false);
     }
   };
 
@@ -796,6 +951,21 @@ const MaidProfilePage = () => {
       next[index] = dataUrl;
       await savePhotos(next);
     } catch (e) { toast.error(e instanceof Error ? e.message : "Failed"); }
+  };
+  const saveCroppedPhotos = async (passportFile: File, fullBodyFile: File) => {
+    try {
+      const [passportDataUrl, fullBodyDataUrl] = await Promise.all([
+        fileToDataUrl(passportFile),
+        fileToDataUrl(fullBodyFile),
+      ]);
+      const next = [...photos];
+      while (next.length < 2) next.push(EMPTY_SLOT);
+      next[0] = passportDataUrl;
+      next[1] = fullBodyDataUrl;
+      await savePhotos(next);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to prepare cropped photos");
+    }
   };
   const replacePhotoAt = (index: number, file?: File) => {
     if (!file || isMediaSaving) return;
@@ -1099,9 +1269,17 @@ const MaidProfilePage = () => {
             <button type="button" onClick={handleOpenEditWindow} className={navLink}>Edit This Maid</button>
             {navSep}
             {navSep}
-            <button type="button" onClick={() => setIsManagePhotosOpen(true)} className={navLink}>Manage Photos</button>
+            <button type="button" onClick={handleOpenManagePhotos} className={navLink}>Manage Photos</button>
             {navSep}
             <button type="button" onClick={() => setIsVideoModalOpen(true)} className={navLink}>YouTube Video</button>
+            {navSep}
+            <button
+              type="button"
+              onClick={() => setShowTagsPanel((current) => !current)}
+              className={`${navLink} ${showTagsPanel ? "text-blue-700" : ""}`}
+            >
+              Tags
+            </button>
             {navSep}
             <button
               type="button"
@@ -1112,6 +1290,60 @@ const MaidProfilePage = () => {
             </button>
           </div>
         </div>
+
+        {showTagsPanel && (
+          <div className="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3">
+              <p className="font-bold text-emerald-700">Make this maid stand out</p>
+              <p className="mt-1 text-sm text-slate-700">
+                Tick tags that apply — saved tags help agencies search and promote this profile.
+              </p>
+            </div>
+
+            <div className="space-y-5">
+              {MAID_TAG_GROUPS.map((group) => (
+                <div key={group.label}>
+                  <p className="mb-2 text-xs font-bold uppercase tracking-widest text-slate-500">
+                    {group.label}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {group.tags.map((tag) => {
+                      const Icon = tag.icon;
+                      const active = selectedTags.includes(tag.label);
+                      return (
+                        <button
+                          key={tag.label}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => toggleTag(tag.label)}
+                          className={`inline-flex items-center gap-2 rounded-full border px-3 py-2 text-sm font-semibold transition ${
+                            active
+                              ? "border-emerald-500 bg-emerald-100 text-emerald-800"
+                              : "border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-white"
+                          }`}
+                        >
+                          <Icon className={`h-4 w-4 ${active ? "text-emerald-600" : "text-slate-500"}`} />
+                          {tag.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-5 flex justify-end">
+              <Button
+                type="button"
+                onClick={() => void handleSaveTags()}
+                disabled={isSavingTags}
+                className="bg-emerald-600 text-white hover:bg-emerald-700"
+              >
+                {isSavingTags ? "Saving…" : "Save tags"}
+              </Button>
+            </div>
+          </div>
+        )}
 
         {/* ── Profile media and contact ── */}
         <div className="mb-6 grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1.6fr)_minmax(300px,1fr)]">
@@ -1652,7 +1884,7 @@ const MaidProfilePage = () => {
                         </span>
                         <input type="file" accept="image/*" className="sr-only" disabled={isMediaSaving} onChange={(e) => { const file = e.target.files?.[0]; e.currentTarget.value = ""; replacePhotoAt(0, file); }} />
                       </label>
-                      <span className="text-[11px] font-medium text-slate-500">100 × 125 px · JPG/PNG</span>
+                      <span className="text-[11px] font-medium text-slate-500">240 × 300 px · JPG/PNG</span>
                       {selectedPassportBg ? (
                         <span className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 text-[10px] font-bold text-sky-800">
                           <Eye className="h-3 w-3" /> {PASSPORT_BACKGROUNDS.find((item) => item.id === selectedPassportBg)?.label} preview
@@ -1899,15 +2131,16 @@ const MaidProfilePage = () => {
 
       <MaidPhotoCropDialog
         file={photoCropRequest?.file ?? null}
-        aspectRatio={photoCropRequest?.index === 1 ? 240 / 400 : 240 / 300}
-        outputWidth={240}
-        outputHeight={photoCropRequest?.index === 1 ? 400 : 300}
-        title={photoCropRequest?.index === 1 ? "full-body photo" : "passport photo"}
+        manualSlot={photoCropRequest?.index ?? 0}
         onCancel={() => setPhotoCropRequest(null)}
-        onSave={(croppedFile) => {
+        onSave={(passportFile, fullBodyFile) => {
           const request = photoCropRequest;
           setPhotoCropRequest(null);
-          if (request) void saveCroppedPhoto(request.index, croppedFile);
+          if (request) void saveCroppedPhotos(passportFile, fullBodyFile);
+        }}
+        onManualUpload={(originalFile, slot) => {
+          setPhotoCropRequest(null);
+          void saveCroppedPhoto(slot, originalFile);
         }}
       />
 

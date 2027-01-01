@@ -124,6 +124,7 @@ const DarjeelingMaidsPage = lazyRoute(() => import("./ClientPage/DarjeelingMaids
 const Enquiry2 = lazyRoute(() => import("./ClientPage/Enquiry"));
 const ServiceDetail = lazyRoute(() => import("./ClientPage/ServiceDetails"));
 const FaqPage = lazyRoute(() => import("./ClientPage/FAQPage"));
+const MaidHiringGuide = lazyRoute(() => import("@/pages/MaidHiringGuide"));
 const AgencyPortal = lazyRoute(() => import("./ClientPage/AgencyPortal"));
 const ClientPortalLayout = lazyRoute(() => import("@/ClientPage/ClientPortalLayout"));
 const PublicAiReceptionist = lazyRoute(() => import("@/components/ai/PublicAiReceptionist"));
@@ -494,6 +495,7 @@ const App = () => {
             <Route path="*" element={withRouteLoader(<NotFound />)} />
             <Route path="/about" element={withRouteLoader(<AboutUs />)} />
             <Route path="/darjeeling-maids-singapore" element={withRouteLoader(<DarjeelingMaidsPage />)} />
+            <Route path="/maid-hiring-guide" element={withRouteLoader(<MaidHiringGuide />)} />
             <Route path="/enquiry2" element={withRouteLoader(<Enquiry2 />)} />
             <Route path="/services/:slug" element={withRouteLoader(<ServiceDetail />)} />
             <Route path="/employer/new" element={<Navigate to="/agencyadmin/employment-contracts/new" replace />} />

@@ -19,4 +19,21 @@ describe("SEO metadata", () => {
       );
     });
   });
+
+  it("indexes the helper hiring guide with a canonical public URL", async () => {
+    render(
+      <MemoryRouter initialEntries={["/maid-hiring-guide"]}>
+        <SeoMetadata />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(document.title).toBe(
+        "Domestic Helper Hiring Guide Singapore | AT The Agency",
+      );
+    });
+    expect(document.head.querySelector('meta[name="robots"]')?.getAttribute("content")).toBe("index, follow");
+    expect(document.head.querySelector('link[rel="canonical"]')?.getAttribute("href"))
+      .toBe("https://rinzinagency.com/maid-hiring-guide/");
+  });
 });

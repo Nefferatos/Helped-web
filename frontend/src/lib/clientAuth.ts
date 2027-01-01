@@ -1,5 +1,6 @@
 import { supabase } from "@/lib/supabaseClient";
 import { clearAuthenticatedMaidPhotoCache } from "@/lib/authenticatedMaidPhotos";
+import { hasCompactJwtSegments } from "../../../shared/authToken";
 
 export interface ClientUser {
   id: number;
@@ -55,6 +56,13 @@ export const refreshClientToken = async () => {
   }
 
   const nextToken = data.session?.access_token || null;
+  if (nextToken && !hasCompactJwtSegments(nextToken)) {
+    saveClientAuth(null, null);
+    const { error: signOutError } = await supabase.auth.signOut({ scope: "local" });
+    if (signOutError) throw signOutError;
+    return null;
+  }
+
   if (clientAccessTokenCache !== nextToken) clearAuthenticatedMaidPhotoCache();
   clientAccessTokenCache = nextToken;
   return clientAccessTokenCache;

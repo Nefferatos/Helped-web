@@ -10,11 +10,15 @@ import {
   Lock,
   User,
   ChevronRight,
+  Volume2,
+  VolumeX,
+  Square,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { callAiAgent } from "@/lib/aiAgents";
 import { getClientToken } from "@/lib/clientAuth";
+import { useBrowserChatVoice } from "@/hooks/useBrowserChatVoice";
 
 /* ── Maid card types ───────────────────────────────────────────────────────── */
 
@@ -190,6 +194,8 @@ const PROMPTS = [
   "Find a helper with childcare experience",
   "Do you have helpers with elderly care experience?",
 ];
+const RECEPTIONIST_GREETING = "Hi there! Ask me anything about hiring a helper, our services, or fees. I'll get you the right information fast.";
+const RECEPTIONIST_VOICE_KEY = "helped:chat-voice:receptionist";
 
 const normalizePath = (path: string) => path.replace(/\/+$/, "") || "/";
 
@@ -324,8 +330,10 @@ export default function PublicAiReceptionist() {
   const isLoggedIn = Boolean(getClientToken());
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [openFaq, setOpenFaq] = useState<string | null>(null);
+  const voice = useBrowserChatVoice(RECEPTIONIST_VOICE_KEY);
 
   const closePanel = () => {
+    voice.stop();
     setIsClosing(true);
     setShowClearConfirm(false);
     setMessage("");
@@ -386,16 +394,12 @@ export default function PublicAiReceptionist() {
         maids: payload.featuredMaids?.length ? payload.featuredMaids : undefined,
       };
       setMessages((prev) => [...prev, assistantMsg]);
+      voice.speak(assistantMsg.text);
       if (result.conversationId) setConversationId(result.conversationId);
     } catch {
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          text: "The AI receptionist is temporarily unavailable. Please try again in a moment or contact us directly.",
-          timestamp: new Date(),
-        },
-      ]);
+      const assistantText = "The AI receptionist is temporarily unavailable. Please try again in a moment or contact us directly.";
+      setMessages((prev) => [...prev, { role: "assistant", text: assistantText, timestamp: new Date() }]);
+      voice.speak(assistantText);
     } finally {
       setLoading(false);
     }
@@ -409,9 +413,19 @@ export default function PublicAiReceptionist() {
   };
 
   const clearChat = () => {
+    voice.stop();
     setMessages([]);
     setConversationId(undefined);
     setShowClearConfirm(false);
+    if (voice.enabled) voice.speak(RECEPTIONIST_GREETING);
+  };
+
+  const toggleVoice = () => {
+    const nextEnabled = voice.toggle();
+    if (nextEnabled) {
+      const latestAssistantMessage = [...messages].reverse().find((item) => item.role === "assistant");
+      voice.speak(latestAssistantMessage?.text || RECEPTIONIST_GREETING, true);
+    }
   };
 
   const hasConversation = messages.length > 0;
@@ -661,6 +675,27 @@ export default function PublicAiReceptionist() {
               </div>
 
               <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={toggleVoice}
+                  aria-label={voice.enabled ? "Mute spoken replies" : "Enable spoken replies"}
+                  title={voice.enabled ? "Mute spoken replies" : "Enable spoken replies"}
+                  className="flex h-8 w-8 items-center justify-center rounded-xl transition-colors hover:bg-white/10"
+                  style={{ color: voice.enabled ? "#FCD34D" : "rgba(255,255,255,0.55)" }}
+                >
+                  {voice.enabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+                </button>
+                {voice.isSpeaking && (
+                  <button
+                    type="button"
+                    onClick={voice.stop}
+                    aria-label="Stop speaking"
+                    title="Stop speaking"
+                    className="flex h-8 w-8 items-center justify-center rounded-xl text-white transition-colors hover:bg-white/10"
+                  >
+                    <Square className="h-3 w-3" />
+                  </button>
+                )}
                 {hasConversation && (
                   <button
                     onClick={() => setShowClearConfirm((v) => !v)}
@@ -743,7 +778,7 @@ export default function PublicAiReceptionist() {
                             {faq.link && (
                               <Link
                                 to={faq.link.to}
-                                onClick={() => setOpen(false)}
+                                onClick={closePanel}
                                 className="mt-2.5 inline-flex items-center gap-1 text-[11.5px] font-semibold transition-opacity hover:opacity-75"
                                 style={{ color: "#0E4E5E" }}
                               >
@@ -779,7 +814,7 @@ export default function PublicAiReceptionist() {
                     to="/employer-login"
                     className="flex w-full items-center justify-center gap-2 rounded-lg py-2.5 text-[13px] font-semibold transition-opacity hover:opacity-90"
                     style={{ background: "rgba(252,211,77,0.15)", border: "1px solid rgba(252,211,77,0.35)", color: "#FCD34D" }}
-                    onClick={() => setOpen(false)}
+                    onClick={closePanel}
                   >
                     <User className="h-3.5 w-3.5" />
                     Log in to chat with AI
@@ -992,6 +1027,7 @@ export default function PublicAiReceptionist() {
                       )}
                     </div>
                   ))}
+                  {voice.error && <p role="status" className="px-1 text-xs text-amber-700">{voice.error}</p>}
 
                   {/* Typing indicator */}
                   {loading && (
@@ -1154,7 +1190,7 @@ export default function PublicAiReceptionist() {
 
         {/* ── FAB — morphs into panel on open, reappears on close ── */}
         <button
-          onClick={() => { setOpen(true); setShowClearConfirm(false); }}
+          onClick={() => { setOpen(true); setShowClearConfirm(false); if (voice.enabled) voice.speak(RECEPTIONIST_GREETING); }}
           aria-label="Open AI Receptionist"
           disabled={open || isClosing}
           className={`air-fab relative flex h-16 w-16 items-center justify-center rounded-full border-2 ${!open && !isClosing ? "air-fab-pulse" : ""}`}

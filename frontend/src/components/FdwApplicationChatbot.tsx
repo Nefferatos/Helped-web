@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ChevronRight, House, Loader2, Send, ShieldCheck, UsersRound } from "lucide-react";
+import { ChevronRight, House, Loader2, Send, ShieldCheck, Square, UsersRound, Volume2, VolumeX } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { createFdwConversationId, sendFdwChatMessage } from "@/lib/fdwChatbot";
 import { submitMaidReferral } from "@/lib/ats";
+import type { useBrowserChatVoice } from "@/hooks/useBrowserChatVoice";
 import referralRobotAvatar from "@/ClientPage/assets/Ai Robot Vector Art.gif";
 
 type ChatMessage = { id: string; role: "user" | "assistant"; content: string };
@@ -19,10 +20,12 @@ type FriendReferral = {
 type Step = "referrer-name" | "referrer-phone" | "friend-name" | "friend-phone" | "nationality" | "relationship" | "consent" | "done";
 
 const initialReferral = (): FriendReferral => ({ referrerName: "", referrerPhone: "", maidName: "", maidPhone: "", maidNationality: "", relationship: "", notes: "" });
+export const FDW_ASSISTANT_GREETING = "Hi! I can answer questions about the FDW application and documents. You can also use the button below to refer a friend.";
+type BrowserChatVoice = ReturnType<typeof useBrowserChatVoice>;
 
-const FdwApplicationChatbot = ({ applicantName = "", applicantPhone = "" }: { applicantName?: string; applicantPhone?: string }) => {
+const FdwApplicationChatbot = ({ applicantName = "", applicantPhone = "", voice }: { applicantName?: string; applicantPhone?: string; voice: BrowserChatVoice }) => {
   const [messages, setMessages] = useState<ChatMessage[]>([
-    { id: "welcome", role: "assistant", content: "Hi! I can answer questions about the FDW application and documents. You can also use the button below to refer a friend." },
+    { id: "welcome", role: "assistant", content: FDW_ASSISTANT_GREETING },
   ]);
   const [input, setInput] = useState("");
   const [thinking, setThinking] = useState(false);
@@ -35,7 +38,15 @@ const FdwApplicationChatbot = ({ applicantName = "", applicantPhone = "" }: { ap
     messagesRef.current?.scrollTo({ top: messagesRef.current.scrollHeight, behavior: "smooth" });
   }, [messages, thinking]);
 
-  const assistantMessage = (content: string) => setMessages((current) => [...current, { id: `assistant-${Date.now()}`, role: "assistant", content }]);
+  const assistantMessage = (content: string) => {
+    setMessages((current) => [...current, { id: `assistant-${Date.now()}`, role: "assistant", content }]);
+    voice.speak(content);
+  };
+
+  const toggleVoice = () => {
+    const nextEnabled = voice.toggle();
+    if (nextEnabled) voice.speak(FDW_ASSISTANT_GREETING, true);
+  };
 
   const startFriendReferral = (displayMessage = "I have a friend to refer", appendMessage = true) => {
     const details = { ...initialReferral(), referrerName: applicantName.trim(), referrerPhone: applicantPhone.trim() };
@@ -124,6 +135,7 @@ const FdwApplicationChatbot = ({ applicantName = "", applicantPhone = "" }: { ap
             <p className={`max-w-[88%] whitespace-pre-wrap rounded-[1.5rem] px-4 py-3.5 text-[15px] leading-6 shadow-sm sm:px-5 sm:py-4 sm:text-base ${message.role === "user" ? "rounded-br-md bg-gradient-to-br from-emerald-600 to-emerald-700 text-white" : "rounded-bl-md bg-gradient-to-br from-emerald-50 to-emerald-100/80 text-slate-900"}`}>{message.content}</p>
           </div>
         ))}
+        {voice.error && <p role="status" className="px-1 text-xs text-amber-700">{voice.error}</p>}
         {!step && <div className="referral-message-in ml-[3.5rem] sm:ml-[4.25rem]"><button type="button" onClick={() => startFriendReferral()} disabled={thinking} className="group inline-flex w-fit max-w-full items-center gap-2 rounded-full border border-emerald-300 bg-white/90 px-3 py-2.5 text-sm font-semibold text-emerald-800 shadow-sm transition hover:border-emerald-500 hover:bg-emerald-50 disabled:opacity-50 sm:gap-2.5 sm:px-3.5"><UsersRound className="h-5 w-5 shrink-0 fill-emerald-600 text-emerald-700" /><span className="whitespace-nowrap">I have a friend to refer</span><ChevronRight className="h-4 w-4 shrink-0 transition-transform group-hover:translate-x-0.5" /></button></div>}
         {thinking && <p className="px-1 text-xs text-slate-500">Assistant is replying…</p>}
       </div>
@@ -132,7 +144,16 @@ const FdwApplicationChatbot = ({ applicantName = "", applicantPhone = "" }: { ap
           <Input value={input} onChange={(event) => setInput(event.target.value)} maxLength={1200} placeholder={step === "consent" ? "Reply yes to confirm permission, or no to cancel" : step ? "Type your answer" : "Ask about requirements..."} aria-label="Ask the applicant assistant" disabled={thinking || step === "done"} className="h-12 min-w-0 flex-1 border-0 bg-transparent px-0 text-sm shadow-none focus-visible:ring-0 sm:text-base" />
           <Button type="submit" size="icon" aria-label="Send message" disabled={thinking || !input.trim() || step === "done"} className="h-12 w-12 shrink-0 rounded-full bg-gradient-to-br from-emerald-500 to-emerald-600 text-white shadow-md hover:from-emerald-600 hover:to-emerald-700 disabled:opacity-50 sm:h-14 sm:w-14">{thinking ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}</Button>
         </form>
-        <div className="flex flex-nowrap items-center justify-center gap-2 pt-3 text-[11px] font-medium text-slate-500 sm:gap-3 sm:text-xs"><span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap"><ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />Your information is secure</span><span className="h-5 w-px shrink-0 bg-slate-300" /><span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-emerald-700"><House className="h-4 w-4 shrink-0 fill-emerald-600" />At The Agency</span></div>
+        <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 pt-3 text-[11px] font-medium text-slate-500 sm:gap-3 sm:text-xs">
+          <Button type="button" variant="ghost" size="sm" aria-label={voice.enabled ? "Mute spoken replies" : "Enable spoken replies"} onClick={toggleVoice} className="h-7 px-2 text-[11px] text-emerald-800">
+            {voice.enabled ? <Volume2 className="mr-1 h-3.5 w-3.5" /> : <VolumeX className="mr-1 h-3.5 w-3.5" />}
+            Voice {voice.enabled ? "on" : "off"}
+          </Button>
+          {voice.isSpeaking && <Button type="button" variant="ghost" size="icon" aria-label="Stop speaking" onClick={voice.stop} className="h-7 w-7 text-emerald-800"><Square className="h-3 w-3" /></Button>}
+          <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap"><ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />Your information is secure</span>
+          <span className="h-5 w-px shrink-0 bg-slate-300" />
+          <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-emerald-700"><House className="h-4 w-4 shrink-0 fill-emerald-600" />At The Agency</span>
+        </div>
       </div>
     </div>
   );

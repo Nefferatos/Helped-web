@@ -23,6 +23,66 @@ const pages = [
     copy: "Compare available helpers by nationality, experience and household-care skills. AT The Agency supports Singapore families through selection, placement and after-placement care.",
   },
   {
+    path: "/maid-hiring-guide",
+    title: "Domestic Helper Hiring Guide Singapore | AT The Agency",
+    description: "Compare new, transfer and ex-Singapore helpers, learn what to check in profiles and prepare questions before choosing a domestic helper in Singapore.",
+    heading: "A practical guide to choosing a domestic helper",
+    copy: "Compare a household's needs with each candidate's recorded experience and current circumstances. This guide explains common placement categories and questions to ask; it is not a substitute for checking current Ministry of Manpower requirements.",
+    sections: [
+      {
+        heading: "Compare placement categories",
+        paragraphs: [
+          "These labels describe a candidate's current or previous location, not her personality, ability or suitability. Review the individual profile and confirm details with the agency.",
+        ],
+        table: {
+          headers: ["Factor", "New or fresh", "Transfer", "Ex-Singapore"],
+          rows: [
+            ["Current location", "Outside Singapore", "In Singapore", "Outside Singapore"],
+            ["Experience to review", "Overseas work and references", "Recent duties and reason for transfer", "Previous Singapore work and references"],
+            ["What to plan for", "Arrival and household orientation", "Transfer steps and current eligibility", "Return placement steps and updated availability"],
+          ],
+        },
+      },
+      {
+        heading: "Questions to ask when comparing profiles",
+        items: [
+          "Which duties and care responsibilities has the candidate actually performed?",
+          "What languages does the profile record, and how would you communicate day to day?",
+          "What are the candidate's expectations, availability and preferred working arrangements?",
+          "Which details or references should the agency confirm before an interview?",
+        ],
+      },
+      {
+        heading: "A considered selection process",
+        orderedItems: [
+          "Write down the household duties, schedule and care needs.",
+          "Shortlist profiles using recorded experience and skills relevant to those needs.",
+          "Ask the agency to confirm current availability and any important profile details.",
+          "Discuss expectations directly during an interview and leave time for questions.",
+          "Before deciding, review the written terms and confirm current official requirements.",
+        ],
+      },
+    ],
+    faq: [
+      {
+        question: "How do I choose between a new, transfer or ex-Singapore helper?",
+        answer: "Start with the duties and care needs in your household. Compare each candidate's recorded experience, skills, communication preferences and current circumstances. The category alone does not determine suitability.",
+      },
+      {
+        question: "Does a transfer helper always start sooner?",
+        answer: "Not necessarily. Timing depends on the individual case, current eligibility, approvals and arrangements. Confirm the latest requirements and expected steps with the agency before making plans.",
+      },
+      {
+        question: "Does a profile guarantee that a helper is available?",
+        answer: "No. Profile details and availability can change. Ask the agency to confirm current availability and verify any important experience or reference before deciding.",
+      },
+      {
+        question: "What should I ask before arranging an interview?",
+        answer: "Explain the duties, schedule and care needs clearly. Ask about relevant experience, communication, expectations and any training needs, then confirm the interview time and format with the agency.",
+      },
+    ],
+  },
+  {
     path: "/darjeeling-maids-singapore",
     title: "Darjeeling Maid Agency Singapore | AT The Agency",
     description: "Looking for a Darjeeling or North East Indian domestic helper in Singapore? Ask AT The Agency about profiles from Darjeeling, Sikkim, Manipur, Mizoram, Arunachal Pradesh and Assam.",
@@ -108,6 +168,7 @@ const navigation = `
   <nav aria-label="Public website pages">
     <a href="/">Home</a>
     <a href="/search-maids/">Search Maids</a>
+    <a href="/maid-hiring-guide/">Hiring Guide</a>
     <a href="/darjeeling-maids-singapore/">Darjeeling &amp; Indian Helpers</a>
     <a href="/services/housekeeping/">Housekeeping</a>
     <a href="/services/elderly-care/">Elderly Care</a>
@@ -118,20 +179,24 @@ const navigation = `
     <a href="/enquiry2/">Enquire</a>
   </nav>`;
 
-// Keep the route-specific HTML available to crawlers and screen readers without
-// flashing the unstyled snapshot while the React application is starting.
+// The snapshot is a visible, useful fallback until the React route loads and
+// remains usable for visitors who do not run client-side JavaScript.
 const snapshotStyles = `<style id="seo-snapshot-styles">
   .seo-snapshot {
-    position: absolute !important;
-    width: 1px !important;
-    height: 1px !important;
-    padding: 0 !important;
-    margin: -1px !important;
-    overflow: hidden !important;
-    clip: rect(0, 0, 0, 0) !important;
-    white-space: nowrap !important;
-    border: 0 !important;
+    max-width: 72rem;
+    margin: 0 auto;
+    padding: 2rem 1.25rem;
+    color: #0f172a;
+    font: 16px/1.65 system-ui, sans-serif;
   }
+  .seo-snapshot h1 { margin: 0 0 1rem; font-size: clamp(2rem, 5vw, 3rem); line-height: 1.15; }
+  .seo-snapshot h2 { margin: 2rem 0 0.75rem; font-size: 1.5rem; line-height: 1.3; }
+  .seo-snapshot p { max-width: 68ch; }
+  .seo-snapshot a { color: #0e4e5e; text-decoration: underline; text-underline-offset: 0.2em; }
+  .seo-snapshot nav { display: flex; flex-wrap: wrap; gap: 0.75rem 1.25rem; margin-top: 2rem; }
+  .seo-snapshot img { max-width: 100%; height: auto; }
+  .seo-snapshot table { width: 100%; border-collapse: collapse; text-align: left; }
+  .seo-snapshot th, .seo-snapshot td { border: 1px solid #cbd5e1; padding: 0.75rem; vertical-align: top; }
 </style>`;
 
 for (const page of pages) {
@@ -140,7 +205,20 @@ for (const page of pages) {
   const image = page.image
     ? `<figure><img src="${escapeHtml(page.image)}" alt="${escapeHtml(page.imageAlt)}" width="500" height="500" /><figcaption>Illustrative portrait; candidate backgrounds and experience vary by profile.</figcaption></figure>`
     : "";
-  const content = `<main class="seo-snapshot"><h1>${escapeHtml(page.heading)}</h1><p>${escapeHtml(page.copy)}</p>${image}${navigation}</main>`;
+  const sections = (page.sections ?? []).map((section) => {
+    const paragraphs = (section.paragraphs ?? []).map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join("");
+    const list = (items, tag) => items?.length
+      ? `<${tag}>${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</${tag}>`
+      : "";
+    const table = section.table
+      ? `<table><thead><tr>${section.table.headers.map((cell) => `<th>${escapeHtml(cell)}</th>`).join("")}</tr></thead><tbody>${section.table.rows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table>`
+      : "";
+    return `<section><h2>${escapeHtml(section.heading)}</h2>${paragraphs}${list(section.items, "ul")}${list(section.orderedItems, "ol")}${table}</section>`;
+  }).join("");
+  const faqContent = (page.faq ?? []).length
+    ? `<section><h2>Frequently asked questions</h2>${page.faq.map((item) => `<article><h3>${escapeHtml(item.question)}</h3><p>${escapeHtml(item.answer)}</p></article>`).join("")}</section>`
+    : "";
+  const content = `<main class="seo-snapshot"><h1>${escapeHtml(page.heading)}</h1><p>${escapeHtml(page.copy)}</p>${image}${sections}${faqContent}${navigation}</main>`;
   const webpageSchema = JSON.stringify({
     "@context": "https://schema.org",
     "@type": "WebPage",
@@ -158,6 +236,17 @@ for (const page of pages) {
     isPartOf: { "@id": "https://rinzinagency.com/#website" },
     about: { "@id": "https://rinzinagency.com/#agency" },
   }).replaceAll("<", "\\u003c");
+  const faqSchema = (page.faq ?? []).length
+    ? `<script type="application/ld+json">${JSON.stringify({
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        mainEntity: page.faq.map((item) => ({
+          "@type": "Question",
+          name: item.question,
+          acceptedAnswer: { "@type": "Answer", text: item.answer },
+        })),
+      }).replaceAll("<", "\\u003c")}</script>`
+    : "";
   let html = template
     .replace(/<title>.*?<\/title>/s, `<title>${escapeHtml(page.documentTitle ?? page.title)}</title>`)
     .replace(/(<meta\s+name="description"\s+content=")[^"]*("\s*\/?>)/s, `$1${escapeHtml(page.description)}$2`)
@@ -173,7 +262,7 @@ for (const page of pages) {
     .replace(/(<meta\s+name="twitter:image"\s+content=")[^"]*("\s*\/?>)/s, `$1${escapeHtml(page.image ? `https://rinzinagency.com${page.image}` : "https://rinzinagency.com/favicon.png")}$2`)
     .replace(/(<meta\s+name="twitter:image:alt"\s+content=")[^"]*("\s*\/?>)/s, `$1${escapeHtml(page.imageAlt ?? "AT The Agency brand emblem")}$2`)
     .replace(/(<link\s+rel="canonical"\s+href=")[^"]*("\s*\/?>)/s, `$1${canonical}$2`)
-    .replace("</head>", `<script type="application/ld+json">${webpageSchema}</script>\n${snapshotStyles}\n</head>`)
+    .replace("</head>", `<script type="application/ld+json">${webpageSchema}</script>\n${faqSchema}\n${snapshotStyles}\n</head>`)
     .replace('<div id="root"></div>', `<div id="root">${content}</div>`);
 
   const outputPath = page.path === "/"
@@ -182,5 +271,19 @@ for (const page of pages) {
   await mkdir(dirname(outputPath), { recursive: true });
   await writeFile(outputPath, html, "utf8");
 }
+
+const sitemapXml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${pages.map((page) => {
+  const canonicalPath = page.path === "/" ? "/" : `${page.path}/`;
+  const imageEntry = page.image
+    ? `\n    <image:image><image:loc>https://rinzinagency.com${escapeHtml(page.image)}</image:loc><image:title>${escapeHtml(page.title)}</image:title><image:caption>${escapeHtml(page.imageAlt ?? page.title)}</image:caption></image:image>`
+    : "";
+  return `  <url>\n    <loc>https://rinzinagency.com${canonicalPath}</loc>${imageEntry}\n  </url>`;
+}).join("\n")}\n</urlset>\n`;
+await writeFile(join(distDir, "sitemap.xml"), sitemapXml, "utf8");
+await writeFile(
+  join(distDir, "sitemap.txt"),
+  `${pages.map((page) => `https://rinzinagency.com${page.path === "/" ? "/" : `${page.path}/`}`).join("\n")}\n`,
+  "utf8",
+);
 
 console.log(`Generated ${pages.length} crawlable public route snapshots.`);

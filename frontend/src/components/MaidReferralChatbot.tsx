@@ -1,12 +1,24 @@
 import { useState } from "react";
 import { MessageCircle, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import FdwApplicationChatbot from "@/components/FdwApplicationChatbot";
+import FdwApplicationChatbot, { FDW_ASSISTANT_GREETING } from "@/components/FdwApplicationChatbot";
+import { useBrowserChatVoice } from "@/hooks/useBrowserChatVoice";
 import referralRobotAvatar from "@/ClientPage/assets/Ai Robot Vector Art.gif";
 
 /** Floating referral assistant. FDW application intake remains on the full form. */
 const MaidReferralChatbot = ({ applicantName, applicantPhone }: { applicantName?: string; applicantPhone?: string }) => {
   const [open, setOpen] = useState(false);
+  const voice = useBrowserChatVoice("helped:chat-voice:fdw");
+
+  const toggleOpen = () => {
+    if (open) {
+      voice.stop();
+      setOpen(false);
+      return;
+    }
+    setOpen(true);
+    voice.speak(FDW_ASSISTANT_GREETING);
+  };
 
   return (
     <div className="fixed bottom-5 right-4 z-[70] flex flex-col items-end gap-3 sm:bottom-7 sm:right-7">
@@ -28,12 +40,12 @@ const MaidReferralChatbot = ({ applicantName, applicantPhone }: { applicantName?
               <p className="mt-1 text-xs text-emerald-50">FDW application help</p>
             </div>
             <span aria-hidden="true" className="relative z-10 h-9 w-px bg-white/40" />
-            <Button type="button" variant="ghost" size="icon" onClick={() => setOpen(false)} aria-label="Close applicant assistant" className="relative z-10 h-9 w-9 shrink-0 rounded-full text-white hover:bg-white/15 hover:text-white">
+            <Button type="button" variant="ghost" size="icon" onClick={toggleOpen} aria-label="Close applicant assistant" className="relative z-10 h-9 w-9 shrink-0 rounded-full text-white hover:bg-white/15 hover:text-white">
               <X className="h-5 w-5" />
             </Button>
           </header>
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[radial-gradient(ellipse_at_85%_100%,rgba(110,231,183,0.16),transparent_45%),linear-gradient(180deg,#ffffff_0%,#fbfefd_100%)]">
-            <FdwApplicationChatbot applicantName={applicantName} applicantPhone={applicantPhone} />
+            <FdwApplicationChatbot applicantName={applicantName} applicantPhone={applicantPhone} voice={voice} />
           </div>
         </section>
       )}
@@ -41,7 +53,7 @@ const MaidReferralChatbot = ({ applicantName, applicantPhone }: { applicantName?
         type="button"
         aria-label={open ? "Close applicant assistant" : "Open applicant assistant"}
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={toggleOpen}
         className="relative h-14 w-14 overflow-visible rounded-full border-[3px] border-white bg-emerald-100 p-0 shadow-[0_10px_28px_rgba(6,95,70,0.3)] transition-transform hover:scale-105 hover:bg-emerald-100 sm:h-16 sm:w-16"
       >
         <span aria-hidden="true" className="absolute -inset-1 rounded-full border-2 border-emerald-400/60" />

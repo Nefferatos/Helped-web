@@ -42,6 +42,7 @@ const text = (value: unknown) => (typeof value === "string" ? value : "");
 const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
 const lower = (value: unknown) => text(value).toLowerCase();
 const list = <T>(value: T[] | undefined) => (Array.isArray(value) ? value : []);
+const maidIsAvailable = (maid: Record<string, unknown>) => lower(maid.status).trim() === "available";
 
 const includesAny = (source: unknown, needles: string[]) => {
   const value = JSON.stringify(source ?? {}).toLowerCase();
@@ -49,7 +50,7 @@ const includesAny = (source: unknown, needles: string[]) => {
 };
 
 const maidTier = (m: Record<string, unknown>) =>
-  lower(m.status).includes("available") ? 0 :
+  maidIsAvailable(m) ? 0 :
   lower(m.type).includes("transfer") ? 1 : 2;
 
 type SkillKey = "elderlycare" | "childcare" | "cooking" | "disabled" | "general" | "pet";
@@ -65,7 +66,7 @@ const SKILL_PATTERNS: Record<SkillKey, string[]> = {
 
 const MAID_ORIGIN_PATTERNS: Record<string, string[]> = {
   darjeeling: ["darjeeling"],
-  manipur: ["manipur"],
+  manipur: ["manipur", "manipuri"],
   sikkim: ["sikkim"],
   mizoram: ["mizoram"],
   "arunachal pradesh": ["arunachal pradesh", "arunachal"],
@@ -73,16 +74,26 @@ const MAID_ORIGIN_PATTERNS: Record<string, string[]> = {
   punjabi: ["punjabi", "punjab"],
 };
 
+const MAID_NATIONALITY_PATTERNS: Record<string, string[]> = {
+  filipino: ["filipino", "filipina", "philippines"],
+  indonesian: ["indonesian", "indonesia"],
+  myanmar: ["myanmar", "burmese"],
+  indian: ["indian"],
+  nepali: ["nepali", "nepalese"],
+  "sri lankan": ["sri lankan", "srilankan"],
+  bangladeshi: ["bangladeshi", "bangladesh"],
+};
+
 // Short terms used by the agency's profile reference codes (for example,
 // IND-DAR-SAR-9048). Manage Maid Profiles searches names and reference codes.
-const MAID_PORTAL_SEARCH_TERMS: Record<string, string> = {
-  darjeeling: "dar",
-  manipur: "man",
-  sikkim: "sik",
-  mizoram: "miz",
-  "arunachal pradesh": "aru",
-  assam: "ass",
-  punjabi: "pun",
+const MAID_REFERENCE_CODE_TOKENS: Record<string, string[]> = {
+  darjeeling: ["dar"],
+  manipur: ["man", "mp"],
+  sikkim: ["sik"],
+  mizoram: ["miz"],
+  "arunachal pradesh": ["aru"],
+  assam: ["ass"],
+  punjabi: ["pun"],
 };
 
 const getMaidOrigin = (maid: Record<string, unknown>) => {
@@ -100,9 +111,27 @@ const getMaidOrigin = (maid: Record<string, unknown>) => {
     .join(" ");
 };
 
+const maidMatchesOrigin = (maid: Record<string, unknown>, origin: string) => {
+  const aliases = MAID_ORIGIN_PATTERNS[origin] ?? [origin];
+  if (aliases.some((alias) => getMaidOrigin(maid).includes(alias))) return true;
+
+  const referenceTokens = MAID_REFERENCE_CODE_TOKENS[origin];
+  const maidTokens = text(maid.referenceCode).toLowerCase().split(/[^a-z0-9]+/);
+  return Boolean(referenceTokens?.some((token) => maidTokens.includes(token)));
+};
+
+const findMaidNationality = (query: string) =>
+  Object.entries(MAID_NATIONALITY_PATTERNS).find(([, aliases]) =>
+    aliases.some((alias) => query.includes(alias)),
+  )?.[0];
+
+const maidMatchesNationality = (maid: Record<string, unknown>, nationality: string) =>
+  (MAID_NATIONALITY_PATTERNS[nationality] ?? [nationality])
+    .some((alias) => lower(maid.nationality).includes(alias));
+
 /** Answer simple roster counts using the same visibility and text-search
- * semantics as Manage Maid Profiles. Explicit birthplace/category questions
- * use the corresponding structured fields instead. */
+ * semantics as Manage Maid Profiles. Origin filters use recorded birthplace,
+ * agency category, and exact reference-code tokens rather than name substrings. */
 export const answerAgencyMaidCountQuestion = (
   maids: Array<Record<string, unknown>>,
   agencyId: number,
@@ -111,58 +140,58 @@ export const answerAgencyMaidCountQuestion = (
   if (!/\b(?:how many|count|number of|total)\b/i.test(query)) return null;
   const raw = query.toLowerCase();
   const normalized = raw.replace(/\bdazzling\b|\bdarling\b/g, "darjeeling");
-  const origin = Object.entries(MAID_ORIGIN_PATTERNS).find(([, aliases]) =>
-    aliases.some((alias) => normalized.includes(alias)),
+  const findOrigin = (value: string) => Object.entries(MAID_ORIGIN_PATTERNS).find(([, aliases]) =>
+    aliases.some((alias) => value.includes(alias)),
   )?.[0];
-  const nationalityAliases: Record<string, string[]> = {
-    filipino: ["filipino", "filipina", "philippines"],
-    indonesian: ["indonesian", "indonesia"],
-    myanmar: ["myanmar", "burmese"],
-    indian: ["indian"],
-    nepali: ["nepali", "nepalese"],
-    "sri lankan": ["sri lankan", "srilankan"],
-    bangladeshi: ["bangladeshi", "bangladesh"],
-  };
-  const nationality = Object.entries(nationalityAliases).find(([, aliases]) =>
-    aliases.some((alias) => normalized.includes(alias)),
-  )?.[0];
+  const categoryClauses = normalized.split(/\bor\b/).map((clause) => clause.trim()).map((clause) => ({
+    origin: findOrigin(clause),
+    nationality: findMaidNationality(clause),
+  })).filter((category) => category.origin || category.nationality);
+  const separateCategories = [...new Map(categoryClauses.map((category) => [
+    `${category.origin ?? ""}:${category.nationality ?? ""}`,
+    category,
+  ])).values()];
+  const origin = findOrigin(normalized);
+  const nationality = findMaidNationality(normalized);
   const mentionsRoster = /\b(?:maid|maids|helper|helpers|fdw|profile|profiles|listing|listings|public|hidden|internal|available)\b/i.test(normalized);
-  if (!mentionsRoster && !origin) return null;
+  if (!mentionsRoster && !origin && !nationality) return null;
 
   const agencyMaids = maids.filter((maid) => Number(maid.agencyId) === agencyId);
   const publicRequested = /\bpublic\b/i.test(normalized);
   const hiddenRequested = /\b(?:hidden|internal|private)\b/i.test(normalized);
   const availableRequested = /\bavailable\b/i.test(normalized);
-  const requestedAliases = origin ? MAID_ORIGIN_PATTERNS[origin] ?? [origin] : [];
-  const birthplaceRequested = /\b(?:from|born in|place of birth|birthplace|origin category|category)\b/i.test(normalized);
-  const portalSearchTerm = origin ? MAID_PORTAL_SEARCH_TERMS[origin] ?? origin : "";
-  const matches = agencyMaids.filter((maid) => {
+  const countMatches = (filterOrigin?: string, filterNationality?: string) => agencyMaids.filter((maid) => {
     if (publicRequested && !maid.isPublic) return false;
     if (hiddenRequested && maid.isPublic) return false;
-    if (availableRequested && !lower(maid.status).includes("available")) return false;
-    if (nationality && !lower(maid.nationality).includes(nationality)) return false;
-    if (origin) {
-      if (birthplaceRequested) {
-        if (!requestedAliases.some((alias) => getMaidOrigin(maid).includes(alias))) return false;
-      } else if (!`${text(maid.fullName)} ${text(maid.referenceCode)}`.toLowerCase().includes(portalSearchTerm)) {
-        return false;
-      }
-    }
+    if (availableRequested && !maidIsAvailable(maid)) return false;
+    if (filterNationality && !maidMatchesNationality(maid, filterNationality)) return false;
+    if (filterOrigin && !maidMatchesOrigin(maid, filterOrigin)) return false;
     return true;
-  });
+  }).length;
+  if (/\bor\b/i.test(normalized) && separateCategories.length > 1) {
+    const categoryCounts = separateCategories.map(({ origin: categoryOrigin, nationality: categoryNationality }) => {
+      const name = categoryNationality === "nepali"
+        ? "Nepalese/Nepali"
+        : (categoryOrigin ?? categoryNationality ?? "").replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
+      const label = categoryOrigin
+        ? `${name} origin/category`
+        : `${name} nationality`;
+      return `• ${label}: ${countMatches(categoryOrigin, categoryNationality)}`;
+    });
+    return `Current agency roster counts:\n${categoryCounts.join("\n")}\nEach requested category is counted separately.`;
+  }
+  const matches = countMatches(origin, nationality);
   const scope = publicRequested ? "public" : hiddenRequested ? "hidden/internal" : "all";
-  const descriptor = origin ? birthplaceRequested ? `${origin} birthplace/origin` : `${origin}-matching` : "";
+  const descriptor = origin ? `${origin}-origin` : "";
   const qualifier = [scope === "all" ? "" : scope, availableRequested ? "available" : "", descriptor]
     .filter(Boolean)
     .join(" ");
-  const noun = matches.length === 1 ? "profile" : "profiles";
+  const noun = matches === 1 ? "profile" : "profiles";
   const denominator = publicRequested ? ` There are ${agencyMaids.filter((maid) => maid.isPublic).length} public profiles in total.` : "";
   const originNote = origin
-    ? birthplaceRequested
-      ? " This uses the recorded birthplace or agency origin category."
-      : " This matches the Manage Maid Profiles search across profile names and reference codes."
+    ? " This uses recorded birthplace, agency origin category, or an exact origin token in the reference code."
     : "";
-  return `There ${matches.length === 1 ? "is" : "are"} ${matches.length} ${qualifier ? `${qualifier} ` : ""}helper ${noun} in this agency's roster.${denominator}${originNote}`;
+  return `There ${matches === 1 ? "is" : "are"} ${matches} ${qualifier ? `${qualifier} ` : ""}helper ${noun} in this agency's roster.${denominator}${originNote}`;
 };
 
 /** Return exact roster names for a clear category/visibility follow-up. */
@@ -177,14 +206,17 @@ export const answerAgencyMaidRosterQuestion = (
   if (!/\b(?:show|list|name|names|who|which)\b/i.test(request) || !/\b(?:these|those|them|girls?|maids?|helpers?|profiles?|darjeeling|manipur|sikkim|mizoram|assam|punjabi)\b/i.test(request)) return null;
   const origin = Object.entries(MAID_ORIGIN_PATTERNS).find(([, aliases]) => aliases.some((alias) => query.includes(alias)))?.[0];
   if (!origin) return null;
+  const nationality = findMaidNationality(query);
   const publicRequested = /\bpublic\b/i.test(query);
   const hiddenRequested = /\b(?:hidden|internal|private)\b/i.test(query);
-  const portalSearchTerm = MAID_PORTAL_SEARCH_TERMS[origin] ?? origin;
+  const availableRequested = /\bavailable\b/i.test(query);
   const records = maids
     .filter((maid) => Number(maid.agencyId) === agencyId)
     .filter((maid) => !publicRequested || maid.isPublic === true)
     .filter((maid) => !hiddenRequested || maid.isPublic !== true)
-    .filter((maid) => `${text(maid.fullName)} ${text(maid.referenceCode)}`.toLowerCase().includes(portalSearchTerm))
+    .filter((maid) => !availableRequested || maidIsAvailable(maid))
+    .filter((maid) => !nationality || maidMatchesNationality(maid, nationality))
+    .filter((maid) => maidMatchesOrigin(maid, origin))
     .filter((maid) => Boolean(text(maid.fullName).trim()))
     .sort((left, right) => text(left.fullName).localeCompare(text(right.fullName)));
   const limited = records.slice(0, 30);
@@ -540,7 +572,7 @@ const scoreMaid = (maid: Record<string, unknown>, input: Record<string, unknown>
     reasons.push("appears within stated budget");
   }
   if (maid.hasPhoto) score += 3;
-  if (maid.status && lower(maid.status).includes("available")) score += 6;
+  if (maid.status && maidIsAvailable(maid)) score += 6;
 
   return {
     maid: compactMaid(maid),
@@ -595,7 +627,7 @@ const getAgencyContext = (data: AppDataLike, actor: AiActorContext, input: Recor
   const requestedCount = extractRequestedCount(message);
   const availableOnly = /\bavailable\b/i.test(message);
   const matchingMaids = agencyMaids
-    .filter((maid) => !availableOnly || lower(maid.status).includes("available"))
+    .filter((maid) => !availableOnly || maidIsAvailable(maid))
     .map((maid) => ({ maid, score: maidSkillScore(maid, requestedSkills) }))
     .filter(({ score }) => requestedSkills.length === 0 || score > 0)
     .sort((left, right) =>
@@ -724,7 +756,7 @@ const getAgencyContext = (data: AppDataLike, actor: AiActorContext, input: Recor
     dashboardSummary: {
       maids: agencyMaids.length,
       publicMaids: publicAgencyMaids.length,
-      availableMaids: agencyMaids.filter((maid) => lower(maid.status).includes("available")).length,
+      availableMaids: agencyMaids.filter(maidIsAvailable).length,
       enquiries: agencyEnquiries.length,
       requests: agencyRequests.length,
       pendingRequests: agencyRequests.filter((item) => lower(item.status) === "pending").length,
@@ -891,7 +923,7 @@ export const runAgentTools = (context: AiToolContext) => {
       licenseNo: text(profile.license_no),
       aboutUs: text(profile.about_us),
       totalPublicHelpers: allPublicMaids.length,
-      availableHelpers: allPublicMaids.filter((m) => lower(text(m.status)).includes("available")).length,
+      availableHelpers: allPublicMaids.filter(maidIsAvailable).length,
       transferHelpers: allPublicMaids.filter((m) => lower(text(m.type)).includes("transfer")).length,
       nationalitiesOffered: [...new Set(allPublicMaids.map((m) => text(m.nationality)).filter(Boolean))],
       recentTestimonials: list(data.testimonials)

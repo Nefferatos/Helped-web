@@ -15,6 +15,10 @@ const pageMetadata: Record<string, { title: string; description: string; image?:
     title: "Indian Maid Agency in Singapore | AT The Agency",
     description: "Browse verified North East Indian, Indian Nepali, Filipino, Indonesian and Myanmar domestic helpers available through AT The Agency in Singapore.",
   },
+  "/maid-hiring-guide": {
+    title: "Domestic Helper Hiring Guide Singapore | AT The Agency",
+    description: "Compare new, transfer and ex-Singapore helpers, learn what to check in profiles and prepare questions before choosing a domestic helper in Singapore.",
+  },
   "/search-maids/results": {
     title: "Search Domestic Helper Profiles | AT The Agency Singapore",
     description: "Search and filter verified domestic helper profiles available through AT The Agency in Singapore.",

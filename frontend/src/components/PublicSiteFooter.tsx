@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 const footerLinks = [
   { label: "Home", to: "/" },
   { label: "Search Maids", to: "/search-maids/" },
+  { label: "Hiring Guide", to: "/maid-hiring-guide/" },
   { label: "Darjeeling & Indian Helpers", to: "/darjeeling-maids-singapore/" },
   { label: "Elderly Care Helpers", to: "/services/elderly-care/" },
   { label: "Infant Care Helpers", to: "/services/infant-care/" },

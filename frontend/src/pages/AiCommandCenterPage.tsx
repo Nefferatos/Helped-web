@@ -87,7 +87,6 @@ const initialMessage: ChatMessage = {
   role: "assistant",
   content: "Hi! I’m your agency assistant. Ask me a question or tell me what you’d like done. I can work with supported agency records and tasks. Before I make a change or send a message, I’ll show you exactly what I’m about to do here in chat.",
 };
-
 const COMMAND_CENTER_HISTORY_KEY = "helped:ai-command-center:history";
 const COMMAND_CENTER_HISTORY_EVENT = "helped:ai-command-center:history-updated";
 const getBroadcastWatchKey = (historyKey: string) => `${historyKey}:broadcast-watches`;
@@ -782,14 +781,39 @@ export default function AiCommandCenterPage() {
         onStart: () => { if (generation === speechGenerationRef.current) setIsSpeaking(true); },
         onBoundary: (characterIndex) => { if (generation === speechGenerationRef.current) setTypingCharacterCount(Math.min(text.length, characterIndex)); },
         onEnd: () => { if (generation === speechGenerationRef.current) { setTypingCharacterCount(text.length); setTypingMessageId(null); setIsSpeaking(false); } },
-        onError: () => { if (generation === speechGenerationRef.current) { setTypingMessageId(null); setIsSpeaking(false); setChatError("Voice playback is unavailable in this browser. The reply is still available in chat."); } },
+        onError: () => { if (generation === speechGenerationRef.current) { setTypingMessageId(null); setIsSpeaking(false); setVoiceStatus("Automatic voice was blocked. Tap the speaker beside a reply to hear it."); } },
       });
       if (!started) {
         setTypingMessageId(null);
         setIsSpeaking(false);
-        const detail = error instanceof DOMException && error.name === "AbortError" ? "Speech generation was interrupted. Please try again." : error instanceof Error ? error.message : "Voice playback failed";
-        setChatError(`The reply is in chat, but voice playback failed: ${detail}`);
+        setVoiceStatus("Voice playback is unavailable. The text reply is still available in chat.");
       }
+    }
+  };
+
+  const speakMessageWithBrowser = (messageId: string, text: string) => {
+    stopSpeaking();
+    setChatError("");
+    setVoiceStatus("");
+    const generation = speechGenerationRef.current;
+    setTypingMessageId(messageId);
+    setTypingCharacterCount(0);
+    const started = startBrowserSpeech(text, {
+      onStart: () => { if (generation === speechGenerationRef.current) setIsSpeaking(true); },
+      onBoundary: (characterIndex) => { if (generation === speechGenerationRef.current) setTypingCharacterCount(Math.min(text.length, characterIndex)); },
+      onEnd: () => { if (generation === speechGenerationRef.current) { setTypingCharacterCount(text.length); setTypingMessageId(null); setIsSpeaking(false); } },
+      onError: () => {
+        if (generation === speechGenerationRef.current) {
+          setTypingMessageId(null);
+          setIsSpeaking(false);
+          setVoiceStatus("This browser could not play the reply aloud. The text is still available in chat.");
+        }
+      },
+    });
+    if (!started) {
+      setTypingMessageId(null);
+      setIsSpeaking(false);
+      setVoiceStatus("This browser does not support speech playback. The text is still available in chat.");
     }
   };
 
@@ -1035,6 +1059,9 @@ export default function AiCommandCenterPage() {
 
   const renderAction = (action: CommandCenterAction) => {
     const key = JSON.stringify(action);
+    const maidProfileReference = action.type === "website_api_action" && action.method === "PUT"
+      ? action.endpoint?.match(/^\/api\/maids\/([^/]+)$/)?.[1]
+      : undefined;
     const isBroadcast = action.type === "website_api_action" && action.endpoint === "/api/whatsapp-broadcast/campaigns" && action.apiBody?.launch === true;
     const isTelegramBroadcast = action.type === "website_api_action" && action.endpoint === "/api/telegram/broadcasts";
     const isScheduledBroadcast = Boolean((isBroadcast || isTelegramBroadcast) && action.apiBody?.scheduledAt);
@@ -1049,6 +1076,11 @@ export default function AiCommandCenterPage() {
         <div className="min-w-0 flex-1"><p className="text-xs font-bold uppercase tracking-wide text-violet-800">Action needs your approval</p><p className="mt-1 text-sm font-semibold leading-5 text-slate-900">{action.summary || action.label || "The assistant proposes this task."}</p></div>
       </div>
       {(isBroadcast || isTelegramBroadcast || isInterviewSchedule || isAutoReply || isWebsiteAutoReply || isWebsiteChatReply || isDestructive) && <div className="mx-4 mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-950">{isDestructive ? "This action may delete or remove website records. Review the exact target and payload below before approving." : isBroadcast ? isScheduledBroadcast ? "This schedules a WhatsApp message for automatic delivery at the displayed time. Current opt-in will be checked again before sending." : "This sends a WhatsApp message to external contacts. The server rechecks active opt-in before dispatch." : isTelegramBroadcast ? isScheduledBroadcast ? "This schedules a Telegram message for automatic delivery at the displayed time. Current consent will be checked again before sending." : "This queues a Telegram broadcast for active, consented subscribers." : isInterviewSchedule ? "This creates the interview record in the website. It does not send an invitation or reserve a calendar event." : isAutoReply ? "This enables ongoing automatic replies to incoming WhatsApp messages through its Make AI Agent scenario." : isWebsiteAutoReply ? "This enables ongoing Make AI Agent replies in the selected website chat and request channels. The Worker supplies approved knowledge and sends unclear, low-confidence, sensitive, or human-requested cases to agency staff." : "This sends the reply below to the selected website chat only after you approve."}</div>}
+      {maidProfileReference && <div className="mx-4 mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-950">
+        <p className="font-semibold">Maid profile {maidProfileReference} · only these fields will change</p>
+        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words">{JSON.stringify(action.apiBody?.updates ?? {}, null, 2)}</pre>
+        <p className="mt-2">All other saved profile fields will be preserved. Review the reference and values before approving.</p>
+      </div>}
       {isWebsiteChatReply && typeof action.apiBody?.message === "string" && <div className="mx-4 mt-3 space-y-2"><p className="text-xs font-semibold text-slate-600">Website chat · recipient #{String(action.apiBody.clientId ?? "unknown")}</p><p className="whitespace-pre-wrap rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800">{action.apiBody.message}</p></div>}
       {isBroadcast && typeof action.apiBody?.mediaUrl === "string" && action.apiBody.mediaType === "image" && <img src={action.apiBody.mediaUrl} alt="Proposed WhatsApp broadcast attachment" className="mx-4 mt-3 max-h-56 max-w-[calc(100%-2rem)] rounded-xl border border-slate-200 object-contain" />}
       {isBroadcast && typeof action.apiBody?.mediaUrl === "string" && action.apiBody.mediaType === "video" && <video src={action.apiBody.mediaUrl} controls className="mx-4 mt-3 max-h-56 max-w-[calc(100%-2rem)] rounded-xl border border-slate-200" />}
@@ -1150,6 +1182,7 @@ export default function AiCommandCenterPage() {
             </div>}
             <div className={`min-w-0 max-w-[94%] break-words rounded-3xl px-4 py-3.5 text-sm leading-6 [overflow-wrap:anywhere] sm:max-w-[86%] sm:px-5 ${message.role === "user" ? "cc-user-bubble rounded-br-lg" : "cc-assistant-bubble rounded-bl-lg"}`}>
               <div className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{message.role === "assistant" ? renderAssistantContent(message.id === typingMessageId ? message.content.slice(0, typingCharacterCount) : message.content) : message.id === typingMessageId ? message.content.slice(0, typingCharacterCount) : message.content}</div>
+              {message.role === "assistant" && <button type="button" onClick={() => speakMessageWithBrowser(message.id, message.content)} aria-label="Read this reply aloud" title="Read this reply aloud" className="mt-1 inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500"><Volume2 className="h-3.5 w-3.5" />Read aloud</button>}
               {message.actions?.map(renderAction)}
             </div>
             {message.role === "user" && <div className="cc-avatar mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white text-[10px] font-bold text-blue-950">You</div>}
