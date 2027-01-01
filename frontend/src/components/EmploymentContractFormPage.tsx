@@ -1,3 +1,14 @@
+import type {ContractDelta} from "@/lib/contractPdfChanges";
+import {useCaseLibrary} from "./useCaseLibrary";
+import {caseLibrary,categoryOrder} from "@/lib/caseLibrary";
+import {PRICE_PLAN_FEE_KEYS} from "@/lib/pricePlans";
+import { sheetTitle, sheets } from "@/lib/agencySheets";
+import AgencyTemplateLibrary from "./AgencyTemplateLibrary";
+import {fillableId,isManualRevision,revisionName} from "@/lib/contractFillable";
+import {titles as formTitles} from "@/lib/contractPack";
+import {emptyAutomation,initialPlan,synchronizeDrafts,type Automation,type DraftPlan} from "@/lib/contractAutomation";
+import type {SigningRow} from "./CaseSigning";
+import ContractDraftManager from "./ContractDraftManager";
 import { refreshedWorkerFields, workerContractFields, caseInputs, type Binding } from "../../../shared/contract-bindings";
 import EmployerPicker from "./EmployerPicker";
 import CaseSigning from "./CaseSigning";
@@ -40,7 +51,10 @@ type EmployerContractRecord = {
   notificationDate?: Record<string, unknown>;
   documents?: Array<{ category?: string; fileUrl?: string; fileName?: string }>;
 };
+// Keep named-case saves available while the incomplete-draft RPC migration is pending.
+const requireEmployerName = import.meta.env.VITE_REQUIRE_CONTRACT_EMPLOYER === "true";
 const resetPartyTerms = {
+  pricePlanId:"",priceNote:"",priceComments:"",poeaFee:"",arrivalDate:"",deploymentDate:"",
   wpApplicationId: "", wpReference: "", invoiceNumber: "", serviceFee: "", deposit: "",
   sipFee: "", medicalFee: "", transportFee: "", documentFee: "", placementFee: "",
   insuranceFee: "", handlingInHospitalFee: "", extensionFee: "", discountedFee: "", balanceFee: "",
@@ -72,6 +86,7 @@ type EmploymentContractPageMode = "create" | "edit" | "view";
 
 /* ─── constants ─── */
 const PermitForms = lazy(()=>import("@/pages/WorkPermitApplicationsPage"));
+const ContractFillableEditor = lazy(()=>import("./ContractFillableEditor"));
 const ContractPackReview = lazy(()=>import("./ContractPackReview"));
 const DOCUMENT_SECTIONS = [
   { title: "Maid Biodata Form", forms: ["Maid Biodata.pdf"] },
@@ -89,6 +104,9 @@ const DOCUMENT_SECTIONS = [
   { title: "Application for Internship", forms: ["Application for Internship - GIP.pdf"] },
   { title: "Consent to Transfer Domestic Worker", forms: ["Consent To Transfer Domestic Worker.pdf"] },
   { title: "Handing Taking Over Checklist", forms: ["Handing Taking Over Checklist.pdf"] },
+  { title: "Work Permit Renewal Application Form", forms: ["Work Permit Renewal Application Form.pdf"] },
+  { title: "Application for Interbank GIRO", forms: ["Application for Interbank GIRO.pdf"] },
+  { title: "Form 12B", forms: ["Form 12B.pdf"] },
   { title: "Form S10", forms: ["Form S10.pdf"] },
   { title: "Safety Agreement Form Between Maid and Employer", forms: ["Safety Agreement Form Between Maid and Employer - Tagalog.pdf", "Safety Agreement Form Between Maid and Employer - Indonesian.pdf", "Safety Agreement Form Between Maid and Employer - Burmese.pdf", "Safety Agreement Form Between Maid and Employer - Tamil.pdf"] },
   { title: "Existing Employer's Authorisation Form", forms: ["Existing Employer Authorisation for EA for FDW.pdf"] },
@@ -284,9 +302,12 @@ const CategoryFileUpload = ({
   onUpload,
   isSelected,
   onToggleSelection,
-  readOnly = false,
+  readOnly = false,protectedUrls,editFillable,compact = false,links,
 }: {
-  category: string; refCode: string; uploads: UploadedFile[];
+  compact?: boolean;
+  links?: React.ReactNode;
+  editFillable?:(file:UploadedFile)=>void;
+  protectedUrls?:Set<string|undefined>; category: string; refCode: string; uploads: UploadedFile[];
   onUpload: (updater: (files: UploadedFile[]) => UploadedFile[]) => void;
   isSelected: (file: UploadedFile) => boolean; onToggleSelection: (file: UploadedFile) => void;
   readOnly?: boolean;
@@ -326,34 +347,52 @@ const CategoryFileUpload = ({
 
   const removeUpload = (idx: number) => onUpload((current) => current.filter((_, i) => i !== idx));
   const hasUploads = uploads.length > 0;
+  const [downloadError, setDownloadError] = useState("");
+  const downloadSavedPdf = async (file: UploadedFile) => {
+    setDownloadError("");
+    try {
+      await openEmployerDocument(file, true);
+    } catch (error) {
+      setDownloadError(error instanceof Error && error.message.startsWith("The stored")
+        ? error.message : "Download failed. Check your sign-in and connection, then retry.");
+    }
+  };
 
   return (
     <div className="border-b border-slate-100 last:border-b-0">
-      <div className="flex min-h-[72px] items-center gap-3 px-4 py-2 sm:px-8">
-        {!hasUploads && (
+      <div className={compact ? "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-2" : "flex min-h-[72px] max-sm:flex-wrap items-center gap-3 px-4 py-2 sm:px-8"}>
+        {compact && (
+          <h4 className="text-[14px] font-semibold text-blue-950">{category}</h4>
+        )}
+        {links}
+        {downloadError && <p role="alert" className="col-span-full text-sm text-red-700">{downloadError}</p>}
+        {!compact && !hasUploads && (
           <span className="h-10 w-10 shrink-0 rounded border border-slate-300 bg-white shadow-sm" aria-hidden="true" />
         )}
-        {!hasUploads && <Printer className="h-9 w-9 shrink-0 text-emerald-600 stroke-[1.35]" aria-hidden="true" />}
+        {!compact && !hasUploads && <Printer className="h-9 w-9 shrink-0 text-emerald-600 stroke-[1.35]" aria-hidden="true" />}
         {uploads.length > 0 && (
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <div className={compact ? "col-span-full mt-1 flex min-w-0 flex-col gap-1" : "flex min-w-0 flex-1 max-sm:basis-full flex-col gap-1"}>
             {uploads.map((u, i) => (
-              <div key={i} className="flex min-h-12 w-full min-w-0 flex-wrap items-center gap-2 rounded border border-blue-100 bg-blue-50/40 px-2.5 py-2">
+              <div key={i} className={compact ? "flex w-full min-w-0 flex-wrap items-center gap-2 rounded-md bg-slate-50 px-2 py-1.5" : "flex min-h-12 w-full min-w-0 flex-wrap items-center gap-2 rounded border border-blue-100 bg-blue-50/40 px-2.5 py-2"}>
                 <input
                   type="checkbox"
                   checked={isSelected(u)}
                   onChange={() => onToggleSelection(u)}
                   aria-label={`Select ${u.name} for document actions`}
-                  className="h-7 w-7 shrink-0 cursor-pointer rounded border border-slate-300 bg-white accent-blue-600"
+                  className={(compact ? "h-4 w-4" : "h-7 w-7")+" shrink-0 cursor-pointer rounded border border-slate-300 bg-white accent-blue-600"}
                 />
                 <Printer className="h-6 w-6 shrink-0 text-emerald-600 stroke-[1.35]" aria-hidden="true" />
-                <FileCheck2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                <button type="button" onClick={() => void openEmployerDocument(u, !/\.pdf$/i.test(u.name)).catch((error) => toast.error(error instanceof Error ? error.message : "Failed to open file"))} className="min-w-0 flex-1 break-words text-left text-[14px] leading-5 font-semibold text-black hover:underline">{u.name}</button>
+                {!compact && <FileCheck2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />}
+                <button type="button" onClick={() => void openEmployerDocument(u, !/\.pdf$/i.test(u.name)).catch((error) => toast.error(error instanceof Error ? error.message : "Failed to open file"))} className={compact ? "min-w-0 flex-[1_1_14rem] break-all text-left text-[14px] leading-5 text-slate-700 hover:underline" : "min-w-0 flex-1 break-words text-left text-[14px] leading-5 font-semibold text-black hover:underline"}>{u.name}</button>
                 <button type="button" onClick={() => void openEmployerDocument(u, !/\.pdf$/i.test(u.name)).catch((error) => toast.error(error instanceof Error ? error.message : "Failed to open file"))} className="inline-flex shrink-0 items-center gap-1 rounded border border-sky-200 bg-white px-2 py-1 text-[12px] font-semibold text-gray-900 hover:bg-sky-50">
                   {/\.pdf$/i.test(u.name) ? <><Eye className="h-3.5 w-3.5" />View</> : <><Download className="h-3.5 w-3.5" />Download</>}
                 </button>
+                {editFillable && !!fillableId(u) && <button type="button" onClick={()=>editFillable(u)}
+                  className="inline-flex min-h-8 shrink-0 items-center rounded border border-teal-200 bg-white px-2 py-1 text-[12px] font-semibold text-teal-800 hover:bg-teal-50">Edit Fillable</button>}
+                {/\.pdf$/i.test(u.name) && <button type="button" onClick={() => void downloadSavedPdf(u)} className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[12px] font-semibold text-slate-700"><Download className="h-3.5 w-3.5" />Download</button>}
                 {/\.pdf$/i.test(u.name) && <button type="button" onClick={() => void printEmployerDocument(u).catch((error) => toast.error(error instanceof Error ? error.message : "Failed to print file"))} className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[12px] font-semibold text-slate-700"><Printer className="h-3.5 w-3.5" />Print</button>}
-                {!readOnly && (
-                  <button type="button" onClick={() => removeUpload(i)} className="shrink-0 text-gray-300 hover:text-red-400">
+                {!readOnly && !protectedUrls?.has(u.url) && (
+                  <button type="button" aria-label={"Remove "+u.name} onClick={() => removeUpload(i)} className="shrink-0 text-gray-300 hover:text-red-400">
                     <X className="h-3.5 w-3.5" />
                   </button>
                 )}
@@ -363,9 +402,9 @@ const CategoryFileUpload = ({
         )}
         {!readOnly && (
           <button type="button" onClick={() => inputRef.current?.click()} disabled={isUploading}
-            className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[13px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 transition-colors">
+            aria-label={(compact && hasUploads ? "Add file to " : "Upload to ")+category} className={compact ? "col-start-2 row-start-1 inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-[13px] font-semibold text-blue-800 hover:bg-blue-50 disabled:opacity-50" : "ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[13px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 transition-colors"}>
             {isUploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-            {hasUploads ? "Upload / Replace" : "Upload"}
+            {hasUploads ? (compact ? "Add file" : "Upload / Replace") : "Upload"}
           </button>
         )}
       </div>
@@ -657,6 +696,11 @@ const BulkUploadModal = ({ open, onClose, refCode, onUploadComplete, onImportDra
 /* ══════════════════════════════════════════════════════════ */
 export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentContractPageMode }) => {
   const { refCode } = useParams();
+  return <CaseWorkspace key={mode+"-"+(refCode||"new")} mode={mode}/>;
+};
+
+const CaseWorkspace = ({mode}:{mode:EmploymentContractPageMode}) => {
+  const { refCode } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
   const isCreateMode = mode === "create";
@@ -676,17 +720,31 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const [showMaidResults, setShowMaidResults] = useState(false);
   const [selectedMaidExperience, setSelectedMaidExperience] = useState("");
   const permitAccess=Number(getStoredAgencyAdmin()?.agencyId)===1;
+  const [editingFile,setEditingFile]=useState<UploadedFile>();
+  useEffect(()=>setEditingFile(undefined),[refCode]);
   const [permitOpen,setPermitOpen]=useState(false);
   const [packRequest,setPackRequest]=useState(0);
   const reviewSelection = useRef<ReviewSelection>(null);
+  const [automation,setAutomation]=useState(emptyAutomation);
+  const [plan,setPlan]=useState(()=>initialPlan(automation));
+  const [progress,setProgress]=useState<Record<number,string>>({});
+  const [focusDraft,setFocusDraft]=useState(0);
+  const [signRows,setSignRows]=useState<Record<number,SigningRow>>({});
+  const [chosenDrafts,setChosenDrafts]=useState<number[]>([]);
+  const uploadsCache=useRef(new Map<string,UploadedFile>());
+  const saving=useRef(false);
+  const [saveError,setSaveError]=useState("");
+  const generation=useRef<AbortController|null>(null);
+  const updatePlan=(value:DraftPlan)=>{setPlan(value);setDirty(true);setChosenDrafts([])};
+  useEffect(()=>()=>generation.current?.abort(),[refCode]);
   const [importNotes, setImportNotes] = useState<string[]>([]);
   const [generatedReference,setGeneratedReference] = useState("");
   useEffect(()=>{
-    if(!permitOpen)return;
+    if(!permitOpen&&!editingFile)return;
     const before=document.body.style.overflow;
     document.body.style.overflow="hidden";
     return ()=>{document.body.style.overflow=before};
-  },[permitOpen]);
+  },[permitOpen,editingFile]);
   const [bulkUploadOpen, setBulkUploadOpen] = useState(false);
   const [categoryUploads, setCategoryUploads] = useState<Record<string, UploadedFile[]>>({});
   const [activeStep, setActiveStep] = useState<1 | 2 | 3 | 4>(hasStepQuery ? (requestedStep as 1 | 2 | 3 | 4) : 1);
@@ -713,7 +771,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     communicationToBuy: "",
   });
 
-  const [agency, setAgency] = useState({ wpApplicationId:"",wpReference:"",caseReferenceNumber: isCreateMode ? "" : refCode || "", contractDate: todayIsoDate(), dateOfEmploymentDay: "", dateOfEmploymentMonth: "", dateOfEmploymentYear: "", invoiceNumber: "", serviceFee: "", deposit: "", sipFee: "", medicalFee: "", transportFee: "", documentFee: "", placementFee: "", insuranceFee: "", agencyWitness: "", representativeReg:"", employerSourceRef:"", maidId: "", handlingInHospitalFee: "", extensionFee: "", discountedFee: "", balanceFee: "" });
+  const [agency, setAgency] = useState({ arrivalDate:"",deploymentDate:"",branch:"",pricePlanId:"",priceNote:"",priceComments:"",poeaFee:"", wpApplicationId:"",wpReference:"",caseReferenceNumber: isCreateMode ? "" : refCode || "", contractDate: todayIsoDate(), dateOfEmploymentDay: "", dateOfEmploymentMonth: "", dateOfEmploymentYear: "", invoiceNumber: "", serviceFee: "", deposit: "", sipFee: "", medicalFee: "", transportFee: "", documentFee: "", placementFee: "", insuranceFee: "", agencyWitness: "", representativeReg:"", employerSourceRef:"", maidId: "", handlingInHospitalFee: "", extensionFee: "", discountedFee: "", balanceFee: "" });
   const [selectedPricePlanId, setSelectedPricePlanId] = useState("");
   const [pricePlans, setPricePlans] = useState<PricePlan[]>([]);
   const [selectedMaidType, setSelectedMaidType] = useState("");
@@ -725,12 +783,20 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   const packSource=useMemo(()=>({agencyId:getStoredAgencyAdmin()?.agencyId,maid,agency,employer,spouse,familyMembers,documents:Object.values(categoryUploads).flat()}),[maid,agency,employer,spouse,familyMembers,categoryUploads]);
   const assignDraftReference = useCallback(() => {
     if (!isCreateMode || agency.caseReferenceNumber.trim()) return;
-    const reference = "WP-" + crypto.randomUUID().slice(0, 8).toUpperCase();
+    const reference = "WP-" + crypto.randomUUID().replaceAll("-","").slice(0, 12).toUpperCase();
     setGeneratedReference(reference);
     setAgency(old => old.caseReferenceNumber.trim() ? old : {...old, caseReferenceNumber:reference});
   },[agency.caseReferenceNumber,isCreateMode]);
+  const referenceAssigned=useRef(false);
+  useEffect(()=>{
+    if(isCreateMode&&!referenceAssigned.current){
+      referenceAssigned.current=true;
+      assignDraftReference();
+    }
+  },[isCreateMode,assignDraftReference]);
   const prepareForms=useCallback(()=>{
     if(!permitAccess)return;
+    setFocusDraft(0);
     setPackRequest(previous=>previous+1);
     setActiveStep(4);
   },[permitAccess]);
@@ -740,29 +806,65 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   // Unsaved-changes guard: becomes true once the user edits any form field.
   const [dirty, setDirty] = useState(false);
   const dirtyArmedRef = useRef(false);
+  const applyingPdfRevision = useRef(false);
+  const committedUploads = useRef<typeof categoryUploads | null>(null);
 
   const uploadedDocuments = useMemo(() => Object.values(categoryUploads).flat(), [categoryUploads]);
+  const managedUrls=useMemo(()=>new Set([...Object.values(automation.entries).flatMap(e=>[e.file?.url,...(e.history??[])]),...uploadedDocuments.filter(f=>isManualRevision(f.name)).map(f=>f.url)]),[automation,uploadedDocuments]);
   const docKey = fileIdentity;
   const selectedSigningDocuments = useMemo(
-    () => uploadedDocuments.filter((file) => selectedDocs.has(docKey(file)) && /\.pdf$/i.test(file.name)),
-    [uploadedDocuments, selectedDocs],
+    () => uploadedDocuments.filter((file) => selectedDocs.has(docKey(file)) && !managedUrls.has(file.url) && /\.pdf$/i.test(file.name)),
+    [uploadedDocuments, selectedDocs,managedUrls],
   );
-  const allDocKeys = useMemo(() => uploadedDocuments.map(docKey), [uploadedDocuments]);
+  const signingPanel = useRef<HTMLDetailsElement>(null);
+  const [formSearch,setFormSearch]=useState("");
+  const [filesOnly,setFilesOnly]=useState(false);
+  const clearFilter=()=>{setFormSearch("");setFilesOnly(false)};
+  useEffect(()=>{clearFilter()},[refCode]);
+  const query=formSearch.trim().toLowerCase();
+  const currentEdit=useRef<UploadedFile>();
+  const library=useCaseLibrary(packSource,plan,refCode||"",!permitAccess||isLoading||isSubmitting||!!loadError,
+    file=>{
+      if(!refCode||isCreateMode||dirty)return toast.warning("Save shared details before editing a copy.");
+      currentEdit.current=file;
+      setEditingFile(file)
+    },signRows,ids=>{
+      if(dirty||!maid.name.trim()||!employer.name.trim())return toast.warning("Save employer and worker details before signing.");
+      setChosenDrafts(ids);
+      if(signingPanel.current){signingPanel.current.open=true;signingPanel.current.scrollIntoView()}
+    });
+  const savedCategoryOrder=(title:string)=>categoryOrder.indexOf(title)+1||100;
+  const matchesForm=(title:string)=>{
+    const files=categoryUploads[title]??[];
+    if(filesOnly&&!files.length)return false;
+    if(!query)return true;
+    const id=Object.keys(reviewCategories).find(key=>reviewCategories[Number(key)]===title);
+    const alias=id ? formTitles[Number(id)] : "";
+    return [title,alias,...caseLibrary.filter(row=>row.category===title).map(row=>row.label),...files.map(file=>file.name)].some(name=>name?.toLowerCase().includes(query));
+  };
+  const showWpFiles=permitAccess && !!categoryUploads[wpCategory]?.length && matchesForm(wpCategory);
+  const formRows=[...DOCUMENT_SECTIONS,...reviewOnlySections.filter(s=>permitAccess||categoryUploads[s.title]?.length)]
+    .sort((a,b)=>savedCategoryOrder(a.title)-savedCategoryOrder(b.title))
+    .filter(({title})=>matchesForm(title));
+  const visibleCategories=new Set(formRows.map(row=>row.title));
+  const allDocKeys=uploadedDocuments.filter(file=>!showStepTabs||activeStep===4
+    ? visibleCategories.has(file.category)||(showWpFiles&&file.category===wpCategory) : true).map(docKey);
+  const hiddenCount=[...selectedDocs].filter(key=>!allDocKeys.includes(key)).length;
   const allSelected = allDocKeys.length > 0 && allDocKeys.every((k) => selectedDocs.has(k));
   const toggleDoc = (key: string) => setSelectedDocs((prev) => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next; });
   const autoAppliedPricePlanRef = useRef("");
   useEffect(() => { let active = true; void loadPricePlans().then((plans) => { if (active) setPricePlans(plans); }).catch((error: unknown) => { console.warn("Could not load price plans for contract autofill", error); }); return () => { active = false; }; }, []);
   useEffect(() => {
-    if (!isCreateMode || !maid.referenceCode || !pricePlans.length) return;
+    if (!isCreateMode || agency.pricePlanId || !maid.referenceCode || !pricePlans.length) return;
     const key = `${maid.referenceCode}:${maid.nationality}:${selectedMaidType}`;
     if (autoAppliedPricePlanRef.current === key) return;
     const plan = findMatchingPricePlan(pricePlans, maid.nationality, selectedMaidType);
     if (!plan) return;
     autoAppliedPricePlanRef.current = key;
     setSelectedPricePlanId(plan.id);
-    setAgency((current) => ({ ...current, ...Object.fromEntries(["serviceFee", "deposit", "sipFee", "medicalFee", "transportFee", "documentFee", "placementFee", "insuranceFee"].filter((fee) => !toText(current[fee as keyof typeof current]) && plan.fees[fee as keyof PricePlan["fees"]]?.trim()).map((fee) => [fee, plan.fees[fee as keyof PricePlan["fees"]]])) }));
-  }, [isCreateMode, maid.referenceCode, maid.nationality, pricePlans, selectedMaidType]);
-  const handleSelectAll = () => setSelectedDocs(allSelected ? new Set() : new Set(allDocKeys));
+    setAgency((current) => ({ ...current,pricePlanId:plan.id,priceNote:plan.note,priceComments:plan.comments, ...Object.fromEntries(PRICE_PLAN_FEE_KEYS.filter((fee) => !toText(current[fee as keyof typeof current]) && plan.fees[fee as keyof PricePlan["fees"]]?.trim()).map((fee) => [fee, plan.fees[fee as keyof PricePlan["fees"]]])) }));
+  }, [isCreateMode, agency.pricePlanId, maid.referenceCode, maid.nationality, pricePlans, selectedMaidType]);
+  const handleSelectAll = () => setSelectedDocs(allSelected || hiddenCount ? new Set() : new Set(allDocKeys));
   const handleDownloadSelected = async () => {
     const toDownload = uploadedDocuments.filter((f) => selectedDocs.has(docKey(f)));
     if (!toDownload.length) { toast.error("No documents selected."); return; }
@@ -783,6 +885,10 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     }
     if (dirty) {
       toast.error("Save your contract changes before preparing e-signature forms.");
+      return;
+    }
+    if(!employer.name.trim()||!maid.name.trim()){
+      toast.warning("Complete and save the employer and worker before signing.");
       return;
     }
     if (!selectedSigningDocuments.length) {
@@ -859,6 +965,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     }));
     setAgency((c) => ({ ...c, maidId: maidRecord.id ? String(maidRecord.id) : "", ...(replacing ? resetPartyTerms : {}) }));
     if (replacing) {
+      setPlan(old=>({...old,overrides:{}}));setChosenDrafts([]);uploadsCache.current.clear();
       autoAppliedPricePlanRef.current = "";
       setImportNotes([]);
       setSelectedPricePlanId("");
@@ -985,6 +1092,10 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
         const data = (await res.json().catch(() => ({}))) as { employer?: EmployerContractRecord; error?: string };
         if (!res.ok || !data.employer) throw new Error(data.error || "Failed to load employment contract");
         const r = data.employer;
+        const stored=r.agency?.documentAutomation as Automation|undefined;
+        const current=stored?.entries&&Array.isArray(stored.enabled)&&stored.token ? stored : emptyAutomation();
+        setAutomation(current); setPlan(initialPlan(current));
+        uploadsCache.current.clear(); setChosenDrafts([]); setSelectedDocs(new Set());setPackRequest(0);
         if (r.maid) {
           const m = r.maid as Record<string, unknown>;
           const storedUrls: string[] = Array.isArray(m.photoDataUrls)
@@ -1007,6 +1118,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
           const a = r.agency as Record<string, unknown>;
           const norm = normalizeEmploymentDateParts(toText(a.dateOfEmployment));
           const caseReferenceNumber = toText(a.caseReferenceNumber).trim();
+          setSelectedPricePlanId(toText(a.pricePlanId));
           setAgency((p) => ({ ...p, ...(r.agency as Record<string, unknown>), maidId:toText(a.maidId || r.maid?.maidId || r.maid?.id), caseReferenceNumber: /^0+$/.test(caseReferenceNumber) ? "" : caseReferenceNumber, dateOfEmploymentDay: toText(a.dateOfEmploymentDay) || norm.day, dateOfEmploymentMonth: toText(a.dateOfEmploymentMonth) || norm.month, dateOfEmploymentYear: toText(a.dateOfEmploymentYear) || norm.year }));
         }
         if (r.employer) {
@@ -1039,13 +1151,20 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
   /* ── Unsaved-changes guard ── */
   // Flag the form dirty whenever any form-data object changes (after hydration).
   useEffect(() => {
+    if(applyingPdfRevision.current){applyingPdfRevision.current=false;return;}
     if (!dirtyArmedRef.current) return;
     setDirty(true);
-  }, [maid, agency, employer, spouse, familyMembers, notificationDate, categoryUploads]);
+  }, [maid, agency, employer, spouse, familyMembers, notificationDate]);
+
+  // Publishing the server-accepted attachment list is part of saving the case.
+  useEffect(() => {
+    if (dirtyArmedRef.current && categoryUploads !== committedUploads.current) setDirty(true);
+  }, [categoryUploads]);
 
   // Arm dirty-tracking only once the initial contract data has finished loading,
   // so the state updates from the load don't count as user edits.
   useEffect(() => {
+    dirtyArmedRef.current=false;
     if (isLoading) return;
     const id = window.setTimeout(() => { dirtyArmedRef.current = true; }, 0);
     return () => window.clearTimeout(id);
@@ -1136,48 +1255,71 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
     setDirty(true);
   };
 
-  const attachReviewDrafts = async (files: File[]) => {
-    const uploaded = await uploadPermitForms(files, refCode || agency.caseReferenceNumber);
-    const drafts = uploaded.map(file => ({...file, category: reviewCategory(file.category, file.name)}));
-    setCategoryUploads(current => {
-      const next = {...current};
-      for (const draft of drafts) next[draft.category] = mergeUploadedFiles(next[draft.category] ?? [], [draft]);
-      return next;
-    });
-    setPackRequest(0);
-    setDirty(true);
-    return drafts;
-  };
-
-  const submitContract = async () => {
-    if (isSubmitting) return;
+  const submitContract = async (force:number[]=[],revision?:Blob,delta?:ContractDelta) => {
+    if (saving.current || isSubmitting || isLoading || loadError) {
+      if(revision)throw Error("Wait for the contract to finish loading before saving.");
+      return;
+    }
     if (isCreateMode && (!agency.caseReferenceNumber.trim() || /^0+$/.test(agency.caseReferenceNumber.trim()))) {
       showSaveValidation("case-reference", "Enter the case or agency registration number before saving this employer.", 1);
       return;
     }
-    if (!employer.name.trim()) {
+    const nextMaid={...maid,...delta?.maid};
+    const nextEmployer={...employer,...delta?.employer};
+    const nextAgency={...agency,...delta?.agency};
+    const nextSpouse={...spouse,...delta?.spouse};
+    const nextFamily=familyMembers.map((member,i)=>({...member,...delta?.family[i]}));
+    const updatedSource={...packSource,maid:nextMaid,employer:nextEmployer,agency:nextAgency,spouse:nextSpouse,familyMembers:nextFamily};
+    const incompleteDraft=permitAccess&&(!nextEmployer.name.trim()||!nextMaid.name.trim());
+    if(incompleteDraft&&!nextAgency.contractDate.trim()){
+      if(revision)throw Error("Enter the contract date first.");
+      setActiveStep(1);toast.warning("Enter the contract date to save the draft.");return;
+    }
+    if ((requireEmployerName || !incompleteDraft) && !nextEmployer.name.trim()) {
+      if(revision)throw Error("Enter the employer name on the contract before editing documents.");
       showSaveValidation("employer-name", "Enter the employer's full legal name in Employer Details.", 3);
       return;
     }
     setSaveValidationError(null);
     try {
+      saving.current=true;
       setIsSubmitting(true);
-
+      setSaveError("");
+      setProgress({});
+      const controller=new AbortController();
+      generation.current=controller;
       let documents = uploadedDocuments;
-      if (permitAccess && packRequest) {
-        try {
-          if (!reviewSelection.current) throw Error("Wait for the review panel to load, then save.");
-          const files = reviewSelection.current.collect();
-          if (files.length) documents = mergeUploadedFiles(documents, await attachReviewDrafts(files));
-          else setPackRequest(0);
-        } catch (error) {
-          if (showStepTabs) setActiveStep(4);
-          toast.error(error instanceof Error ? error.message : "Unable to attach selected drafts. Please retry.");
-          return;
-        }
+      let synced:Automation|undefined;
+      if(revision){
+        if(!permitAccess || !refCode || !editingFile || dirty || (editingFile!==currentEdit.current && !documents.some(f=>f.url===editingFile.url && f.category===editingFile.category)))
+          throw Error("Save shared changes first, then reopen this form.");
+        reviewSelection.current?.check();
+        const id=fillableId(editingFile);
+        if(!id)throw Error("This document cannot be edited.");
+        const name=revisionName(id,sheets[id]?sheetTitle(id):id===5?'Vintage Maid insurance proposal':formTitles[id],agency.caseReferenceNumber||refCode,documents);
+        const [copy]=await uploadPermitForms([new File([revision],name,{type:"application/pdf"})],refCode);
+        controller.signal.throwIfAborted();
+        documents=mergeUploadedFiles(documents,[{...copy,category:editingFile.category}]);
+        synced={...automation,previous:automation.token,token:crypto.randomUUID()};
+      }
+      if(!revision||delta){
+      if(incompleteDraft){
+        synced={...automation,enabled:plan.enabled,previous:automation.token,token:crypto.randomUUID()};
+      }else if(permitAccess){
+        reviewSelection.current?.check();
+        const enabled=[...new Set([...plan.enabled,...force])];
+        const {state,added}=await synchronizeDrafts({
+          source:{...updatedSource,agency:{...nextAgency,caseReferenceNumber:agency.caseReferenceNumber.trim()||refCode||""}},
+          previous:automation,plan:{...plan,enabled,force},signal:controller.signal,cache:uploadsCache.current,
+          progress:(id,status)=>setProgress(old=>({...old,[id]:status}))
+        });
+        controller.signal.throwIfAborted();
+        synced=state;
+        documents=mergeUploadedFiles(documents,added);
+      }
       }
       const maidPayload = {
-        ...maid,
+        ...nextMaid,
         id: undefined, maidId:agency.maidId||undefined,
         photoDataUrl: maid.photoDataUrl || (maid.photoDataUrls[0] ?? ""),
         photoDataUrls: maid.photoDataUrls.length
@@ -1188,33 +1330,60 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
       };
 
       const caseReferenceNumber = agency.caseReferenceNumber.trim() || (isCreateMode ? "" : refCode || "");
-      const agencyPayload = { ...agency, caseReferenceNumber };
+      const agencyPayload = { ...nextAgency, caseReferenceNumber, incompleteDraft, ...(synced?{documentAutomation:synced}:{}) };
       if(agency.caseReferenceNumber!==caseReferenceNumber) setAgency(agencyPayload);
       const body = {
         existingRefCode: refCode || null,
         refCode: refCode || null,
         maid: maidPayload,
         agency: agencyPayload,
-        employer,
-        spouse,
-        familyMembers,
+        employer: nextEmployer,
+        spouse: nextSpouse,
+        familyMembers: nextFamily,
         notificationDate,
         documents: documents.map((f) => ({ category: f.category, fileUrl: f.url, fileName: f.name })),
       };
 
       const r = await fetch("/api/employers", {
+        signal:controller.signal,
         method: "POST",
         headers: { "Content-Type": "application/json", ...getAgencyAdminAuthHeaders() },
         body: JSON.stringify(body),
       });
       const d = (await r.json().catch(() => ({}))) as { error?: string; employer?: { refCode?: string } };
+      if(r.status===409)throw Error(d.error||"The case changed. Reload before saving again.");
       if (!r.ok || !d.employer?.refCode) throw new Error(d.error || "Failed to save employer contract");
+      if(delta){
+        applyingPdfRevision.current=true;
+        setMaid(nextMaid);setEmployer(nextEmployer);setAgency(nextAgency);
+        setSpouse(nextSpouse);setFamilyMembers(nextFamily);
+      }
       setDirty(false);
-      toast.success("Employer contract saved successfully!");
-      if (showStepTabs) navigate(adminPath(`/employment-contracts/${encodeURIComponent(d.employer.refCode)}/edit?step=4`));
+      if(synced){
+        setAutomation(synced);setPlan(initialPlan(synced));setPackRequest(0);
+        uploadsCache.current.clear();
+        setChosenDrafts([]);setSelectedDocs(new Set());
+        const by:Record<string,UploadedFile[]>={};
+        for(const doc of documents)(by[doc.category]??=[]).push(doc);
+        committedUploads.current = by;
+        setCategoryUploads(by);
+        const failures=synced.enabled.filter(id=>synced!.entries[id]?.error);
+        if(revision){
+          setEditingFile(undefined);
+          currentEdit.current=undefined;
+          toast.success(delta?"Saved PDF revision and updated Contract Details.":"Saved a new fillable revision under "+editingFile?.category);
+          if(delta&&failures.length)toast.warning("Check failed drafts "+failures.join(", ")+" before use.");
+        }else if(incompleteDraft)toast.success("Draft saved. Open a form to see available details.");
+        else if(failures.length)toast.warning("Case saved. Check failed forms "+failures.join(", ")+" and retry.");
+        else toast.success("Case saved and enabled documents synchronized.");
+        if(showStepTabs)setActiveStep(4);
+      }else toast.success("Employer contract saved successfully!");
+      if (showStepTabs||incompleteDraft||revision) navigate(adminPath(`/employment-contracts/${encodeURIComponent(d.employer.refCode)}/edit?step=4`));
       else navigate(adminPath(`/employment-contracts/${encodeURIComponent(d.employer.refCode)}`));
     } catch (e) {
       const message = e instanceof Error ? e.message : "";
+      setSaveError(message || "Save failed. Check your connection and retry.");
+      if(revision)throw e;
       const normalized = message.toLowerCase();
       if (/employer\.name is required|employer name.*required|full legal name/.test(normalized)) {
         showSaveValidation("employer-name", "Enter the employer's full legal name in Employer Details.", 3);
@@ -1226,7 +1395,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
         toast.error("We couldn't save this employer contract. Your entries are still on the form; please try again. If it keeps happening, contact support.");
       }
     }
-    finally { setIsSubmitting(false); }
+    finally { saving.current=false;setIsSubmitting(false); }
   };
 
   const handleDownloadForms = async () => {
@@ -1281,6 +1450,13 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
 
   return (
     <>
+      {editingFile && permitAccess && createPortal(<div className="fixed inset-0 z-[1100] overflow-auto overscroll-contain bg-slate-50 text-slate-900" role="dialog" aria-modal="true" aria-label="Edit fillable contract PDF">
+        <Suspense fallback={<p>Opening editor…</p>}>
+          <ContractFillableEditor file={editingFile} source={packSource} plan={plan} close={()=>setEditingFile(undefined)} save={(pdf,delta)=>submitContract([],pdf,delta)}/>
+        </Suspense>
+      </div>,document.body)}
+      {saveError&&<p role="alert" className="rounded bg-red-50 p-3 text-red-800">{saveError}</p>}
+      {isSubmitting&&<div role="status" className="fixed inset-0 z-[1200] grid place-content-center bg-slate-950/40"><div className="rounded-xl bg-white p-6 shadow">Saving contract · {Object.values(progress).filter(v=>v!=="Generating").length} forms processed{Object.keys(progress).filter(id=>progress[Number(id)]==="Generating").map(id=>" · Generating form "+id)}</div></div>}
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&display=swap');
         .ecp-root, .ecp-root * { font-family: 'Inter', sans-serif; }
@@ -1552,6 +1728,9 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                   <input id="contract-case-reference" aria-required={isCreateMode} aria-invalid={saveValidationError === "case-reference"} aria-describedby={saveValidationError === "case-reference" ? "contract-case-reference-error" : undefined} className={`${inp} ${saveValidationError === "case-reference" ? "border-red-500 ring-1 ring-red-300" : ""}`} value={agency.caseReferenceNumber} onChange={(e) => { setAgency({ ...agency, caseReferenceNumber: e.target.value }); if (saveValidationError === "case-reference") setSaveValidationError(null); }} placeholder="Enter case or agency registration number" />
                   {saveValidationError === "case-reference" ? <p id="contract-case-reference-error" role="alert" className="mt-1 text-xs font-semibold text-red-700">Enter the case or agency registration number.</p> : <p className="mt-1 text-[11px] text-slate-500">Required when adding a new employer contract.</p>}
                 </Field2>
+                <Field2 label="Agency branch"><input className={inp} value={agency.branch} onChange={e=>setAgency({...agency,branch:e.target.value})}/></Field2>
+                <Field2 label="Maid arrival date"><input type="date" className={inp} value={agency.arrivalDate} onChange={e=>setAgency({...agency,arrivalDate:e.target.value})}/></Field2>
+                <Field2 label="Deployment date"><input type="date" className={inp} value={agency.deploymentDate} onChange={e=>setAgency({...agency,deploymentDate:e.target.value})}/></Field2>
                 <Field2 label="Contract Date">
                   <input className={inp} value={agency.contractDate} onChange={(e) => setAgency({ ...agency, contractDate: e.target.value })} placeholder="YYYY-MM-DD" />
                 </Field2>
@@ -1568,19 +1747,24 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                     <p className="text-[11px] font-bold uppercase tracking-wider text-sky-700 mb-2.5">Fee Breakdown</p>
                     {pricePlans.length > 0 && <div className="mb-3 flex flex-wrap items-end gap-2">
                       <label className="min-w-52 flex-1 text-[11px] font-semibold text-sky-800">Fill fees from a price plan
-                        <select value={selectedPricePlanId} onChange={(event) => setSelectedPricePlanId(event.target.value)} className="mt-1 h-9 w-full rounded-md border border-sky-200 bg-white px-2 text-xs font-medium text-slate-700">
+                        <select value={selectedPricePlanId} onChange={(event) => {
+                          const id=event.target.value;
+                          setSelectedPricePlanId(id);
+                          const selected=pricePlans.find(p=>p.id===id);
+                          setAgency(old=>({...old,pricePlanId:id,...(selected?{priceNote:selected.note,priceComments:selected.comments,
+                            ...Object.fromEntries(PRICE_PLAN_FEE_KEYS.filter(key=>selected.fees[key]?.trim()).map(key=>[key,selected.fees[key]]))}:{})}));
+                        }} className="mt-1 h-9 w-full rounded-md border border-sky-200 bg-white px-2 text-xs font-medium text-slate-700">
                           <option value="">Choose a price plan</option>
                           {pricePlans.map((plan) => <option key={plan.id} value={plan.id}>{plan.name}{plan.isDefault ? " (Default)" : ""}</option>)}
                         </select>
                       </label>
-                      <button type="button" disabled={!selectedPricePlanId} onClick={() => {
-                        const plan = pricePlans.find((item) => item.id === selectedPricePlanId);
-                        if (!plan?.fees) return;
-                        setAgency((current) => ({ ...current, ...Object.fromEntries(["serviceFee", "deposit", "sipFee", "medicalFee", "transportFee", "documentFee", "placementFee", "insuranceFee"].filter((key) => plan.fees?.[key] !== undefined).map((key) => [key, plan.fees?.[key] ?? ""])) }));
-                      }} className="h-9 rounded-md bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">Apply plan</button>
+
                     </div>}
                     <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 sm:grid-cols-4">
                       {[
+                        {label:"POEA Fee",key:"poeaFee",ph:"$0.00"},
+                        {label:"Price plan note",key:"priceNote",ph:"Note"},
+                        {label:"Comments",key:"priceComments",ph:"Comments"},
                         { label: "Invoice Number", key: "invoiceNumber", ph: "1" },
                         { label: "Service Fee", key: "serviceFee", ph: "$0.00" },
                         { label: "Deposit", key: "deposit", ph: "$0.00" },
@@ -1630,7 +1814,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
 
               {/* Employer */}
               <Panel title="Employer Details" icon={<User className="h-3.5 w-3.5 text-white" />} color="violet">
-                {isCreateMode&&<EmployerPicker choose={(details,ref,priorSpouse,members)=>{
+                {(isCreateMode||!employer.name.trim())&&<EmployerPicker choose={(details,ref,priorSpouse,members)=>{
                   const changedEmployer = Boolean(agency.employerSourceRef && agency.employerSourceRef !== ref);
                   if(!window.confirm(changedEmployer
                     ? "Replace the employer and household and clear the previous fees, employment dates and WP link?"
@@ -1648,6 +1832,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                     ...(changedEmployer ? resetPartyTerms : {}),
                   }));
                   if (changedEmployer) {
+      setPlan(old=>({...old,overrides:{}}));setChosenDrafts([]);uploadsCache.current.clear();
                     setMaid(old => ({...old, wpApplicationType:""}));
                     setSelectedPricePlanId("");
                     setSelectedDocs(new Set());
@@ -1863,45 +2048,41 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
         {/* ═══ STEP 4: DOCUMENTS ═══ */}
         {(showStepFour || packRequest > 0) && (
           <div hidden={!showStepFour} className="ecp-section w-full space-y-3">
-            <div className="rounded-xl border border-amber-100 bg-amber-50 p-4">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <p className="text-[14px] font-bold text-amber-800 mb-2">Document preparation checklist</p>
-                  <div className="grid gap-1.5 text-[12px] text-amber-700 sm:grid-cols-2">
-                    {[
-                      "Upload a contract-details PDF to fill the form, then review and save it to the contract list.",
-                      "Confirm the maid profile and employer details before uploading signed documents.",
-                      "Use bulk upload for completed PDFs or Excel files and keep categories organized.",
-                      "Review uploaded files before downloading, printing, or sharing the contract set.",
-                    ].map((step, i) => (
-                      <div key={i} className="flex items-start gap-1.5">
-                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-amber-500 text-[10px] font-black text-white">{i + 1}</span>
-                        <span className="font-medium leading-snug">{step}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-                <button type="button" onClick={() => setBulkUploadOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-[13px] font-bold text-white hover:bg-amber-700 shadow-sm transition-colors">
-                  <Upload className="h-3.5 w-3.5" /> Bulk Upload Documents
-                </button>
-              </div>
-            </div>
-
             <div className="-mx-4 w-[calc(100%+2rem)] overflow-hidden rounded-md border border-blue-300 bg-white shadow-sm">
               <div className="flex items-center gap-2 border-b border-blue-300 bg-[#9fc5e8] px-3 py-2 sm:px-4">
                 <FilePlus2 className="h-4 w-4 text-blue-900" />
                 <h3 className="text-[13px] font-bold text-blue-950">Contract Documents &amp; Forms</h3>
-                <span className="ml-auto text-[11px] font-medium text-blue-900">Saved drafts and uploaded PDF or Excel forms</span>
+                <span className="ml-auto shrink-0 text-xs font-medium text-blue-950">
+                  {uploadedDocuments.length} {uploadedDocuments.length===1?"file":"files"}
+                </span>
               </div>
-              {refCode && !isCreateMode && !isLoading && <CaseSigning source={packSource} onComplete={completeCaseField} key={refCode} reference={refCode} files={uploadedDocuments} selected={selectedSigningDocuments} employer={employer.name} worker={maid.name} representative={agency.agencyWitness} dirty={dirty}/>}
-              {permitAccess && <div className="border-b border-blue-200 bg-slate-50">
-                <div className="flex flex-wrap items-center justify-between gap-3 p-4">
-                  <div><h4 className="font-bold text-blue-950">Prepare contract documents</h4>
-                    <p className="text-sm">Use the current contract, linked WP and matching invoice to preview all forms, including pricing.</p></div>
+              <div className="flex flex-wrap items-center gap-2 border-b border-blue-200 bg-slate-50 px-4 py-3">
+                {permitAccess && <>
                   <button type="button" disabled={isSubmitting} onClick={() => {assignDraftReference(); prepareForms();}}
-                    className="rounded-lg bg-blue-800 px-4 py-2 font-semibold text-white">Auto-fill all 12 documents</button>
-                </div>
+                    className="rounded-lg bg-blue-800 px-4 py-2 text-[13px] font-semibold text-white hover:bg-blue-900">Auto-fill all 12 documents</button>
+                  <button type="button" className="rounded-lg bg-teal-700 px-4 py-2 text-[13px] font-semibold text-white hover:bg-teal-800" disabled={isSubmitting} onClick={()=>setPermitOpen(true)}>
+                    {agency.wpApplicationId?"Edit WP draft":"Import WP draft"}
+                  </button>
+                </>}
+                <button type="button" onClick={() => setBulkUploadOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-[13px] font-bold text-white hover:bg-amber-700">
+                  <Upload className="h-3.5 w-3.5" /> Bulk upload
+                </button>
+                {permitAccess && <span className="text-[13px] text-slate-600 sm:ml-auto">
+                  {!employer.name.trim()||!maid.name.trim()?"Draft • Missing details stay blank.":plan.enabled.length ? "Saving updates "+plan.enabled.length+" enabled "+(plan.enabled.length===1?"form.":"forms.") : "Automatic drafts are off."}
+                </span>}
+              </div>
+              {permitAccess && <AgencyTemplateLibrary key={refCode} source={packSource} plan={plan} disabled={isSubmitting||isLoading}
+                attach={file=>{clearFilter();updateCategoryUploads(file.category,old=>mergeUploadedFiles(old,[file]))}}/>}
+              {refCode && !isCreateMode && !isLoading && (
+                <details ref={signingPanel} className="scroll-mt-24 border-b border-blue-200">
+                  <summary className="cursor-pointer bg-slate-50 px-4 py-2 text-sm font-semibold text-blue-950">
+                    In-person signing{chosenDrafts.length ? " ("+chosenDrafts.length+" selected)" : ""}
+                  </summary>
+                  <CaseSigning onRows={setSignRows} savedToken={automation.token} pickedDrafts={chosenDrafts} resetDrafts={()=>setChosenDrafts([])} source={packSource} onComplete={completeCaseField} key={refCode} reference={refCode} files={uploadedDocuments} selected={selectedSigningDocuments} employer={employer.name} worker={maid.name} representative={agency.agencyWitness} dirty={dirty}/>
+                </details>
+              )}
+              {permitAccess && <div className="border-b border-blue-200 bg-slate-50">
                 {generatedReference && generatedReference === agency.caseReferenceNumber && (
                   <p className="px-4 pb-2 text-sm">Generated case reference <strong>{generatedReference}</strong>. Change it in Agency if this case already has a number.</p>
                 )}
@@ -1909,44 +2090,70 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
                   {importNotes.map(note => <li key={note}>{note}</li>)}
                 </ul>}
                 {packRequest>0&&<Suspense fallback={<p className="p-4">Opening document review…</p>}>
-                  <ContractPackReview selectionRef={reviewSelection} key={packRequest} source={packSource} confirmFees={fees=>{setAgency(old=>({...old,...fees}));toast.success("Fees copied. Save the contract to retain them.");}} attach={async files=>{
-                    await attachReviewDrafts(files);
-                    toast.success("Review drafts added to their form categories. Save the contract.");
-                  }}/>
+                  <ContractPackReview selectionRef={reviewSelection} key={packRequest} source={packSource} confirmFees={fees=>{setAgency(old=>({...old,...fees}));toast.success("Fees copied. Save the contract to retain them.");}} plan={plan} updatePlan={updatePlan} focus={focusDraft} save={()=>void submitContract()}/>
                 </Suspense>}
-                <div className="flex flex-wrap items-center gap-3 p-4">
-                  <div className="min-w-52 flex-1">
-                    <h4 className="font-bold text-slate-900">WP draft &amp; fillable forms</h4>
-                    <p className="text-sm">{agency.wpApplicationId?"Linked to "+agency.wpReference+". Edit the draft or any of its 11 forms.":"Choose a saved WP draft or import one to fill blank contract details and prepare 11 forms."}</p>
-                  </div>
-                  <button type="button" className="rounded-lg bg-teal-700 px-4 py-2 font-semibold text-white" disabled={isSubmitting} onClick={()=>setPermitOpen(true)}>
-                    {agency.wpApplicationId?"Edit WP & forms":"Auto-fill from WP draft"}
-                  </button>
-                  {agency.wpApplicationId && <button type="button" className="text-sm text-slate-700 underline" onClick={()=>{
+                {agency.wpApplicationId && <div className="flex flex-wrap items-center gap-3 px-4 py-2 text-sm">
+                  <span>Linked WP draft · {agency.wpReference}</span>
+                  <button type="button" className="text-sm text-slate-700 underline" onClick={()=>{
                     if(!window.confirm("Unlink the WP draft? Existing contract details and PDF copies will remain. Review them before signing."))return;
                     setAgency(old=>({...old,wpApplicationId:"",wpReference:""}));setSelectedDocs(new Set());
-                  }}>Unlink</button>}
-                </div>
+                  }}>Unlink</button>
+                </div>}
                 {permitOpen && createPortal(<div className="fixed inset-0 z-[1000] overflow-auto overscroll-contain bg-slate-50 text-slate-900" role="dialog" aria-modal="true" aria-label="WP draft and fillable forms">
                   <Suspense fallback={<p className="p-6">Opening WP forms...</p>}>
                     <PermitForms contract={permitWorkspace}/>
                   </Suspense>
                 </div>,document.body)}
-                {!!categoryUploads[wpCategory]?.length && <>
+                {showWpFiles && <>
                   <p className="px-4 text-sm font-semibold">Attached WP and contract documents</p>
-                  <p className="px-4 text-xs">These copies stay as added. After edits, add fresh copies and select only the versions to sign. Save the contract before sending.</p>
+                  <p className="px-4 text-xs">Save the contract before sending selected copies for signing.</p>
                   <CategoryFileUpload category={wpCategory} refCode={refCode||agency.caseReferenceNumber||"temp"}
                     uploads={categoryUploads[wpCategory]} onUpload={updater=>updateCategoryUploads(wpCategory,updater)}
                     isSelected={file=>selectedDocs.has(docKey(file))} onToggleSelection={file=>toggleDoc(docKey(file))}/>
                 </>}
               </div>}
-              <div>
-                {[...DOCUMENT_SECTIONS, ...reviewOnlySections.filter(s => categoryUploads[s.title]?.length)].map((section) => (
+              {permitAccess && (
+                <details className="border-b border-blue-200">
+                  <summary className="cursor-pointer bg-slate-50 px-4 py-2 text-sm font-semibold text-blue-950">
+                    Automatic drafts
+                    {plan.enabled.some(id => automation.entries[id]?.error || automation.entries[id]?.conflicts.length) &&
+                      <span className="ml-2 text-amber-800">Review required</span>}
+                  </summary>
+                  <ContractDraftManager state={automation} plan={plan} change={updatePlan} progress={progress} busy={isSubmitting} dirty={dirty}
+                    edit={id=>{setFocusDraft(id);setPackRequest(n=>n+1);window.setTimeout(()=>document.querySelector('[aria-label="Contract PDF drafts"]')?.scrollIntoView(),100)}}
+                    save={ids=>void submitContract(ids)} files={uploadedDocuments} reference={refCode}
+                    signing={signRows} chosen={chosenDrafts} pick={setChosenDrafts}
+                    reviewSigning={()=>{
+                      if(signingPanel.current){
+                        signingPanel.current.open=true;
+                        signingPanel.current.scrollIntoView();
+                      }
+                    }}/>
+                </details>
+              )}
+              <div className="flex flex-wrap items-center gap-3 border-b bg-slate-50 px-4 py-2">
+                <label className="relative min-w-0 flex-[1_1_14rem]">
+                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400"/>
+                  <input type="search" aria-label="Search forms and files" placeholder="Search forms and files" value={formSearch} onChange={e=>setFormSearch(e.target.value)}
+                    className="w-full rounded-md border border-slate-200 bg-white py-2 pl-9 pr-2 text-sm"/>
+                </label>
+                {(query||filesOnly)&&!!formRows.length&&<button type="button" className="text-sm font-semibold text-blue-800 hover:underline" onClick={clearFilter}>Clear filters</button>}
+                <label className="flex items-center gap-2 text-sm text-slate-700">
+                  <input type="checkbox" checked={filesOnly} onChange={e=>setFilesOnly(e.target.checked)}/>With files only
+                </label>
+              </div>
+              {permitAccess && !filesOnly && library.controls}
+              <div className="divide-y divide-slate-200">
+                {!formRows.length&&!showWpFiles&&<p className="p-4 text-sm">No matching forms. <button type="button" onClick={clearFilter} className="text-blue-800 underline">Show all forms</button></p>}
+                {formRows.map(section=>(
                   <section key={section.title}>
-                    <h4 className="border-y border-blue-200 bg-[#c9def2] px-3 py-2 text-[14px] font-extrabold tracking-wide text-black sm:px-4">
-                      {section.title}
-                    </h4>
-                    <CategoryFileUpload
+                    <CategoryFileUpload compact links={permitAccess&&!filesOnly?library.links(section.title):null}
+                      protectedUrls={managedUrls}
+                      editFillable={permitAccess && refCode && !isCreateMode ? file=>{
+                        if(dirty)return toast.warning("Save contract changes before editing a document.");
+                        try{reviewSelection.current?.check()}catch{return toast.warning("Apply or cancel the pending preview edits first.")}
+                        setEditingFile(file);
+                      }:undefined}
                       category={section.title}
                       refCode={refCode || agency.caseReferenceNumber || "temp"}
                       uploads={categoryUploads[section.title] ?? []}
@@ -1979,7 +2186,7 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
         {isCreateMode ? (
           <div className="sticky bottom-0 z-40 -mx-4 px-4 pb-4 pt-2">
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white/95 px-4 py-3 shadow-xl backdrop-blur-md">
-              <p className="text-[13px] font-medium text-gray-600">Save Contract stores the case and selected review PDFs.</p>
+              <p className="text-[13px] font-medium text-gray-600">{requireEmployerName ? "Enter the employer name to save. You can add a worker later." : "Save a draft with just the case reference and date. Add the employer and worker later."}</p>
               <button type="button" onClick={() => void submitContract()} disabled={isSubmitting}
                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-6 py-2.5 text-[14px] font-bold text-white shadow-md hover:bg-emerald-700 active:scale-95 disabled:opacity-50 disabled:cursor-default transition-all">
                 {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
@@ -1990,22 +2197,23 @@ export const EmploymentContractPage = ({ mode = "view" }: { mode?: EmploymentCon
         ) : (
           <div className="sticky bottom-0 z-40 -mx-4 px-4 pb-4">
             <div className="rounded-xl border border-gray-200 bg-white/95 shadow-xl backdrop-blur-md px-4 py-3">
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button type="button" onClick={handleSelectAll}
+              {hiddenCount>0 && <p className="mb-2 text-sm text-amber-800">{hiddenCount} selected file(s) outside this filter. <button type="button" className="underline" onClick={clearFilter}>Show all</button></p>}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className={uploadedDocuments.length?"flex flex-wrap items-center gap-2":"hidden"}>
+                  <button type="button" disabled={!allDocKeys.length && !selectedDocs.size} onClick={handleSelectAll}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3.5 py-2 text-[13px] font-bold text-gray-700 hover:border-gray-300 hover:bg-gray-50 transition-colors">
                     <Check className="h-3.5 w-3.5" />
-                    {allSelected ? "Deselect All" : "Select All"}
+                    {allSelected || hiddenCount ? "Clear selection" : query ? "Select shown" : "Select saved files"}
                   </button>
                   <button type="button" onClick={() => void handleDownloadSelected()} disabled={selectedDocs.size === 0 || isDownloadingSelected}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2 text-[13px] font-bold text-sky-700 hover:bg-sky-100 disabled:opacity-40 disabled:cursor-default transition-colors">
+                    className="inline-flex max-sm:disabled:hidden items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2 text-[13px] font-bold text-sky-700 hover:bg-sky-100 disabled:opacity-40 disabled:cursor-default transition-colors">
                     {isDownloadingSelected ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-                    {isDownloadingSelected ? "Preparing…" : "Download Forms"}
+                    {isDownloadingSelected ? "Preparing…" : "Download saved files"}
                     {selectedDocs.size > 0 && <span className="rounded-full bg-sky-200 px-1.5 py-0.5 text-[11px] font-black">{selectedDocs.size}</span>}
                   </button>
                   <button type="button" onClick={handleOpenESignSetup} disabled={!selectedSigningDocuments.length}
-                    className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-[13px] font-bold text-white hover:bg-blue-700 disabled:cursor-default disabled:opacity-40 transition-colors">
-                    <FileCheck2 className="h-3.5 w-3.5" /> Send All Selected Forms for E-Sign
+                    className="inline-flex max-sm:disabled:hidden min-h-10 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-[13px] font-bold text-white hover:bg-blue-700 disabled:cursor-default disabled:opacity-40 transition-colors">
+                    <FileCheck2 className="h-3.5 w-3.5" /> Send selected files for E-Sign
                     {selectedSigningDocuments.length > 0 && <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[11px] font-black">{selectedSigningDocuments.length}</span>}
                   </button>
                 </div>

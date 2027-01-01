@@ -105,3 +105,49 @@ having count(*) > 1;
 7. Verify separately that the remote signing option stays outside the supervised flow. Never use a real phone number for this test.
 
 Before production, verify all required master versions with actual staging storage, check Worker limits on large scans and long names, and obtain agency approval for signing. Session percentages count recorded sessions, not the entire 12-form pack.
+
+## Case document library and incomplete drafts
+
+### Local release scope
+
+Changes are local on the existing main working tree. No live migration, signing, upload, merge or deployment was performed. Production recommendation is **NO-GO** pending staging.
+
+The existing implementation uses React/Vite, a Cloudflare Worker, Supabase RPCs and private storage. No framework migration, new OCR service or paid dependency was introduced. The existing Smart Autofill profile pipeline, database selectors, document mappings, WP editor, approval checks, signer roles, signing history and editable PDF renderers remain in use.
+
+### Staff workflow
+
+1. Open **Add a New Employer**. Keep the generated reference or enter the correct agency number. Check the date and save. A draft can omit both people. The agency's existing revision RPC enforces uniqueness at save.
+2. Open **Contract Documents & Forms**. Click any blue document name to preview a freshly populated unsigned PDF. The 30 sample subjects are grouped first, with the existing safety review under its safety heading and other review forms included. The [coverage table](agency-form-coverage.md) identifies the internal worksheets. The optional template menu still offers blank copies and Excel.
+3. Select a saved worker by name or code and an employer from a previous case. Choose a plan to copy its available fees, then adjust contract fees and save. Plan values are snapshots. Changing the original plan does not update previously saved amounts. Arrival, deployment, branch and POEA information is stored with the case. Only existing mapped PDF fields receive data.
+4. Reopen a name for a fresh copy. Use **Edit Fillable** to save document-specific edits separately. Uploaded files, manual revisions and signed outputs remain independent. The list flags manual revisions for comparison. It does not merge their PDF edits into the current shared copy. Existing override conflict detection continues for automated drafts. The biodata PDF is a static export from the linked profile or a blank background without a profile. It has no editable field definitions.
+5. Tick forms and choose **Sign Selected Forms**. Review the matching approved versions in the in-person panel. An unsigned preview is not a signable master. Unapproved worksheets cannot be signed through this selection. Check an existing signature session in history before starting any new revision.
+
+### Implementation
+
+- `frontend/src/components/EmploymentContractFormPage.tsx` integrates the library with category rows, case creation, profile selection, plan snapshots, saved revisions and signing. Separate case keys prevent UI state carrying between references.
+- `frontend/src/components/useCaseLibrary.tsx` manages previews, selection, sequential generation, print and downloads. `frontend/src/lib/caseLibrary.ts` maps names and uses the existing PDF generators. Each batch shares preparation within that request. No permanent PDF is created by opening a link.
+- `frontend/src/lib/contractPack.ts` and `frontend/src/lib/prepareContract.ts` allow explicit unsigned previews with incomplete identities. Normal package validation stays enabled. The preview uses the currently loaded form values. Reload after another staff member saves changes. Existing optimistic concurrency checks guard versioned saves.
+- `functions/api/[[...path]].ts` handles explicitly marked incomplete drafts with revision metadata. The existing agency restriction still applies. The separate legacy Express controller was not changed. Test using the Worker route.
+- `supabase/20270102_contract_incomplete_drafts.sql` requires the December 18 fast-save function and January 1 revision migration. It adjusts the installed validation guard, preserves the save transaction and permissions, and stops if the prior function is unexpected. It does not rewrite existing records.
+- `frontend/src/test/case-library.test.ts` and `frontend/src/test/contract-flow.test.ts` cover library identity, unsigned validation, preparation reuse, refreshed fields, cancellation and draft API restrictions.
+
+### Evidence from fictional cases
+
+- Local Edge used intercepted API fixtures, in-memory file storage and the actual SQL functions in PGlite. A blank case opened all 37 document links without uploading a PDF. Form B was edited, saved as a revision, reloaded and reopened with the changed text and checkbox.
+- A second path selected a saved employee by reference and a previous employer with spouse and family. Saving synchronized 12 review documents. The linked biodata opened without a second upload. Both PDFs in the selected ZIP contained the expected fictional names, salary 820 and service fee 602. The selected plan also saved POEA 144 in the case.
+- An all-forms ZIP contained 37 distinct readable PDFs. 36 had native widgets. A reloaded Form A reflected salary 905 after a change from 700. Preview and ZIP access produced no case writes. No physical printer output was verified.
+- Local signing selection passed two matching fictional masters into the signing panel. Separate Worker fixture tests cover signing, recovery, repeat requests, unauthorized access, final download, locked fields and preservation across corrections. No official original was approved. Full hosted multi-document signing remains to be tested.
+- PGlite rejected missing dates on unnamed drafts, invalid draft flags, duplicate case references, foreign-agency edits and stale revision tokens. The new migration ran twice successfully. This does not establish hosted Supabase permissions or actual concurrent network behavior.
+- SHA-256 matched all 41 pre-change files tracked for this task, including the review backgrounds, biodata backgrounds, PDF generators, field definitions and field editor library. The protected master files were not edited. No pixel comparison against official originals was performed.
+
+### Release checks and remaining work
+
+The full local regression suite passed 225 tests in 48 suites using a 20-second test timeout. An earlier run hit the default five-second limit for the salary schedule. Frontend TypeScript, the production build, whitespace checks and the Wrangler dry run passed. The Worker bundle measured 2996.67 KiB before compression and 670.13 KiB gzip. These are bundle sizes, not runtime memory or CPU measurements. The browser renders documents sequentially, but ZIP and merged printing still hold multiple files in memory.
+
+Before release, management and QA should complete the following.
+
+- [ ] Provide an authorized isolated staging Worker, private Supabase project and test Make scenario with usage approval. Run the migration there after reviewing installed function definitions. Confirm rollback and agency-level permissions.
+- [ ] Repeat the full upload, OCR, correction, profile save and case workflow with text and scanned PDFs, JPEG and PNG. Current tests cover the saved-profile path and mock provider behavior. No external OCR calls were made.
+- [ ] Exercise hosted private downloads, signed URLs, failed uploads, concurrent writes, cross-agency denials, stale case changes and recovery. Verify Windows print dialogs and signed downloads with the target devices. Measure hosted Worker resource use and large browser ZIP performance.
+- [ ] Obtain current approved originals, translations, signing field mappings and witness decisions. Compare actual approved documents with the review copies. Repeat supervised multi-document signing and verify history and integrity after a correction.
+- [ ] Obtain explicit release approval. No change to production is authorized by these tests.

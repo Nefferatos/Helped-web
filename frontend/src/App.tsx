@@ -73,6 +73,7 @@ const AgencyInvoiceSettingsPage = lazyRoute(() => import("@/pages/AgencyInvoiceS
 const AddEmployment = lazyRoute(() => import("@/pages/AddEmployment"));
 const EmploymentContractView = lazyRoute(() => import("@/pages/EmploymentContractView"));
 const ContractESignSetupPage = lazyRoute(() => import("@/pages/ContractESignSetupPage"));
+const HandoverDownload = lazyRoute(() => import("@/pages/HandoverDownload"));
 const EditEmployer = lazyRoute(() => import("@/pages/EditEmployer"));
 const AdminSupportChat = lazyRoute(() => import("@/pages/AdminSupportChat"));
 const RequestsPage = lazyRoute(() => import("@/pages/RequestsPage"));
@@ -165,7 +166,8 @@ interface AgencyAdminMeResponse {
   };
 }
 
-const ProtectedAdminRoute = ({ children }: { children: ReactNode }) => {
+const ProtectedAdminRoute = ({ children, resumeHandover }: { children: ReactNode; resumeHandover?: boolean }) => {
+  const current = useLocation();
   const token = getAgencyAdminToken();
   const storedAdmin = getStoredAgencyAdmin();
   const storedAdminId = storedAdmin?.id ?? null;
@@ -228,7 +230,7 @@ const ProtectedAdminRoute = ({ children }: { children: ReactNode }) => {
   }
 
   if (status === "denied") {
-    return <Navigate to={adminPath("/login")} replace />;
+    return <Navigate to={adminPath("/login")} state={resumeHandover ? {handover: current.pathname} : undefined} replace />;
   }
 
   return <>{children}</>;
@@ -390,6 +392,8 @@ const App = () => {
             <Route path="/auth/tiktok/callback" element={withRouteLoader(<TikTokCallback />)} />
             <Route path="/agencies" element={withRouteLoader(<AgenciesPage />)} />
             <Route path="/agencies/:id" element={withRouteLoader(<AgencyDetailsPage />)} />
+            <Route path="/agencyadmin/employment-contracts/:refCode/handover-2027"
+              element={withRouteLoader(<ProtectedAdminRoute resumeHandover><HandoverDownload /></ProtectedAdminRoute>)} />
             <Route path="/agencyadmin/login" element={withRouteLoader(<AgencyPortal embedded />)} />
             <Route path="/agencyadmin/fdw-review" element={<Navigate to="/agencyadmin/work-permit-applications" replace />} />
             <Route path="/dashboard/whatsapp-broadcast" element={withRouteLoader(<ProtectedAdminRoute><AdminShell><WhatsAppBroadcastPage /></AdminShell></ProtectedAdminRoute>)} />

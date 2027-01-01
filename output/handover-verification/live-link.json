@@ -1,0 +1,78 @@
+{
+  "url": "https://rinzinagency.com/agencyadmin/employment-contracts/03149/handover-2027",
+  "start": "2026-12-31T17:48:02.471Z",
+  "reads": [
+    {
+      "path": "/api/agency-auth/me",
+      "status": 200
+    },
+    {
+      "path": "/api/agency-auth/me",
+      "status": 200
+    },
+    {
+      "path": "/api/employers/03149",
+      "status": 200
+    },
+    {
+      "path": "/api/company",
+      "status": 200
+    },
+    {
+      "path": "/api/agency-auth/me",
+      "status": 200
+    },
+    {
+      "path": "/api/employers/03149",
+      "status": 200
+    },
+    {
+      "path": "/api/company",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/12-1.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/agency-auth/me",
+      "status": 200
+    },
+    {
+      "path": "/api/employers/03149",
+      "status": 200
+    },
+    {
+      "path": "/api/company",
+      "status": 200
+    }
+  ],
+  "writeAttempts": 0,
+  "pdf": {
+    "filenameMatches": true,
+    "sha256": "d310a2f6a7286c2acd9103da8eee48a48df8ad364d0ffee204700fbf1b6f9380",
+    "bytes": 369632
+  },
+  "word": {
+    "filenameMatches": true,
+    "sha256": "8664cdc9320326d155564c4466e5eb4efdf30c9f4021efd506c9efa1fcc75e3b",
+    "bytes": 2072
+  },
+  "editChecks": {
+    "pdf": {
+      "bytes": 369632,
+      "sha256": "d310a2f6a7286c2acd9103da8eee48a48df8ad364d0ffee204700fbf1b6f9380",
+      "widgets": 35,
+      "date_and_checkbox_reopened": true,
+      "source_unchanged": true
+    },
+    "word": {
+      "bytes": 2072,
+      "sha256": "8664cdc9320326d155564c4466e5eb4efdf30c9f4021efd506c9efa1fcc75e3b",
+      "paragraph_edited_saved_reopened": true,
+      "source_unchanged": true
+    },
+    "caseMatchedBoth": true,
+    "editionBoth": true
+  }
+}

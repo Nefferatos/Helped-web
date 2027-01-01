@@ -2192,7 +2192,7 @@ const saveEmployerContractFast = async (
   try {
     result = await callSupabaseRpc(
       supabase,
-      "save_helped_employer_contract_fast",
+      payload.agency?.documentAutomation ? "save_helped_employer_contract_revision" : "save_helped_employer_contract_fast",
       {
         p_app_id: supabase.rowId,
         p_agency_id: agencyId,
@@ -2205,6 +2205,7 @@ const saveEmployerContractFast = async (
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (/\(404\):.*PGRST202|could not find the function .*schema cache/i.test(message)) {
+      if(payload.agency?.documentAutomation) throw Error("Draft migration required.");
       return null;
     }
     if (/EMPLOYER_CONTRACT_NOT_FOUND|\(404\):.*P0002/i.test(message)) {
@@ -12656,7 +12657,9 @@ app.post(
       (employerPayload as { name?: unknown }).name,
     );
 
-    if (!employerName) {
+    const incomplete = agencyPayload.incompleteDraft === true &&
+      !!agencyPayload.documentAutomation && !!toTrimmedString(agencyPayload.contractDate);
+    if (!employerName && !incomplete) {
       return c.json({ error: "Enter the employer's full legal name in Employer Details." }, 400);
     }
     const suppliedCaseReference = toTrimmedString(
@@ -12686,7 +12689,22 @@ app.post(
       delete maidPayload.id;
       delete maidPayload.maidId;
     }
-    const directSave = await saveEmployerContractFast(
+    const revision=agencyPayload.documentAutomation as {token?:string;previous?:string;entries?:Record<string,{file?:{url?:string}}> }|undefined;
+    if(revision!==undefined){
+      if(!revision?.token || typeof revision.previous!=="string" || !revision.entries || admin.agencyId!==1)
+        return c.json({error:"Invalid document revision."},400);
+      for(const entry of Object.values(revision.entries)){
+        if(!entry?.file)continue;
+        const parsed=parseEmployerContractStorageReference(toTrimmedString(entry.file.url));
+        if(!parsed || parsed.agencyId!==admin.agencyId || !parsed.objectPath.startsWith("contracts/"))
+          return c.json({error:"Invalid document ownership."},403);
+      }
+      if(body.documents?.some(d=>d.fileUrl?.startsWith("storage://")&&parseEmployerContractStorageReference(d.fileUrl)?.agencyId!==admin.agencyId))
+        return c.json({error:"Invalid document ownership."},403);
+    }
+    let directSave:Awaited<ReturnType<typeof saveEmployerContractFast>>;
+    try {
+    directSave = await saveEmployerContractFast(
       c.env,
       admin.agencyId,
       existingRefCode || null,
@@ -12700,6 +12718,14 @@ app.post(
         documents: body.documents,
       },
     );
+
+    } catch(error) {
+      const reason=error instanceof Error?error.message:"";
+      if(/DRAFT_REVISION_CONFLICT|DUPLICATE_CONTRACT_CASE/.test(reason))
+        return c.json({error:"Case already saved or changed elsewhere. Reload the contract list before retrying."},409);
+      if(reason==="Draft migration required.")return c.json({error:"Contract draft migration required. Contact your administrator."},503);
+      throw error;
+    }
     if (directSave) {
       return c.json({
         employer: directSave.employer,
@@ -12735,6 +12761,12 @@ app.post(
       return c.json({ error: "Contract not found. Reload the contract and try again." }, 404);
     }
 
+    if(revision){
+      const prior=data.employers[existingIndex]?.agency?.documentAutomation as {token?:string}|undefined;
+      if((prior?.token??"")!==revision.previous||revision.previous===revision.token||
+        (existingIndex===-1&&data.employers.some(item=>(item.agencyId??1)===admin.agencyId&&toTrimmedString(item.agency.caseReferenceNumber).toLowerCase()===realCaseReference.toLowerCase())))
+        return c.json({error:"Case already saved or changed elsewhere. Reload before retrying."},409);
+    }
     const id =
       existingIndex === -1
         ? data.counters.employers++
@@ -15111,7 +15143,7 @@ app.post("/api/in-person-signing/sessions", requireAgencyAdminAuth, canManageAge
   if (!contract || !documentStorageRef || (!instance && !isOriginalTemplateDocument)) return c.json({ error: "This PDF was not generated from the selected approved template version." }, 409);
   const caseHash=await signingCaseHash(contract,data);
   if(instance && instance.case_sha256 !== caseHash) return c.json({error:"The saved case changed. Regenerate this PDF before signing."},409);
-  if(!contract.employer.name || !contract.maid.name || (template.required_signer_roles.includes("AGENCY") && !toTrimmedString(contract.agency.agencyWitness)))
+  if(!toTrimmedString(contract.employer.name) || !toTrimmedString(contract.maid.name) || (template.required_signer_roles.includes("AGENCY") && !toTrimmedString(contract.agency.agencyWitness)))
     return c.json({error:"Complete the employer, worker and required representative details before signing."},400);
   const sourceBytes = await fetchPrivateEmployerContractObject(storage, documentStorageRef, admin.agencyId);
   const sourceSha256 = sourceBytes ? await sha256Bytes(sourceBytes) : "";

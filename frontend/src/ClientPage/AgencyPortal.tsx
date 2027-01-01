@@ -20,7 +20,7 @@ import {
   getAgencyAdminToken,
   saveAgencyAdminAuth,
 } from "@/lib/agencyAdminAuth";
-import { adminPath } from "@/lib/routes";
+import { adminPath, handoverReturnPath } from "@/lib/routes";
 import PublicSiteNavbar from "@/components/PublicSiteNavbar";
 import OtpInput from "@/components/OtpInput";
 import AgencyBrandImage from "./assets/maid_agency_logo_81.jpg";
@@ -70,6 +70,7 @@ type AgencyPortalPageProps = {
 export default function AgencyPortalPage({ embedded = false }: AgencyPortalPageProps) {
   const navigate = useNavigate();
   const location = useLocation();
+  const destination = handoverReturnPath(location.state?.handover) ?? adminPath("/dashboard");
   const isEmbedded = embedded || location.pathname.startsWith("/client/");
 
   const [username, setUsername] = useState("");
@@ -106,9 +107,9 @@ export default function AgencyPortalPage({ embedded = false }: AgencyPortalPageP
   useEffect(() => {
     if (getAgencyAdminToken()) {
       sessionStorage.removeItem(PENDING_KEY);
-      navigate(adminPath("/dashboard"));
+      navigate(destination);
     }
-  }, [navigate]);
+  }, [navigate, destination]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -136,7 +137,7 @@ export default function AgencyPortalPage({ embedded = false }: AgencyPortalPageP
       }
       saveAgencyAdminAuth(data.token, data.admin);
       toast.success("Agency admin logged in");
-      navigate(adminPath("/dashboard"));
+      navigate(destination);
     } catch (error) {
       clearAgencyAdminAuth();
       toast.error(error instanceof Error ? error.message : "Unable to continue");
@@ -165,7 +166,7 @@ export default function AgencyPortalPage({ embedded = false }: AgencyPortalPageP
       }
       saveAgencyAdminAuth(data.token, data.admin);
       toast.success("Email verified — welcome to your dashboard!");
-      navigate(adminPath("/dashboard"));
+      navigate(destination);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Verification failed");
     } finally {

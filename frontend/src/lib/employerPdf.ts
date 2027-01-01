@@ -90,50 +90,66 @@ export const getEmployerDocumentUrl = (reference: string) =>
     ? `/api/employer-files/view?ref=${encodeURIComponent(reference)}`
     : reference;
 
-export const openEmployerDocument = async (
-  file: EmployerDocumentFile,
-  download = false,
-) => {
+export async function storedDocument(file: EmployerDocumentFile) {
   const url = getEmployerDocumentUrl(file.url);
   const response = await fetch(url, {
-    headers: url.startsWith("/api/") ? { ...getAgencyAdminAuthHeaders() } : undefined,
+    headers: url.startsWith("/api/") ? getAgencyAdminAuthHeaders() : undefined,
+    cache: "no-store",
   });
-  if (!response.ok) throw new Error(`Failed to load ${file.name}`);
-
-  const objectUrl = URL.createObjectURL(await response.blob());
-  if (download) {
-    const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = file.name;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-    return;
+  if (!response.ok) throw Error("Could not retrieve " + file.name + ". Check access and retry.");
+  const blob = await response.blob();
+  if (!blob.size) throw Error("The stored file is empty. Choose another copy or regenerate it.");
+  if (!isPdfFile(file)) return blob;
+  try {
+    if (!(await blob.slice(0, 5).text()).startsWith("%PDF-") || !(await blob.slice(-2048).text()).includes("%%EOF"))
+      throw Error();
+    const { PDFDocument } = await loadPdfLib();
+    const pdf = await PDFDocument.load(await blob.arrayBuffer(), {ignoreEncryption:true});
+    if (!pdf.getPageCount()) throw Error();
+  } catch {
+    throw Error("The stored PDF is incomplete or unreadable. Retry or generate a new draft.");
   }
+  // Keep the exact bytes, including any original signatures and field appearances.
+  return blob.slice(0, blob.size, "application/pdf");
+}
 
-  const preview = window.open(objectUrl, "_blank", "noopener,noreferrer");
-  if (!preview) {
-    URL.revokeObjectURL(objectUrl);
-    throw new Error("Allow pop-ups to view this document");
-  }
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+export const openEmployerDocument = async (file: EmployerDocumentFile, download = false) => {
+  const blob = await storedDocument(file);
+  if (download) return downloadBlob(file.name, blob);
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 };
 
 export const printEmployerDocument = async (file: EmployerDocumentFile) => {
-  const url = getEmployerDocumentUrl(file.url);
-  const response = await fetch(url, {
-    headers: url.startsWith("/api/") ? { ...getAgencyAdminAuthHeaders() } : undefined,
-  });
-  if (!response.ok) throw new Error(`Failed to load ${file.name}`);
-  const objectUrl = URL.createObjectURL(await response.blob());
-  const preview = window.open(objectUrl, "_blank", "noopener,noreferrer");
-  if (!preview) {
-    URL.revokeObjectURL(objectUrl);
-    throw new Error("Allow pop-ups to print this document");
+  const blob = await storedDocument(file);
+  const url = URL.createObjectURL(blob);
+  const frame = document.createElement("iframe");
+  frame.title = "Print PDF";
+  frame.style.cssText = "position:fixed;width:1px;height:1px;bottom:0;right:0;border:0";
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => reject(Error("PDF print preview timed out. Download and print from your reader.")), 20000);
+      frame.onload = () => {
+        clearTimeout(timeout);
+        try {
+          if (!frame.contentWindow) throw Error("Open the downloaded PDF to print.");
+          frame.contentWindow.print();
+          resolve();
+        } catch (error) { reject(error); }
+      };
+      frame.src = url;
+      document.body.appendChild(frame);
+    });
+  } finally {
+    window.setTimeout(() => {frame.remove(); URL.revokeObjectURL(url);}, 60_000);
   }
-  preview.addEventListener("load", () => preview.print(), { once: true });
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
 };
 
 /** Download one selected file, or package multiple authenticated files into one ZIP. */
@@ -154,11 +170,7 @@ export const downloadEmployerDocuments = async (
   const safeName = (value: string) => value.replace(/[<>:"/\\|?*\x00-\x1F]/g, "_").trim() || "document";
 
   for (const file of files) {
-    const url = getEmployerDocumentUrl(file.url);
-    const response = await fetch(url, {
-      headers: url.startsWith("/api/") ? { ...getAgencyAdminAuthHeaders() } : undefined,
-    });
-    if (!response.ok) throw new Error(`Failed to download ${file.name}`);
+    const response = await storedDocument(file);
     const folder = safeName(file.category);
     const name = safeName(file.name);
     let path = `${folder}/${name}`;
@@ -293,7 +305,8 @@ const generateFormHtml = (formData: FormData | undefined) => {
   return html;
 };
 
-const downloadBlob = (filename: string, blob: Blob) => {
+export const downloadBlob = (filename: string, blob: Blob) => {
+  if (!blob.size) throw Error("Empty document. Regenerate and retry.");
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -301,7 +314,7 @@ const downloadBlob = (filename: string, blob: Blob) => {
   document.body.appendChild(link);
   link.click();
   link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 };
 
 export const downloadMergedEmployerPdf = async (

@@ -6,7 +6,8 @@ import {
 } from "../../../shared/work-permit-application";
 import { caseDocumentIds, monthlyAmount, inheritedValues } from "./workPermitCase";
 import { docs, generate, list, pages, read, type Page, type Values } from "./fdwReview";
-import { makeWorkPermitPdf } from "./workPermitDraftPdf";
+import { reviewDownloadName, reviewEdition } from "./contractPermit";
+import { draftValueSize, makeWorkPermitPdf } from "./workPermitDraftPdf";
 
 type Fields = Record<string, unknown>;
 export type ContractSource = {
@@ -82,6 +83,7 @@ export function buildContractData(
   company: Company,
   invoices: Invoice[] = [],
   linked?: WorkPermitApplication,
+  unsignedPreview = false,
 ) {
   const { agency: a, employer: e, maid: m } = c;
   const bound = contractBindings("", m, e, a, company);
@@ -90,7 +92,7 @@ export function buildContractData(
     !str(m.name) && "Maid → Full Name",
     !str(e.name) && "Employer → Full Name",
   ].filter(Boolean);
-  if (missing.length) throw Error("Complete " + missing.join(" and ") + " to prepare the document package.");
+  if (missing.length && (!unsignedPreview || !str(a.caseReferenceNumber))) throw Error("Complete " + missing.join(" and ") + " to prepare the document package.");
   if (
     linked &&
     (norm(linked.maid.fullName) !== norm(m.name) || norm(linked.employer.fullName) !== norm(e.name))
@@ -259,7 +261,18 @@ export function buildContractData(
     values,
     agency,
     licence,
+    sheetInfo: {
+      invoice: str(a.invoiceNumber),
+      previousName: str(m.nameOfReplacement),
+      previousPassport: str(m.passportOfMaid),
+    },
     contractDate: date(a.contractDate),
+    bindings: bound,
+    overrides: {} as Record<number, Values>,
+    // Keep the current contract address separate from any saved WP continuation lines.
+    handoverAddress: ["addressLine1","addressLine2","postalCode"].some(key => key in e)
+      ? [str(e.addressLine1), str(e.addressLine2), str(e.postalCode)] : undefined,
+    handoverId: "nric" in e ? bound.EMPLOYER_ID : undefined,
     warnings,
   };
 }
@@ -276,10 +289,20 @@ export const titles: Record<number, string> = {
   1: "WP draft application",
   ...docs,
 };
+export function packFilename(pack: Pack, id: number) {
+  if (!pack.data.maid.fullName.trim()) return titles[id]+" - "+pack.data.applicationReference.replace(/[^a-zA-Z0-9_-]/g,"-")+".pdf";
+  return reviewDownloadName(id, titles[id], pack.data.maid.fullName);
+}
 export function documentValues(pack: Pack, id: number) {
   const values = { ...pack.values };
+  if (id === 12) {
+    if (pack.handoverAddress) {
+      [values.address, values["Address line 2"], values["Address line 3"]] = pack.handoverAddress;
+    }
+    if (pack.handoverId !== undefined) values.id = pack.handoverId;
+  }
   if ([3, 4].includes(id) && values.date === undefined) values.date = pack.contractDate;
-  return values;
+  return { ...values, ...pack.overrides[id] };
 }
 export function missingFields(pack: Pack, id: number) {
   const values = documentValues(pack, id);
@@ -292,27 +315,67 @@ export function missingFields(pack: Pack, id: number) {
           .map((f) => f.k);
   return [...new Set(keys.filter((k) => !read(values, k)))];
 }
+async function reviewDraft(pack: Pack, editable: boolean) {
+  const fields: import("./workPermitDraftPdf").DraftCell[] | undefined = editable ? [] : undefined;
+  const draft = makeWorkPermitPdf(pack.data, { name: pack.agency, licenceNo: pack.licence }, { sample: true, fields });
+  if (!fields) return draft.output("blob");
+  const { PDFDocument, StandardFonts } = await import("pdf-lib");
+  const pdf = await PDFDocument.load(draft.output("arraybuffer"));
+  const font = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const form = pdf.getForm();
+  const pt = 72 / 25.4;
+  fields.forEach((cell, index) => {
+    const page = pdf.getPage(cell.page - 1);
+    const field = form.createTextField(cell.label.replaceAll(".", "") + " " + index);
+    const width = cell.width * pt;
+    const size = Math.min(draftValueSize, (width - 2) / (font.widthOfTextAtSize(cell.value || "", 1) || 1));
+    if (size < 4) throw Error("Please shorten " + cell.label + " in the WP draft.");
+    field.addToPage(page, { x: cell.x * pt, y: page.getHeight() - (cell.y + cell.height) * pt,
+      width, height: cell.height * pt, borderWidth: 0, backgroundColor: undefined, font });
+    field.setFontSize(size);
+    field.setText(cell.value || "");
+  });
+  form.updateFieldAppearances(font);
+  return new Blob([new Uint8Array(await pdf.save())], { type: "application/pdf" });
+}
+
 export async function renderContractPack(
   pack: Pack,
   load: (page: Page) => Promise<Blob>,
   original?: Blob,
   selected: readonly number[] = caseDocumentIds,
+  editable = false,
 ) {
+  if (norm(pack.values.worker) !== norm(pack.data.maid.fullName) ||
+      norm(pack.values.employer) !== norm(pack.data.employer.fullName) ||
+      norm(pack.values.ref) !== norm(pack.data.applicationReference))
+    throw Error("Update the worker, employer or reference on the contract before regenerating.");
   const result = new Map<number, Blob>();
   for (const id of caseDocumentIds.filter((id) => selected.includes(id))) {
     try {
       const blob =
         id === 1
-          ? (original ??
-            makeWorkPermitPdf(
-              pack.data,
-              { name: pack.agency, licenceNo: pack.licence },
-              { sample: true },
-            ).output("blob"))
-          : new Blob([new Uint8Array(await generate(id, false, documentValues(pack, id), load, true))], {
+          ? (original ?? await reviewDraft(pack, editable))
+          : id === 12 && editable
+            ? await (await import("./handoverPdf")).handoverPdf(documentValues(pack,id))
+          : new Blob([new Uint8Array(await generate(id, editable, documentValues(pack, id), load, true))], {
               type: "application/pdf",
             });
-      result.set(id, blob);
+      if (editable) {
+        const { PDFDocument, StandardFonts, rgb } = await import("pdf-lib");
+        const pdf = await PDFDocument.load(await blob.arrayBuffer());
+        if (!pdf.getForm().getFields().some(field => !field.isReadOnly()))
+          throw Error("No editable fields found. Regenerate the draft.");
+        pdf.setTitle(packFilename(pack,id).slice(0,-4) + " - unsigned review sample");
+        const font = await pdf.embedFont(StandardFonts.HelveticaBold);
+        const caption = reviewEdition + (id === 12 ? " Review Edition" : " REVIEW") + "   /   CASE " + pack.data.applicationReference;
+        for (const page of pdf.getPages()) {
+          const size = Math.min(7, 210 / font.widthOfTextAtSize(caption, 1));
+          page.drawText(caption, {font, size, x: (page.getWidth() - font.widthOfTextAtSize(caption, size)) / 2,
+            y: 6, color: rgb(.1,.25,.35)});
+        }
+        result.set(id, new Blob([new Uint8Array(await pdf.save({updateFieldAppearances:false}))], {type:"application/pdf"}));
+      } else result.set(id, blob);
     } catch (error) {
       throw Error(titles[id] + " - " + (error instanceof Error ? error.message : "Could not generate PDF"));
     }

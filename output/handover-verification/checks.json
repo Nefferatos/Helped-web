@@ -1,0 +1,218 @@
+{
+  "start": "2026-12-31T17:35:55.322Z",
+  "reference": "03149",
+  "reads": [
+    {
+      "path": "/api/employer-files/view",
+      "status": 200
+    },
+    {
+      "path": "/api/employer-files/view",
+      "status": 200
+    },
+    {
+      "path": "/api/employer-files/view",
+      "status": 200
+    },
+    {
+      "path": "/api/employer-files/view",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/2-1.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/2-2.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/3-3.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/3-1.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/3-4.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/3-2.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/3-6.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/3-5.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/4-1.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/6-1.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/7-3.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/7-1.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/7-2.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/8-1.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/8-2.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/8-3.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/8-4.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/9-1.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/9-2.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/10-2.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/10-1.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/11-1.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/12-1.jpg",
+      "status": 200
+    },
+    {
+      "path": "/api/fdw-review/13-1.jpg",
+      "status": 200
+    }
+  ],
+  "before": {
+    "time": "2026-12-31T17:35:57.075Z",
+    "status": 200,
+    "identityMatches": true,
+    "record": "1fe8c07eb9fe1358c8f4500c60f196412bce686de1c7458e789e68fff08e1137",
+    "files": "c8db77b1de4d53cc3fe8c0a755d5e9b97006e3cc3ff3763e35b1795f787384ef",
+    "count": 15,
+    "dated2026": 2,
+    "exact2027": 0
+  },
+  "initialFiles": [
+    {
+      "historical": true,
+      "status": 200,
+      "type": "application/pdf",
+      "downloadEqualsResponse": true,
+      "sha256": "d3e40b23bd6f952b072c9f9a186cc2a15bf475605a847a9f8732d149469dede2",
+      "nameMatches": true
+    },
+    {
+      "historical": true,
+      "status": 200,
+      "type": "application/pdf",
+      "downloadEqualsResponse": true,
+      "sha256": "4291c56f5f15f6609ed87f3cf550845084b566a5dcf67cfe3663cd46ede9eb4b",
+      "nameMatches": true
+    },
+    {
+      "historical": false,
+      "status": 200,
+      "type": "application/pdf",
+      "downloadEqualsResponse": true,
+      "sha256": "293d36093e6ef69e6a75412e32f5cb9a96de985621d50963066651b417da3e9b",
+      "nameMatches": true
+    }
+  ],
+  "pdf": {
+    "bytes": 369623,
+    "sha256": "33f9295b622cef8b4c2b2a9d9f41c5b2617bcfa52f6ab4336d8b833a3bd7ccdc"
+  },
+  "word": {
+    "bytes": 2063,
+    "sha256": "baf63c8e64a971ea9b0951a1074eb2a419b7618ed1b890434c16b22a92ebbef1"
+  },
+  "after": {
+    "time": "2026-12-31T17:37:43.329Z",
+    "status": 200,
+    "identityMatches": true,
+    "record": "1fe8c07eb9fe1358c8f4500c60f196412bce686de1c7458e789e68fff08e1137",
+    "files": "c8db77b1de4d53cc3fe8c0a755d5e9b97006e3cc3ff3763e35b1795f787384ef",
+    "count": 15,
+    "dated2026": 2,
+    "exact2027": 0
+  },
+  "finalFiles": [
+    {
+      "historical": true,
+      "status": 200,
+      "type": "application/pdf",
+      "downloadEqualsResponse": true,
+      "sha256": "d3e40b23bd6f952b072c9f9a186cc2a15bf475605a847a9f8732d149469dede2",
+      "nameMatches": true
+    },
+    {
+      "historical": true,
+      "status": 200,
+      "type": "application/pdf",
+      "downloadEqualsResponse": true,
+      "sha256": "4291c56f5f15f6609ed87f3cf550845084b566a5dcf67cfe3663cd46ede9eb4b",
+      "nameMatches": true
+    },
+    {
+      "historical": false,
+      "status": 200,
+      "type": "application/pdf",
+      "downloadEqualsResponse": true,
+      "sha256": "293d36093e6ef69e6a75412e32f5cb9a96de985621d50963066651b417da3e9b",
+      "nameMatches": true
+    }
+  ],
+  "recordIdentical": true,
+  "filesIdentical": true,
+  "recordWritesAllowed": false,
+  "edits": {
+    "pdf": {
+      "bytes": 369623,
+      "sha256": "33f9295b622cef8b4c2b2a9d9f41c5b2617bcfa52f6ab4336d8b833a3bd7ccdc",
+      "widgets": 35,
+      "date_and_checkbox_reopened": true,
+      "source_unchanged": true
+    },
+    "word": {
+      "bytes": 2063,
+      "sha256": "baf63c8e64a971ea9b0951a1074eb2a419b7618ed1b890434c16b22a92ebbef1",
+      "paragraph_edited_saved_reopened": true,
+      "source_unchanged": true
+    },
+    "caseMatchedBoth": true
+  },
+  "note": "Signed-in Edge. Local edits used temporary copies. Production write operations were blocked. No new upload, attachment or storage write tested."
+}

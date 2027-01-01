@@ -1,3 +1,5 @@
+import {reviewLayout,revisedForms} from "@/lib/agencyReviewLayouts";
+import {agencyMark} from "@/lib/pdfBrand";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { FormTick } from "@/components/FormTick";
 import { supportingInk } from "@/lib/formInk";
@@ -119,6 +121,7 @@ export default function FdwFormsReview({
       url = "";
     setError("");
     paper.current.scrollTo(0, 0);
+    if (revisedForms.includes(current.n)) return;
     load(current)
       .then((blob) => {
         if (alive) {
@@ -187,7 +190,8 @@ export default function FdwFormsReview({
   const matches = destinations?.filter((row) =>
     [row.reference, row.worker, row.employer].join(" ").toLowerCase().includes(search.trim().toLowerCase()),
   );
-  const ready = image?.page === key(current);
+  const layout = revisedForms.includes(current.n) ? reviewLayout(current) : null;
+  const ready = !!layout || image?.page === key(current);
   return (
     <main className="min-h-screen bg-slate-100 text-slate-800" aria-busy={busy}>
       <header className="flex flex-wrap items-center gap-2 bg-[#102f40] px-5 py-4 text-white">
@@ -487,7 +491,13 @@ export default function FdwFormsReview({
                 className="relative mx-auto bg-white shadow-md"
                 style={{ width: current.w * scale, height: current.h * scale }}
               >
-                <img className="h-full w-full" src={image.url} alt={docs[current.n] + " page " + current.i} />
+                {layout ? (
+                  <svg viewBox={`0 0 ${current.w} ${current.h}`} className="h-full w-full" role="img" aria-label={docs[current.n]+" page "+current.i}>
+                    {layout.shapes.map((r,i)=><rect key={i} x={r.x} y={r.y} width={r.w} height={r.h} fill={r.color}/>)}
+                    {layout.texts.map((t,i)=><text key={i} x={t.x} y={t.y+t.size} fontFamily="Arial, sans-serif" fontSize={t.size} fontWeight={t.bold?700:400} fill={t.color} xmlSpace="preserve">{t.value}</text>)}
+                    <image href={agencyMark} x={layout.logoX} y={14} width={112} height={46}/>
+                  </svg>
+                ) : <img className="h-full w-full" src={image?.url} alt={docs[current.n] + " page " + current.i} />}
                 {fields.map((f, i) => {
                   const value = read(values, f.k);
                   if (f.box)

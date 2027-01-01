@@ -212,6 +212,12 @@ it("requires independent approval and signs a generated instance through downloa
   const doc = await PDFDocument.load(await (await call(u + "/download")).arrayBuffer());
   expect(doc.getPageCount()).toBe(2);
   expect(doc.getForm().getFields()).toHaveLength(0);
+  const preserved = await (await call(u + "/download")).arrayBuffer();
+  contract.maid.salary="850";
+  const corrected = await review();
+  const revision = await (await call(t+"/generate",{...base,reviewedHash:corrected.hash},201)).json() as {document:{url:string}};
+  expect(revision.document.url).not.toBe(document.url);
+  expect(new Uint8Array(await (await call(u+"/download")).arrayBuffer())).toEqual(new Uint8Array(preserved));
   files.set(history.sessions[0].final_storage_ref.replace("storage://", ""), new Uint8Array([1]));
   await call(u + "/download", undefined, 409);
   const rows = db.in_person_signing_sessions;
@@ -294,6 +300,12 @@ it("persists a reviewed hidden profile, checks private storage and verifies the 
           ),
         ),
       );
+    }
+    if (path.endsWith("/rpc/save_helped_employer_contract_revision")) {
+      const args = JSON.parse(String(init.body));
+      expect(args.p_agency_id).toBe(1);
+      expect(args.p_payload.agency.documentAutomation.token).toBe(args.p_payload.agency.incompleteDraft ? "draft-qa" : "pending");
+      return Response.json({employer:{...args.p_payload,refCode:"TEST"},employmentContract:{refCode:"TEST"}});
     }
     if (path.endsWith("/rpc/save_helped_employer_contract_fast")) {
       const args = JSON.parse(String(init.body));
@@ -389,6 +401,16 @@ it("persists a reviewed hidden profile, checks private storage and verifies the 
   };
   await call("employers", { ...payload, maid: { ...payload.maid, maidId: 99 } }, 409);
   await call("employers", payload, 200);
+  const draft = {token:"pending",previous:"",enabled:[7],entries:{7:{file:{url:"storage://helped-employer-contracts/contracts/agency-2/private.pdf"}}}};
+  const automatic={...payload,agency:{...payload.agency,documentAutomation:draft}};
+  await call("employers",automatic,403);
+  draft.entries[7].file.url="storage://helped-employer-contracts/contracts/agency-1/private.pdf";
+  await call("employers",automatic,200);
+  const empty = {maid:{},employer:{name:""},agency:{caseReferenceNumber:"DRAFT-QA",contractDate:"2027-01-01",
+    documentAutomation:{token:"draft-qa", previous:"",entries:{},enabled:[]}}};
+  await call("employers",empty,400);
+  await call("employers",{...empty,agency:{...empty.agency,incompleteDraft:true,contractDate:""}},400);
+  await call("employers",{...empty,agency:{...empty.agency,incompleteDraft:true}},200);
 }, 20000);
 
 it("blocks populated PDFs from the reusable blank library", async () => {

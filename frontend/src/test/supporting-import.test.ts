@@ -1,11 +1,11 @@
-﻿import { describe, expect, it, vi } from "vitest";
-import { docs, list, pages } from "@/lib/fdwReview";
+import { describe, expect, it, vi } from "vitest";
+import { docs, list, originalList, pages } from "@/lib/fdwReview";
 import { readSupporting } from "@/lib/supportingImport";
 
 const mock = vi.hoisted(() => ({ getDocument: vi.fn() }));
 vi.mock("pdfjs-dist", () => ({ getDocument: mock.getDocument, GlobalWorkerOptions: {} }));
 
-function prepare(id: number, annotations?: object[]) {
+function prepare(id: number, annotations?: object[], fields = list) {
   const form = pages.filter(p => p.n === id);
   const destroy = vi.fn();
   mock.getDocument.mockReturnValue({
@@ -17,7 +17,7 @@ function prepare(id: number, annotations?: object[]) {
         return {
           getViewport: () => ({ width: page.w, height: page.h, convertToViewportRectangle: (r: number[]) => r }),
           getTextContent: async () => ({ items: [] }),
-          getAnnotations: async () => annotations ?? list(page).map(f => ({
+          getAnnotations: async () => annotations ?? fields(page).map(f => ({
             subtype: "Widget", fieldName: f.k, fieldValue: f.box ? "Yes" : "Example",
             rect: [f.x, f.y + f.h, f.x + f.w, f.y]
           }))
@@ -30,6 +30,12 @@ function prepare(id: number, annotations?: object[]) {
 
 const file = { name: "renamed.pdf", size: 11001798, arrayBuffer: async () => new ArrayBuffer(0) } as File;
 describe("supporting PDF import", () => {
+  it.each([4,10,11])("still reads archived editable form %i at its old positions",async id=>{
+    prepare(id,undefined,originalList);
+    const result=await readSupporting(file);
+    expect(result?.documentId).toBe(id);
+    expect(result?.values.worker).toBe("Example");
+  });
   it.each(Object.keys(docs).map(Number))("recognizes the editable fields for form %i", async id => {
     const destroy = prepare(id);
     const result = await readSupporting(file);

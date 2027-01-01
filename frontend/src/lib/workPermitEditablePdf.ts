@@ -123,7 +123,7 @@ const legacyFields: Field[] = [
 function mark(name: string, x: number, y: number): Field {
   return { name, x, y, w: 12, h: 12, box: true };
 }
-const printedFields = [
+export const printedFields = [
   ...legacyFields.filter((f) => !["Income evidence", "Income frequency", "Measles answer"].includes(f.name)),
   mark("NOA", 182, 458),
   mark("Declaration", 252, 458),

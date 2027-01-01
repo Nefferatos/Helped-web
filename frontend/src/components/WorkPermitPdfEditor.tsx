@@ -5,8 +5,16 @@ import { textLayout, readDraft, loadSavedDraft, downloadSavedDraft, type SavedPd
 import { Save, FileUp, Eye, Download } from "lucide-react";
 
 type Draft = Awaited<ReturnType<typeof readDraft>>;
+type ContractLayout = {
+  title:string;
+  updateDetails?: boolean;
+  toggleDetails?: (checked:boolean)=>void;
+  count:number;
+  page:(index:number)=>Promise<Draft>;
+};
 type EditorProps = {
   inCase?: boolean;
+  contractLayout?: ContractLayout;
   initialPdf?: File;
   initialDraft?: Draft;
   trySupporting?: (file: File) => Promise<boolean>;
@@ -14,12 +22,22 @@ type EditorProps = {
   onClose: () => void;
   onSave: (reference: string, values: Values, source?: File) => Promise<void>;
 };
-export default function WorkPermitPdfEditor({ onClose, onSave, saved, inCase, trySupporting, initialPdf, initialDraft }: EditorProps) {
+export default function WorkPermitPdfEditor({ onClose, onSave, saved, inCase, trySupporting, initialPdf, initialDraft, contractLayout }: EditorProps) {
   const [reference, setReference] = useState(() => saved?.reference ?? (initialPdf ? "WP-" + crypto.randomUUID().slice(0,8).toUpperCase() : ""));
   const source = useRef<File>(initialPdf);
   const [draft, setDraft] = useState<Draft | null>(initialDraft ?? null);
   const [original, setOriginal] = useState(false);
-  const [dirty, setDirty] = useState(!!initialDraft);
+  const [dirty, setDirty] = useState(!!initialDraft && !contractLayout);
+  const [pageIndex,setPageIndex]=useState(0);
+  function move(index:number) {
+    if(!contractLayout || !draft)return;
+    void run(async()=>{
+      const page=await contractLayout.page(index);
+      setDraft({...page,values:draft.values});
+      setPageIndex(index);
+      paper.current?.parentElement?.parentElement?.scrollTo(0,0);
+    });
+  }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const file = useRef<HTMLInputElement>(null);
@@ -85,7 +103,7 @@ export default function WorkPermitPdfEditor({ onClose, onSave, saved, inCase, tr
   return (
     <main className="mx-auto max-w-6xl space-y-4 px-4 py-6">
       <button disabled={busy} onClick={() => discard() && onClose()} className="text-sm text-blue-700">
-        ← {inCase ? "Case documents" : "Work Permit Applications"}
+        ← {contractLayout ? "Contract Documents & Forms" : inCase ? "Case documents" : "Work Permit Applications"}
       </button>
       <div className="flex flex-wrap items-center gap-2">
         <h1 className="mr-auto text-2xl font-bold">Fillable PDF editor</h1>
@@ -100,7 +118,7 @@ export default function WorkPermitPdfEditor({ onClose, onSave, saved, inCase, tr
             if (f) open(f);
           }}
         />
-        {!saved && (
+        {!saved && !contractLayout && (
           <button className={button} disabled={busy} onClick={() => file.current?.click()}>
             <FileUp size={16} />
             Import PDF
@@ -128,17 +146,28 @@ export default function WorkPermitPdfEditor({ onClose, onSave, saved, inCase, tr
               onClick={saveDraft}
             >
               <Save size={16} />
-              Save Draft
+              {contractLayout ? "Save new revision" : "Save Draft"}
             </button>
           </>
         )}
       </div>
+      {contractLayout?.toggleDetails && (
+        <label className="flex items-center gap-2 text-sm font-semibold text-blue-950">
+          <input type="checkbox" disabled={busy} checked={contractLayout.updateDetails} onChange={e=>contractLayout.toggleDetails?.(e.target.checked)} />
+          Update Contract Details when saving. Review shared changes before confirming.
+        </label>
+      )}
       <p className="text-sm text-slate-600">
-        {saved
+        {contractLayout ? contractLayout.title + " · Save creates a separate editable copy under this contract. Original files and signatures are unchanged." : saved
           ? "Downloads use the last saved version. Choose the filled PDF for viewing and printing, or the editable PDF to fill or import again."
           : trySupporting && !draft ? "Import a WP draft or any of the 11 supporting forms. Review the fields before saving to a case." : "Save Draft stores the original PDF and your edits privately in Work Permit Applications."}
       </p>
-      {draft && (
+      {contractLayout && contractLayout.count>1 && <div className="flex items-center gap-3">
+        <button className={button} disabled={busy||pageIndex===0} onClick={()=>move(pageIndex-1)}>Previous page</button>
+        Page {pageIndex+1} of {contractLayout.count}
+        <button className={button} disabled={busy||pageIndex+1>=contractLayout.count} onClick={()=>move(pageIndex+1)}>Next page</button>
+      </div>}
+      {draft && !contractLayout && (
         <label className="flex items-center gap-3 text-sm">
           Application reference
           <input
@@ -184,19 +213,21 @@ export default function WorkPermitPdfEditor({ onClose, onSave, saved, inCase, tr
               : "Click text or a checkbox to edit it and check each value and tick against the original. The entire signing section, including the date, is read-only."}
           </p>
           <div className="overflow-auto rounded-lg bg-slate-200 p-2" style={{ maxHeight: "75vh" }}>
-            <div className="relative mx-auto bg-white shadow" style={{ width: 893, height: 1263 }}>
+            <div className="relative mx-auto bg-white shadow" style={{ width: contractLayout ? draft.base.width / 2 : 893, height: contractLayout ? draft.base.height / 2 : 1263 }}>
               <div ref={paper} className="absolute inset-0" />
               {!original &&
-                draft.fields.map((f) => {
+                draft.fields.map((f,index) => {
                   const val = draft.values.get(f.name);
-                  const pos = textLayout(f);
+                  const pos = "size" in f && typeof f.size==="number" ? {...f,size:f.size} : textLayout(f);
                   if (f.box) {
-                    const mark = ink(f);
+                    const native = "size" in f;
+                    const tick=ink({name:f.name,x:0,y:0});
+                    const mark = native ? {...tick,x:f.x,y:f.y,w:f.w,h:f.h,points:tick.points.map(([x,y])=>[x*f.w/tick.w,y*f.h/tick.h])} : ink(f);
                     return (
                       <label
-                        key={f.name}
+                        key={index+"-"+f.name}
                         className="absolute cursor-pointer hover:bg-sky-200/40 focus-within:ring-1 focus-within:ring-sky-500"
-                        style={{ left: f.x - 2, top: f.y - 2, width: 16, height: 16 }}
+                        style={{ left: f.x - 2, top: f.y - 2, width: native ? f.w+4 : 16, height: native ? f.h+4 : 16 }}
                       >
                         <input
                           type="checkbox"
@@ -224,14 +255,14 @@ export default function WorkPermitPdfEditor({ onClose, onSave, saved, inCase, tr
                   }
                   return (
                     <input
-                      key={f.name}
+                      key={index+"-"+f.name}
                       disabled={busy}
                       autoComplete="off"
                       title={f.name}
                       aria-label={f.name}
                       type="text"
                       value={String(val ?? "")}
-                      className="absolute m-0 rounded-none border-0 bg-transparent p-0 text-black hover:bg-sky-100/50 focus:z-10 focus:bg-white focus:outline focus:outline-1 focus:outline-sky-500"
+                      className={"absolute m-0 rounded-none border-0 p-0 text-black hover:bg-sky-100/50 focus:z-10 focus:bg-white focus:outline focus:outline-1 focus:outline-sky-500 "+(contractLayout?"bg-sky-100/40":"bg-transparent")}
                       style={{
                         left: pos.x,
                         top: pos.y,

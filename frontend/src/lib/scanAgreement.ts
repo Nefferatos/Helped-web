@@ -12,7 +12,9 @@ export async function scanAgreement(
 ) {
   const matches = files.filter(
     (file) =>
-      !/^Review 3 - Service agreement\.pdf$/i.test(file.name) &&
+      !/^Service agreement - Template - .+\.pdf$/i.test(file.name) &&
+      !/ - Fillable revision \d+\.pdf$/i.test(file.name) &&
+      !/^(?:Review 3 - Service agreement|Service Agreement 2027 - .+|Service Agreement - .+ - v[0-9]+)\.pdf$/i.test(file.name) &&
       /\.pdf$/i.test(file.name) &&
       (/service\s+agreement/i.test(file.name) ||
         /standard contract between employer & employment agency/i.test(

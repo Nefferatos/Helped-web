@@ -25,6 +25,18 @@ export function reviewFileName(id: number, title: string) {
   return "Review " + id + " - " + title.replace(/[^a-z0-9 -]/gi, "") + ".pdf";
 }
 
+// A document's edition is fixed when generated. Never re-label historical uploads.
+export const reviewEdition = "2027";
+export function reviewDownloadName(id: number, title: string, worker: string) {
+  const clean = worker.replace(/[<>:"/\\|?*\p{Cc}]/gu, " ").replace(/\s+/g, " ").trim();
+  if (!clean || !reviewCategories[id]) throw Error("Check the document and worker name before generating.");
+  const heading = id === 12 ? "Handover from" : title.replace(/\b[a-z]/g, c => c.toUpperCase());
+  const person = clean === clean.toUpperCase()
+    ? clean.toLowerCase().replace(/(^|[\s'-])\p{L}/gu, c => c.toUpperCase())
+    : clean;
+  return heading + " " + reviewEdition + " - " + person + ".pdf";
+}
+
 export function reviewCategory(category: string, name: string) {
   if (category !== wpCategory) return category;
   const match = /^Review (\d+) - [a-z0-9 -]+\.pdf$/i.exec(name);

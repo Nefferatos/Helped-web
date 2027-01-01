@@ -1,3 +1,4 @@
+import { agencyMark } from "./pdfBrand";
 import { jsPDF } from "jspdf";
 import type { WorkPermitApplication, WorkPermitPerson } from "../../../shared/work-permit-application";
 
@@ -9,9 +10,16 @@ const dateDisplay = (value: string) => {
   return match ? `${match[3]}/${match[2]}/${match[1]}` : value;
 };
 
-export const makeWorkPermitPdf = (application: WorkPermitApplication, agency: Agency = {}, options: { sample?: boolean } = {}) => {
+export const draftValueSize = 9;
+export type DraftCell = { page: number; label: string; value: string; x: number; y: number; width: number; height: number };
+export const makeWorkPermitPdf = (application: WorkPermitApplication, agency: Agency = {}, options: { sample?: boolean; fields?: DraftCell[] } = {}) => {
   const pdf = new jsPDF({ unit: "mm", format: "a4" });
   if (options.sample) pdf.setProperties({ title: "WP draft - unsigned review sample" });
+  const logo = () => {
+    if (application.agencyId === 1 || agency.licenceNo === "25C3114")
+      pdf.addImage(agencyMark,"JPEG",14,4,32,13.2);
+  };
+  logo();
   const pageWidth = 210;
   const left = 14;
   const right = 196;
@@ -19,31 +27,32 @@ export const makeWorkPermitPdf = (application: WorkPermitApplication, agency: Ag
   const half = width / 2;
   const agencyName = display(agency.name) || "At The Agency";
 
-  const text = (value: string, x: number, y: number, maxWidth: number, size = 6) => {
-    const safeValue = value || "";
-    pdf.setFont("times", "normal");
+  // Fit a single line to the space available without wrapping into the next cell.
+  const text = (value: string, x: number, y: number, maxWidth: number, size = draftValueSize, font = "helvetica") => {
+    if (!value) return;
+    pdf.setFont(font, "bold");
     pdf.setFontSize(size);
-    let fitSize = size;
-    while (fitSize > 4.5 && pdf.getTextWidth(safeValue) > maxWidth) {
-      fitSize -= 0.25;
-      pdf.setFontSize(fitSize);
-    }
-    pdf.text(safeValue, x, y, { maxWidth });
+    const measured = pdf.getTextWidth(value);
+    if (measured > maxWidth) pdf.setFontSize(size * maxWidth / measured);
+    pdf.text(value, x, y);
   };
 
   const cell = (x: number, y: number, w: number, h: number, label: string, value: string, labelWidth = 25) => {
     pdf.setDrawColor(40);
     pdf.setLineWidth(0.18);
     pdf.rect(x, y, w, h);
-    pdf.setFont("times", "normal");
-    pdf.setFontSize(5.8);
-    pdf.text(label, x + 1.2, y + Math.min(3.7, h - 1.1), { maxWidth: labelWidth - 2 });
-    text(value, x + labelWidth, y + Math.min(3.7, h - 1.1), Math.max(3, w - labelWidth - 1.5), 5.8);
+    const baseline = y + h / 2 + 1;
+    text(label, x + 1.2, baseline, labelWidth - 2, 8.8, "times");
+    if (options.fields && label && !label.startsWith("Total Number")) {
+      options.fields.push({page: pdf.getNumberOfPages(), label, value, x: x + labelWidth, y: y + 0.4, width: w - labelWidth - 1, height: h - 0.8});
+      return;
+    }
+    text(value, x + labelWidth, baseline, Math.max(3, w - labelWidth - 1.5));
   };
 
   const section = (title: string, y: number) => {
     pdf.setFont("times", "bold");
-    pdf.setFontSize(8);
+    pdf.setFontSize(11);
     pdf.text(title.toUpperCase(), left + 2, y);
     pdf.setLineWidth(0.25);
     pdf.line(left + 2, y + 0.8, left + 2 + pdf.getTextWidth(title.toUpperCase()), y + 0.8);
@@ -51,41 +60,38 @@ export const makeWorkPermitPdf = (application: WorkPermitApplication, agency: Ag
 
   const checkboxText = (checked: boolean, label: string) => `${checked ? "[X]" : "[ ]"} ${label}`;
   const pair = (y: number, h: number, leftLabel: string, leftValue: string, rightLabel: string, rightValue: string) => {
-    cell(left, y, half, h, leftLabel, leftValue, 25);
+    cell(left, y, half, h, leftLabel, leftValue, leftLabel === "Home Tel / Hand Phone" ? 34 : 25);
     cell(left + half, y, half, h, rightLabel, rightValue, 25);
   };
   const full = (y: number, h: number, label: string, value: string, labelWidth = 35) => cell(left, y, width, h, label, value, labelWidth);
 
   pdf.setFont("times", "bold");
-  pdf.setFontSize(13);
+  pdf.setFontSize(16);
+  pdf.setFontSize(Math.min(16, 16 * 106 / pdf.getTextWidth(agencyName)));
   pdf.text(agencyName, pageWidth / 2, 13, { align: "center" });
-  pdf.setFontSize(8);
+  pdf.setFontSize(9);
   pdf.text(`Lic: ${display(agency.licenceNo) || "________________"}`, right, 13, { align: "right" });
   pdf.setLineWidth(0.45);
   pdf.line(48, 15, 176, 15);
-  pdf.setFontSize(13);
+  pdf.setFontSize(16);
   pdf.text("APPLICATION FOR WORK PERMIT (DRAFT)", pageWidth / 2, 23, { align: "center" });
   pdf.setLineWidth(0.4);
-  pdf.line(48, 24.5, 162, 24.5);
+  pdf.line(40, 24.5, 170, 24.5);
   if (options.sample) {
-    pdf.setFontSize(7);
-    pdf.text("SAMPLE - NOT FOR OFFICIAL USE", right, 29, { align: "right" });
+    pdf.setFontSize(8);
+    pdf.text("SAMPLE - NOT FOR OFFICIAL USE", right, 28.5, { align: "right" });
   }
 
   section("Personal particulars of employer", 32);
   pdf.setFont("times", "bold");
-  pdf.setFontSize(7);
+  pdf.setFontSize(8.5);
   pdf.text("DATE REQUIRED FDW:", 132, 32);
-  text(dateDisplay(application.dateRequired), 163, 32, 32, 6.2);
+  text(dateDisplay(application.dateRequired), 168, 32, 28);
 
   let y = 35;
   pdf.setFillColor(242, 242, 242);
   pdf.rect(left, y, width, 6, "F");
   pair(y, 6, "Employer (F/M)", "", "Spouse (F/M)", "");
-  pdf.setFont("times", "bold");
-  pdf.setFontSize(6.5);
-  pdf.text("EMPLOYER (F/M)", left + 26, y + 3.8);
-  pdf.text("SPOUSE (F/M)", left + half + 26, y + 3.8);
   y += 6;
 
   const e = application.employer;
@@ -111,8 +117,12 @@ export const makeWorkPermitPdf = (application: WorkPermitApplication, agency: Ag
   const drawFamilyRow = (values: string[], rowY: number, h: number, bold = false) => {
     for (let i = 0; i < 4; i++) {
       pdf.setDrawColor(40); pdf.rect(columns[i], rowY, columns[i + 1] - columns[i], h);
-      pdf.setFont("times", bold ? "bold" : "normal"); pdf.setFontSize(bold ? 6 : 5.7);
-      pdf.text(values[i], columns[i] + 1, rowY + h / 2 + 1.8, { maxWidth: columns[i + 1] - columns[i] - 2 });
+
+      if (options.fields && !bold) {
+        options.fields.push({page: pdf.getNumberOfPages(), label: "Family", value: values[i], x: columns[i]+1, y: rowY+0.4, width: columns[i+1]-columns[i]-2, height: h-0.8});
+        continue;
+      }
+      text(values[i], columns[i] + 1, rowY + h / 2 + 1, columns[i + 1] - columns[i] - 2, draftValueSize, bold ? "times" : "helvetica");
     }
   };
   drawFamilyRow(["Name", "Relationship", "BC / IC / FIN", "Date of Birth"], y, 5, true); y += 5;
@@ -127,13 +137,17 @@ export const makeWorkPermitPdf = (application: WorkPermitApplication, agency: Ag
   full(y, 6, "Application", [checkboxText(application.applicationType === "NEW_MAID", "New Maid"), checkboxText(application.applicationType === "ADDITIONAL_MAID", "Additional Maid"), checkboxText(application.applicationType === "REPLACEMENT_MAID", "Replacement Maid")].join("   "), 24); y += 6;
   full(y, 6, "Existing Maid / WP No / FIN No", [application.existingMaid.name, application.existingMaid.workPermitNumber, application.existingMaid.fin].filter(Boolean).join(" / "), 48); y += 8;
 
+  y += 3;
   section("Particulars of maid", y);
-  y += 2;
   const m = application.maid;
   const triple = (labels: [string, string, string], values: [string, string, string], rowY: number, h = 6) => {
     const widths = [60, 74, 48];
     let x = left;
-    for (let i = 0; i < 3; i++) { cell(x, rowY, widths[i], h, labels[i], values[i], i === 0 ? 24 : 23); x += widths[i]; }
+    for (let i = 0; i < 3; i++) {
+      const labelWidth = i === 0 ? 24 : labels[i] === "Off-days / Compensation" ? 32 : 23;
+      cell(x, rowY, widths[i], h, labels[i], values[i], labelWidth);
+      x += widths[i];
+    }
   };
   y += 4;
   triple(["Transfer Maid", "WP No", "FIN No"], [checkboxText(m.transfer, ""), m.workPermitNumber, m.fin], y); y += 6;
@@ -144,29 +158,31 @@ export const makeWorkPermitPdf = (application: WorkPermitApplication, agency: Ag
   triple(["Religion", "Date of Birth", ""], [m.religion, dateDisplay(m.dateOfBirth), ""], y); y += 6;
   triple(["Education", "Salary of Maid", "Off-days / Compensation"], [m.education, m.salary, [m.offDayArrangement, m.additionalCompensation].filter(Boolean).join(" / ")], y); y += 9;
 
+  y += 3;
   section("Authorization", y);
   y += 3;
   const declaration = application.declaration.wording || "I hereby authorize the agency to do the online work permit application on my behalf. I acknowledge that I am aware of the FDW's employment history.";
-  pdf.setFont("times", "normal"); pdf.setFontSize(6.4);
+  pdf.setFont("times", "bold"); pdf.setFontSize(9);
   const declarationLines = pdf.splitTextToSize(declaration, width);
   pdf.text(declarationLines.slice(0, 3), left, y + 3);
-  y += Math.min(11, declarationLines.slice(0, 3).length * 3.2 + 3);
-  full(y, 6, "Employer / ID", [application.declaration.employerName, application.declaration.employerId].filter(Boolean).join(" / "), 27); y += 8;
+  y += Math.min(3, declarationLines.length) * 3.8 + 4;
+  full(y, 6, "Employer / ID", [application.declaration.employerName, application.declaration.employerId].filter(Boolean).join(" / "), 27); y += 12;
   pdf.setDrawColor(40); pdf.line(left, y + 3, 74, y + 3); pdf.line(79, y + 3, 139, y + 3); pdf.line(144, y + 3, right, y + 3);
-  pdf.setFont("times", "normal"); pdf.setFontSize(5.7);
+  pdf.setFont("times", "bold"); pdf.setFontSize(8.5);
   pdf.text("Employer signature", left, y + 6); pdf.text(`${display(agency.representative) || display(application.agencyRepresentativeName)} / EA Reg ${display(agency.eaRegistration) || display(application.agencyEaRegistrationNumber)}`, 79, y + 6, { maxWidth: 59 }); pdf.text(`Date ${dateDisplay(application.declaration.signingDate)}`, 144, y + 6, { maxWidth: 52 });
-  y += 11;
-  pdf.setFont("times", "normal"); pdf.setFontSize(5.9);
+  y += 15;
+  pdf.setFont("times", "bold"); pdf.setFontSize(9);
   pdf.text(`Marriage registered in Singapore with ROM / ROMM?  ${application.additionalQuestions.marriageRegisteredInSingapore}`, left, y + 2, { maxWidth: width }); y += 5;
   pdf.text(`Child below 7 years old in household not vaccinated against measles?  ${application.additionalQuestions.childUnderSevenNotVaccinatedForMeasles}`, left, y + 2, { maxWidth: width });
 
-  pdf.setFont("times", "italic"); pdf.setFontSize(5);
+  pdf.setFont("times", "bolditalic"); pdf.setFontSize(7.5);
   pdf.text("Agency draft for staff review. Not submitted to MOM. Imported signatures and stamps are not reused.", left, 291);
 
   if (application.familyMembers.length > 4) {
     pdf.addPage("a4", "portrait");
-    pdf.setFont("times", "bold"); pdf.setFontSize(11); pdf.text(agencyName, pageWidth / 2, 15, { align: "center" });
-    pdf.setFontSize(10); pdf.text("PARTICULARS OF FAMILY MEMBERS - CONTINUED", left, 25);
+    logo();
+    pdf.setFont("times", "bold"); pdf.setFontSize(14); pdf.setFontSize(Math.min(14, 14 * 110 / pdf.getTextWidth(agencyName))); pdf.text(agencyName, pageWidth / 2, 15, { align: "center" });
+    pdf.setFontSize(12); pdf.text("PARTICULARS OF FAMILY MEMBERS - CONTINUED", left, 25);
     let familyY = 32;
     drawFamilyRow(["Name", "Relationship", "BC / IC / FIN", "Date of Birth"], familyY, 7, true); familyY += 7;
     for (const member of application.familyMembers.slice(4)) {

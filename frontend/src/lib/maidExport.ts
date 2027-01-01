@@ -1240,7 +1240,7 @@ const exportMaidProfileViaCanvas = async (maid: MaidProfile): Promise<Blob | nul
   }
 };
 
-const exportMaidProfileFromReference = async (maid: MaidProfile): Promise<Blob> => {
+const exportMaidProfileFromReference = async (maid: MaidProfile, contractCopy = false): Promise<Blob> => {
   const [, JsPDF] = await Promise.all([Promise.resolve(null), loadJsPdf()]);
   const pdf = new JsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   const pageWidthPt = 595.28;
@@ -1264,7 +1264,7 @@ const exportMaidProfileFromReference = async (maid: MaidProfile): Promise<Blob> 
   const preferences = String(intro.foodHandlingPreferences ?? "").toLowerCase();
   const publicIntro = String(intro.publicIntro ?? "").trim();
   const privateIntro = String(intro.intro ?? "").trim();
-  const remarks = publicIntro === privateIntro ? publicIntro : [publicIntro, privateIntro].filter(Boolean).join("\n\n") || String(intro.otherRemarks ?? "");
+  const remarks = contractCopy ? publicIntro : publicIntro === privateIntro ? publicIntro : [publicIntro, privateIntro].filter(Boolean).join("\n\n") || String(intro.otherRemarks ?? "");
   const dateOfBirth = getBiodataDateOfBirth(maid);
   const dob = (() => {
     const iso = dateOfBirth.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
@@ -1389,7 +1389,7 @@ const exportMaidProfileFromReference = async (maid: MaidProfile): Promise<Blob> 
         ["mentalIllness",187,239.2],["epilepsy",187,227.4],["asthma",187,215.6],["diabetes",187,203.7],["hypertension",187,192],
         ["tuberculosis",433,239.2],["heartDisease",433,227.4],["malaria",433,215.6],["operations",433,203.7],
       ] as const;
-      for (const [key,x,y] of checks) { const top = pageHeightPt - y - 7; checkedBox(ctx,x,top,Boolean(illness[key])); checkedBox(ctx,x+70.7,top,!Boolean(illness[key])); }
+      for (const [key,x,y] of checks) { const top = pageHeightPt - y - 7; checkedBox(ctx,x,top,contractCopy ? illness[key]===true : Boolean(illness[key])); checkedBox(ctx,x+70.7,top,contractCopy ? illness[key]===false : !Boolean(illness[key])); }
       checkedBox(ctx,162, pageHeightPt-120.1-7, preferences.includes("pork"));
       checkedBox(ctx,276, pageHeightPt-120.1-7, preferences.includes("beef"));
       if (photoUrl) {
@@ -1433,7 +1433,8 @@ const exportMaidProfileFromReference = async (maid: MaidProfile): Promise<Blob> 
       workAreas.forEach((cfg,index)=>{
         const y=rowY[index]; const willing=cfg.willing === true || String(cfg.willing).toLowerCase()==="yes";
         const experienced=cfg.experience === true || String(cfg.experience).toLowerCase()==="yes";
-        centered(ctx,241.5,y,willing?"Yes":"No",9,44); centered(ctx,293.5,y,experienced?"Yes":"No",9,44);
+        const answer=(value:unknown,yes:boolean)=>yes?"Yes":!contractCopy || value===false || String(value).toLowerCase()==="no"?"No":"";
+        centered(ctx,241.5,y,answer(cfg.willing,willing),9,44); centered(ctx,293.5,y,answer(cfg.experience,experienced),9,44);
         const years=String(cfg.yearsOfExperience ?? "").trim(); if(experienced && years) centered(ctx,293.5,y-12,`${years} yr${years==="1"?"":"s"}`,8,44);
         const noteMap=(skills.workAreaNotes ?? {}) as Record<string,string>; const note=noteMap[workAreaOrder[index]] ?? "";
         if(note) text(ctx, index===0?140:130, [423.6,0,0,0,231.1,183.1,135.6][index],note,8,85);
@@ -1474,7 +1475,7 @@ const exportMaidProfileFromReference = async (maid: MaidProfile): Promise<Blob> 
         text(ctx,485.9,baseline,row.remarks,8.2,67);
       });
       const inSingapore=employment.some((entry)=>String((entry as Record<string,unknown>).country ?? "").toLowerCase().includes("singapore"));
-      checkedBox(ctx,315,301,inSingapore); checkedBox(ctx,420,301,!inSingapore);
+      checkedBox(ctx,315,301,inSingapore); checkedBox(ctx,420,301,!contractCopy && !inSingapore);
       const interviewLabels=["FDW is not available for interview","FDW can be interviewed by phone","FDW can be interviewed by video-conference","FDW can be interviewed in person"];
       const interviewY=[294.4,282.3,270.6,258.8];
       // Remove only the scanned checkbox artifacts. Keep the source labels
@@ -1499,16 +1500,16 @@ const exportMaidProfileFromReference = async (maid: MaidProfile): Promise<Blob> 
   }
   pdf.setProperties({
     title: `${maid.fullName || maid.referenceCode} Bio-data`,
-    subject: `MAID_PROFILE_JSON_BASE64:${encodeBase64Utf8(JSON.stringify(buildImportPayloadWithPhoto(maid)))}`,
+    subject: contractCopy ? "Worker biodata - unsigned review sample" : `MAID_PROFILE_JSON_BASE64:${encodeBase64Utf8(JSON.stringify(buildImportPayloadWithPhoto(maid)))}`,
     creator: "Helped Maid Portal",
   });
   return pdf.output("blob");
 };
 
-export const createMaidProfilePdf = async (maid: MaidProfile): Promise<Blob> => {
+export const createMaidProfilePdf = async (maid: MaidProfile, contractCopy = false): Promise<Blob> => {
   // All profiles use the same data-driven MOM form. Never reuse a filled
   // candidate PDF as a template because it contains personal information.
-  const canvasPdf = await exportMaidProfileFromReference(maid);
+  const canvasPdf = await exportMaidProfileFromReference(maid,contractCopy);
   if (!canvasPdf) throw new Error("Could not render this maid bio-data form. Please retry the export.");
   return canvasPdf;
 };

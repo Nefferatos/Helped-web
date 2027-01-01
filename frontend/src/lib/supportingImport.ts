@@ -1,7 +1,7 @@
 import { supportingInk } from "./formInk";
 import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import { derived, key, list, pages, type Values } from "./fdwReview";
+import { derived, key, list, originalList, pages, type Values } from "./fdwReview";
 
 export type ImportedForm = { documentId: number; values: Values; file: File };
 
@@ -218,7 +218,7 @@ export async function readSupporting(file: File): Promise<ImportedForm | null> {
           return (
             (points.length >= 2 &&
               points.filter(([x, y]) => near(x, y)).length >= Math.max(2, Math.ceil(points.length / 2))) ||
-            list(p).every(fieldWidget)
+            list(p).every(fieldWidget) || originalList(p).every(fieldWidget)
           );
         });
         if (candidates.length !== 1) return null;
@@ -246,7 +246,9 @@ export async function readSupporting(file: File): Promise<ImportedForm | null> {
           values[k] = value;
         });
       }
-      for (const f of list(p)) {
+      const layout=list(p);
+      // Archived AcroForms and annotated scans use their original page coordinates.
+      for (const f of layout.every(fieldWidget)?layout:originalList(p)) {
         const w = fieldWidget(f);
         if (w) {
           if (f.box) values[f.k] = !!w.fieldValue && w.fieldValue !== "Off";

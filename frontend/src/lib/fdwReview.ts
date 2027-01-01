@@ -1,3 +1,5 @@
+import { agencyMark } from "./pdfBrand";
+import {drawReview, reviewLayout, revisedForms} from "./agencyReviewLayouts";
 import { supportingInk, tickAppearance } from "./formInk";
 import data from "./fdwReviewData.json";
 import { getAgencyAdminAuthHeaders } from "./agencyAdminAuth";
@@ -11,7 +13,8 @@ const labels: Record<string, string> = data.labels;
 export const label = (k: string) =>
   labels[k] || k[0].toUpperCase() + k.slice(1).replace(/([a-z])([A-Z])/g, "$1 $2");
 export const key = (p: Page) => p.n + "-" + p.i;
-export const list = (p: Page): Field[] => (data.map as Record<string, Field[]>)[key(p)] ?? [];
+export const originalList = (p: Page): Field[] => (data.map as Record<string, Field[]>)[key(p)] ?? [];
+export const list = (p:Page):Field[]=>revisedForms.includes(p.n)? reviewLayout(p).fields:originalList(p);
 // Point sizes belong to the template, never to the typed value.
 const compactFields: Record<string, number> = {
   "3:agencyAddress": 6.5,
@@ -62,6 +65,7 @@ export async function generate(
   values: Values,
   load: (p: Page) => Promise<Blob>,
   fitText = false,
+  template?: {title:string; pages:Page[]; fields:(page:Page)=>Field[]},
 ) {
   const PDFLib = await import("pdf-lib");
 
@@ -69,20 +73,20 @@ export async function generate(
   const pdf = await PDFDocument.create(),
     font = await pdf.embedFont(StandardFonts.HelveticaBold),
     form = pdf.getForm();
-  pdf.setTitle(((typeof n === "number" && docs[n]) || "Case forms") + " - unsigned review sample");
-  const selected = pages.filter((q) => (Array.isArray(n) ? n.includes(q.n) : !n || q.n === n));
-  const images: Blob[] = [];
-  for (let start = 0; start < selected.length; start += 4)
-    images.push(...(await Promise.all(selected.slice(start, start + 4).map(load))));
-  for (const [index, p] of selected.entries()) {
+  pdf.setTitle((template?.title || (typeof n === "number" && docs[n]) || "Case forms") + " - unsigned review sample");
+  const selected = template?.pages ?? pages.filter((q) => (Array.isArray(n) ? n.includes(q.n) : !n || q.n === n));
+  const logo = selected.some(p=>p.n===1||revisedForms.includes(p.n)) ? await pdf.embedJpg(agencyMark) : undefined;
+  const regular = selected.some(p=>revisedForms.includes(p.n)) ? await pdf.embedFont(StandardFonts.Helvetica) : undefined;
+  for (const p of selected) {
     const pg = pdf.addPage([p.w, p.h]);
-    pg.drawImage(await pdf.embedJpg(await images[index].arrayBuffer()), { x: 0, y: 0, width: p.w, height: p.h });
-    // The sample scan has a preprinted amount in the WP application fee cell.
-    // Do not carry that sample charge into another contract.
-    if (p.n === 4 && fitText) {
-      pg.drawRectangle({ x: 434.5, y: p.h - 273, width: 58, height: 7.4, color: rgb(1, 1, 1) });
+    if (revisedForms.includes(p.n) && regular && logo) {
+      drawReview(pg,reviewLayout(p),regular,font,logo,rgb);
+    } else {
+      const image = await load(p);
+      pg.drawImage(await pdf.embedJpg(await image.arrayBuffer()), { x: 0, y: 0, width: p.w, height: p.h });
+      if(p.n===1 && logo)pg.drawImage(logo,{x:23,y:p.h-68,width:99,height:41});
     }
-    for (const f of list(p)) {
+    for (const f of template ? template.fields(p) : list(p)) {
       const val = read(values, f.k),
         opt = {
           x: f.x,
@@ -114,7 +118,7 @@ export async function generate(
         const usual = fieldSize(p.n, f);
         const size = fitText && width ? Math.min(usual, (f.w - 2) / width) : usual;
         if (size < Math.min(5, usual) || width * size > f.w - 1.99)
-          throw Error("Please shorten " + label(f.k) + " on " + docs[p.n] + ", page " + p.i + ".");
+          throw Error("Please shorten " + label(f.k) + " on " + (template?.title ?? docs[p.n]) + ", page " + p.i + ".");
         if (!editable && fitText) {
           if (val) pg.drawText(String(val),{font,size,x:f.x+1,y:opt.y+(f.h-size)/2+size*0.15});
           continue;

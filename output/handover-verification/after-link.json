@@ -1,0 +1,15 @@
+{
+  "afterLink": {
+    "time": "2026-12-31T17:48:43.688Z",
+    "status": 200,
+    "identityMatches": true,
+    "record": "1fe8c07eb9fe1358c8f4500c60f196412bce686de1c7458e789e68fff08e1137",
+    "files": "c8db77b1de4d53cc3fe8c0a755d5e9b97006e3cc3ff3763e35b1795f787384ef",
+    "count": 15,
+    "dated2026": 2,
+    "exact2027": 0
+  },
+  "contractUnchanged": true,
+  "attachmentsUnchanged": true,
+  "hashesMatch": true
+}
