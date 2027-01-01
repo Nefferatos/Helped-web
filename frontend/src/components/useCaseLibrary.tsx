@@ -1,3 +1,5 @@
+import { Printer } from "lucide-react";
+import { compactRow, compactTitle, ContractPdfActions } from "./ContractPdfActions";
 import { useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
@@ -241,11 +243,12 @@ export function useCaseLibrary(
     const rows = caseLibrary.filter((f) => f.category === category);
     if (!rows.length) return null;
     return (
-      <div className="col-span-full min-w-0">
+      <div className="col-span-full mt-1 flex min-w-0 flex-col gap-1">
         {rows.map(({ id, label, worksheet }) => (
-          <div key={id} className="flex flex-wrap items-center gap-2 py-1">
+          <div key={id} className={compactRow}>
             <input
               type="checkbox"
+              className="h-4 w-4 shrink-0 cursor-pointer accent-blue-600"
               aria-label={"Tick " + label}
               checked={picked.includes(id)}
               onChange={() =>
@@ -254,33 +257,22 @@ export function useCaseLibrary(
                 )
               }
             />
-            <button
-              type="button"
-              className="text-left text-[14px] font-semibold text-blue-700 underline underline-offset-2 hover:text-blue-950"
-              disabled={stop}
-              onClick={() => run([id], "open")}
-            >
+            <Printer className="h-6 w-6 shrink-0 text-emerald-600 stroke-[1.35]" aria-hidden="true" />
+            <button type="button" className={compactTitle} disabled={stop} onClick={() => run([id], "open")}>
               {label}
             </button>
-            {id !== 14 && reference && (
-              <button
-                type="button"
-                disabled={stop}
-                aria-label={"Edit Fillable " + label}
-                className="shrink-0 rounded border border-teal-200 px-2 py-1 text-xs font-semibold text-teal-800 hover:bg-teal-50 disabled:opacity-50"
-                onClick={() => run([id], "edit")}
-              >
-                Edit Fillable
-              </button>
-            )}
-            <span className="ml-auto text-right text-xs text-slate-600">
-              {worksheet
-                ? "Internal worksheet"
-                : (signRows[id]?.status ??
-                  (id === 14 && !source.maid.referenceCode
-                    ? "Blank biodata"
-                    : "Review"))}
+            <span className="text-xs text-slate-600">
+              {worksheet ? "Internal worksheet" : (signRows[id]?.status ??
+                (id === 14 && !source.maid.referenceCode ? "Blank biodata" : "Review"))}
             </span>
+            <ContractPdfActions
+              label={label}
+              disabled={stop}
+              view={() => run([id], "open")}
+              edit={id !== 14 && reference ? () => run([id], "edit") : undefined}
+              download={() => run([id], "download")}
+              print={() => run([id], "print")}
+            />
           </div>
         ))}
         {source.documents?.some(

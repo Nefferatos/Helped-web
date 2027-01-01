@@ -1,3 +1,4 @@
+import { compactRow, compactTitle, ContractPdfActions } from "./ContractPdfActions";
 import type {ContractDelta} from "@/lib/contractPdfChanges";
 import {useCaseLibrary} from "./useCaseLibrary";
 import {caseLibrary,categoryOrder} from "@/lib/caseLibrary";
@@ -373,7 +374,7 @@ const CategoryFileUpload = ({
         {uploads.length > 0 && (
           <div className={compact ? "col-span-full mt-1 flex min-w-0 flex-col gap-1" : "flex min-w-0 flex-1 max-sm:basis-full flex-col gap-1"}>
             {uploads.map((u, i) => (
-              <div key={i} className={compact ? "flex w-full min-w-0 flex-wrap items-center gap-2 rounded-md bg-slate-50 px-2 py-1.5" : "flex min-h-12 w-full min-w-0 flex-wrap items-center gap-2 rounded border border-blue-100 bg-blue-50/40 px-2.5 py-2"}>
+              <div key={i} className={compact ? compactRow : "flex min-h-12 w-full min-w-0 flex-wrap items-center gap-2 rounded border border-blue-100 bg-blue-50/40 px-2.5 py-2"}>
                 <input
                   type="checkbox"
                   checked={isSelected(u)}
@@ -383,14 +384,20 @@ const CategoryFileUpload = ({
                 />
                 <Printer className="h-6 w-6 shrink-0 text-emerald-600 stroke-[1.35]" aria-hidden="true" />
                 {!compact && <FileCheck2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />}
-                <button type="button" onClick={() => void openEmployerDocument(u, !/\.pdf$/i.test(u.name)).catch((error) => toast.error(error instanceof Error ? error.message : "Failed to open file"))} className={compact ? "min-w-0 flex-[1_1_14rem] break-all text-left text-[14px] leading-5 text-slate-700 hover:underline" : "min-w-0 flex-1 break-words text-left text-[14px] leading-5 font-semibold text-black hover:underline"}>{u.name}</button>
-                <button type="button" onClick={() => void openEmployerDocument(u, !/\.pdf$/i.test(u.name)).catch((error) => toast.error(error instanceof Error ? error.message : "Failed to open file"))} className="inline-flex shrink-0 items-center gap-1 rounded border border-sky-200 bg-white px-2 py-1 text-[12px] font-semibold text-gray-900 hover:bg-sky-50">
-                  {/\.pdf$/i.test(u.name) ? <><Eye className="h-3.5 w-3.5" />View</> : <><Download className="h-3.5 w-3.5" />Download</>}
-                </button>
-                {editFillable && !!fillableId(u) && <button type="button" onClick={()=>editFillable(u)}
-                  className="inline-flex min-h-8 shrink-0 items-center rounded border border-teal-200 bg-white px-2 py-1 text-[12px] font-semibold text-teal-800 hover:bg-teal-50">Edit Fillable</button>}
-                {/\.pdf$/i.test(u.name) && <button type="button" onClick={() => void downloadSavedPdf(u)} className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[12px] font-semibold text-slate-700"><Download className="h-3.5 w-3.5" />Download</button>}
-                {/\.pdf$/i.test(u.name) && <button type="button" onClick={() => void printEmployerDocument(u).catch((error) => toast.error(error instanceof Error ? error.message : "Failed to print file"))} className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[12px] font-semibold text-slate-700"><Printer className="h-3.5 w-3.5" />Print</button>}
+                <button type="button" onClick={() => void openEmployerDocument(u, !/\.pdf$/i.test(u.name)).catch((error) => toast.error(error instanceof Error ? error.message : "Failed to open file"))} className={compact ? compactTitle : "min-w-0 flex-1 break-words text-left text-[14px] leading-5 font-semibold text-black hover:underline"}>{u.name}</button>
+                {/\.pdf$/i.test(u.name) ? (
+                  <ContractPdfActions
+                    label={u.name}
+                    view={() => void openEmployerDocument(u, false).catch(error => toast.error(error instanceof Error ? error.message : "Failed to open file"))}
+                    edit={editFillable && fillableId(u) ? () => editFillable(u) : undefined}
+                    download={() => void downloadSavedPdf(u)}
+                    print={() => void printEmployerDocument(u).catch(error => toast.error(error instanceof Error ? error.message : "Failed to print file"))}
+                  />
+                ) : (
+                  <button type="button" onClick={() => void openEmployerDocument(u, true).catch(error => toast.error(error instanceof Error ? error.message : "Failed to download file"))} className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded border border-sky-200 bg-white px-2 py-1 text-[12px] font-semibold text-gray-900 hover:bg-sky-50">
+                    <Download className="h-3.5 w-3.5" />Download
+                  </button>
+                )}
                 {!readOnly && !protectedUrls?.has(u.url) && (
                   <button type="button" aria-label={"Remove "+u.name} onClick={() => removeUpload(i)} className="shrink-0 text-gray-300 hover:text-red-400">
                     <X className="h-3.5 w-3.5" />
@@ -2195,7 +2202,7 @@ const CaseWorkspace = ({mode}:{mode:EmploymentContractPageMode}) => {
             </div>
           </div>
         ) : (
-          <div className="sticky bottom-0 z-40 -mx-4 px-4 pb-4">
+          <div className="mt-3 border-t border-slate-200 bg-white py-3 sm:sticky sm:bottom-0 sm:z-40">
             <div className="rounded-xl border border-gray-200 bg-white/95 shadow-xl backdrop-blur-md px-4 py-3">
               {hiddenCount>0 && <p className="mb-2 text-sm text-amber-800">{hiddenCount} selected file(s) outside this filter. <button type="button" className="underline" onClick={clearFilter}>Show all</button></p>}
               <div className="flex flex-wrap items-center justify-between gap-2">

@@ -229,20 +229,26 @@ export async function agencyPdf(id: number, pack?: Pack, load = loadPage) {
 }
 
 export async function blankBiodata() {
-  const { PDFDocument } = await import("pdf-lib");
-  const doc = await PDFDocument.create();
-  doc.setTitle("Maid biodata - unsigned review sample");
+  const { jsPDF } = await import("jspdf");
+  const { styleContractBiodata, labelContractBiodata } = await import("./contractBiodata");
+  const doc = new jsPDF({ format: "a4", unit: "mm" });
+  doc.setProperties({ title: "Maid biodata - unsigned review sample" });
   for (let n = 1; n <= 4; n++) {
-    const response = await fetch("/maid-biodata-reference/page-" + n + ".png");
-    if (!response.ok) throw Error("Could not retrieve the biodata template.");
-    const background = await doc.embedPng(await response.arrayBuffer());
-    doc
-      .addPage([595.28, 841.89])
-      .drawImage(background, { x: 0, y: 0, width: 595.28, height: 841.89 });
+    const image = new Image();
+    image.src = "/maid-biodata-reference/page-" + n + ".png";
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw Error("Cannot render the biodata template.");
+    ctx.drawImage(image, 0, 0);
+    styleContractBiodata(ctx, n, 4);
+    if (n > 1) doc.addPage();
+    doc.addImage(canvas.toDataURL("image/jpeg", 0.94), "JPEG", 0, 0, 210, 297);
+    labelContractBiodata(doc, n);
   }
-  return new Blob([new Uint8Array(await doc.save())], {
-    type: "application/pdf",
-  });
+  return doc.output("blob");
 }
 export async function profilePdf(source: {
   maid: Record<string, unknown>;

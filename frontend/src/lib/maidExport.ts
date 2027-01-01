@@ -9,7 +9,7 @@ const loadPdfLib = async () => {
 
 // ── html2canvas + jsPDF loaders (lazy, fully typed) ────────────────────────
 type Html2CanvasFn = (element: HTMLElement, options?: Record<string, unknown>) => Promise<HTMLCanvasElement>;
-type JsPDFConstructor = new (options?: { orientation?: string; unit?: string; format?: string }) => {
+export type JsPDFConstructor = new (options?: { orientation?: string; unit?: string; format?: string }) => {
   addPage: () => void;
   addImage: (data: string, format: string, x: number, y: number, w: number, h: number) => void;
   setProperties: (props: { title?: string; subject?: string; author?: string; creator?: string }) => void;
@@ -1328,13 +1328,14 @@ const exportMaidProfileFromReference = async (maid: MaidProfile, contractCopy = 
     lines.slice(0, maxLines).forEach((line, index) => ctx.fillText(line, x, top + index * lineHeight, width));
   };
 
+  const design = contractCopy ? await import("./contractBiodata") : undefined;
   for (let pageNo = 1; pageNo <= 5; pageNo += 1) {
     const image = await drawImage(`/maid-biodata-reference/page-${pageNo}.png`);
     const canvas = document.createElement("canvas"); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
     const ctx = canvas.getContext("2d"); if (!ctx) throw new Error("Canvas is not available for PDF export.");
     ctx.drawImage(image, 0, 0); ctx.scale(canvas.width / pageWidthPt, canvas.height / pageHeightPt);
 
-    if (pageNo <= 5) {
+    if (!contractCopy && pageNo <= 5) {
       // Replace the reference generator credit and restore it consistently on
       // every biodata page using the agency's own domain.
       ctx.save(); ctx.fillStyle = "#fff"; ctx.fillRect(0, 798, pageWidthPt, 22);
@@ -1412,9 +1413,9 @@ const exportMaidProfileFromReference = async (maid: MaidProfile, contractCopy = 
           ctx.strokeRect(364, 153, 202, 334); ctx.restore();
         } catch { /* leave the reference photo area blank */ }
       }
-      text(ctx,365.7,704.4,`Ref. Code: ${maid.referenceCode}`,12,190);
+      text(ctx,365.7,704.4,`Ref. Code: ${maid.referenceCode}`,contractCopy ? 9 : 12,190);
       const type = String(maid.type || "").replace(/\s*maid$/i, "").trim(); const nat = String(maid.nationality || "").replace(/\s*maid$/i, "").trim();
-      text(ctx,365.7,691.6,[type,nat].filter(Boolean).map(value=>`${value} Helper`).join(" / "),12,190);
+      text(ctx,365.7,691.6,[type,nat].filter(Boolean).map(value=>`${value} Helper`).join(" / "),contractCopy ? 8 : 12,190);
     }
     if (pageNo === 2) {
       fieldLine(ctx,143,734.3,204); fieldLine(ctx,126,710.5,562);
@@ -1492,11 +1493,13 @@ const exportMaidProfileFromReference = async (maid: MaidProfile, contractCopy = 
       wrapText(ctx,remarks,41,92,510,314); ctx.restore();
       text(ctx,36.9,368.6,maid.fullName,9,280); text(ctx,343.8,368.6,agency.contactPerson,9,180);
     }
+    design?.styleContractBiodata(ctx, pageNo, 5);
     if (pageNo > 1) pdf.addPage();
     // JPEG keeps each full-page raster compressed in the PDF stream. PNGs were
     // being embedded as raw RGB data (about 6 MB per page) and made exports too
     // large to attach to enquiry emails.
     pdf.addImage(canvas.toDataURL("image/jpeg", 0.9), "JPEG", 0, 0, A4_W_MM, A4_H_MM);
+    design?.labelContractBiodata(pdf, pageNo);
   }
   pdf.setProperties({
     title: `${maid.fullName || maid.referenceCode} Bio-data`,
