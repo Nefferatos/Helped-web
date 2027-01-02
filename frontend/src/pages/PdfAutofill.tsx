@@ -6,6 +6,8 @@ import { toast } from "@/components/ui/sonner";
 import type { MaidProfile } from "@/lib/maids";
 import { getAgencyAdminAuthHeaders } from "@/lib/agencyAdminAuth";
 import { applyPassportBackground, resolveApplicantPassportFrame } from "@/lib/maidPassportFrame";
+import { buildPublicMaidIntroduction } from "@/lib/publicMaidIntroduction";
+import { mergeSectionERemarks, normalizeSectionERemarks } from "@/lib/maidBiodata";
 import JSZip from "jszip";
 
 // ─── pdf.js setup ─────────────────────────────────────────────────────────────
@@ -1510,6 +1512,8 @@ function normalizeExtractedData(input: ExtractedData): ExtractedData {
     height:                  toNullableNumber(input.height, raw.heightCm, raw.height_cm),
     educationLevel:          toNullableString(input.educationLevel, input.education, raw.education_level, raw.educationLevelName),
     numberOfSiblings:        resolvedSiblings,
+    otherRemarks:            normalizeSectionERemarks(raw),
+    a3OtherRemarks:          toNullableString(input.a3OtherRemarks, raw.otherRemarksA3, raw.other_remarks_a3, raw.sectionA3OtherRemarks),
     evalInterviewSubOptions: subOptions,
   };
 }
@@ -1653,13 +1657,16 @@ INTERVIEW AVAILABILITY (Section D) — Look for checkbox markers before each opt
   - [☐] → unchecked → exclude
   All [☐] → empty array [].
 
-availabilityRemark: text from Section E about HOW the FDW can be interviewed (e.g. "available for interview anytime via WhatsApp video call"). null if not mentioned.
+availabilityRemark: only the specific interview-arrangement sentence from Section E (e.g. "available for interview anytime via WhatsApp video call"). Do not put the full Section E box here. null if not mentioned.
 
 SECTION E (Other Remarks):
-  intro / publicIntro: full text of the agency-written description. Replace real newlines with \\n.
+  otherRemarks: copy the complete text inside the "(E) OTHER REMARKS" box into this field, preserving all paragraphs and wording. Do not summarize it or place it in a3OtherRemarks or availabilityRemark. If the box is present, do not return null.
+  intro: extract the agency-written private introduction only when it appears in the document. Do not generate this field.
+  publicIntro: extract an existing agency-written public introduction only when it complies with the public-disclosure rules. If it is absent or contains restricted details, return null so the separate profile-summary step can generate a compliant version.
+    Follow MOM EALC #17: include only the helper's name, nationality, skills and experience, food-handling preferences, previous employment history, and language abilities. Never return employer names, employer ethnicity, family relationships, or identifying/medical details about employers or care recipients.
+    Never include age, date/place of birth, religion, marital or family details, education, siblings, health, salary, off-day allowance calculations, availability, identity/contact numbers, address, or other personal information. Replace real newlines inside strings with \\n.
   presentSalary: salary string if mentioned (e.g. "$510 + $50"). null if absent.
   a3OtherRemarks: full remarks under the A3 "Other Remarks" heading, if present.
-  otherRemarks: full remarks under the Section E "Other Remarks" heading. Do not require a field number. Preserve the full remarks paragraph.
 
 === RETURN THIS EXACT JSON STRUCTURE ===
 
@@ -2246,7 +2253,7 @@ function applyToProfile(extracted: ExtractedData, prev: MaidProfile): MaidProfil
     ? `Can work for vegetarian family: ${e.canWorkVegetarianFamily}`
     : null;
   const mergedOtherRemarks = [e.a3OtherRemarks, vegRemark].filter(Boolean).join("\n") || null;
-  const mergedSectionERemarks = [e.otherRemarks, e.availabilityRemark].filter(Boolean).join("\n") || null;
+  const mergedSectionERemarks = mergeSectionERemarks(e.otherRemarks, e.availabilityRemark);
 
   return {
     ...prev,
@@ -2668,11 +2675,11 @@ const UploadPopup = ({ status, fileName, fieldCount, missingFields, errMsg, pct,
 export function PdfAutofillBanner({
   formData,
   setFormData,
-  onAutoPublish,
+  onAutoSave,
 }: {
   formData:    MaidProfile;
   setFormData: React.Dispatch<React.SetStateAction<MaidProfile>>;
-  onAutoPublish?: (profile: MaidProfile, sourceFile: File) => void | Promise<void>;
+  onAutoSave?: (profile: MaidProfile, sourceFile: File, saveAsHiddenDraft: boolean) => void | Promise<void>;
 }) {
   const [status,       setStatus]       = useState<Status>("idle");
   const [fileName,     setFileName]     = useState<string | null>(null);
@@ -2749,6 +2756,7 @@ export function PdfAutofillBanner({
       let extracted: ExtractedData;
       let embeddedPortraits: string[] = [];
       let appliedPassportFrameLabel = "";
+      let publicIntroductionStatus: "generated" | "insufficient" | "existing" | "skipped" = "skipped";
       const wp = isPdf ? await readAnnotatedWp(file) : null;
       if (wp) {
         const m = wp.maid;
@@ -2812,6 +2820,16 @@ export function PdfAutofillBanner({
         }
       }
 
+      const existingPublicIntroValue =
+        ((formData.introduction as Record<string, unknown>) || {}).publicIntro;
+      const existingPublicIntro = typeof existingPublicIntroValue === "string"
+        ? existingPublicIntroValue.trim().slice(0, 8_000)
+        : "";
+      if (existingPublicIntro) {
+        extracted = { ...extracted, publicIntro: existingPublicIntro };
+        publicIntroductionStatus = "existing";
+      }
+
       const updated = wp ? loadUsage() : incrementUsage();
       setUsedToday(updated.count);
 
@@ -2819,10 +2837,35 @@ export function PdfAutofillBanner({
       startTicker(92, 99, 400);
       await sleep(420);
 
+      let filledProfile = applyToProfile(extracted, formData);
+      if (publicIntroductionStatus === "skipped" && !wp) {
+        const publicIntro = buildPublicMaidIntroduction({
+          ...extracted,
+          ...filledProfile,
+          skills: extracted.skills,
+          employmentHistory: sortEmploymentHistoryOldestFirst(filledProfile.employmentHistory ?? []),
+          languageSkills: filledProfile.languageSkills,
+        });
+        if (publicIntro) {
+          extracted = { ...extracted, publicIntro };
+          filledProfile = {
+            ...filledProfile,
+            introduction: {
+              ...((filledProfile.introduction as Record<string, unknown>) || {}),
+              publicIntro,
+            },
+          };
+          publicIntroductionStatus = "generated";
+        } else if (String(extracted.publicIntro ?? "").trim()) {
+          publicIntroductionStatus = "existing";
+        } else {
+          publicIntroductionStatus = "insufficient";
+        }
+      }
+
       const count = countFields(extracted);
       setFieldCount(count);
       setMissingFields(getMissingFields(extracted));
-      const filledProfile = applyToProfile(extracted, formData);
       if (embeddedPortraits.length) {
         filledProfile.photoDataUrls = embeddedPortraits;
         filledProfile.photoDataUrl = embeddedPortraits[0];
@@ -2844,7 +2887,16 @@ export function PdfAutofillBanner({
           toast.warning("No embedded maid portrait was found in this PDF. Review the photo before saving.");
         }
       }
-      if (onAutoPublish) await onAutoPublish(filledProfile, file);
+      if (publicIntroductionStatus === "generated") {
+        toast.info("Generated the public introduction. Saving the profile as hidden; review it before publishing.");
+      } else if (publicIntroductionStatus === "insufficient") {
+        toast.warning("There were not enough verified public-profile details to generate an introduction. Add the missing skills, experience, or language details before saving.");
+      } else if (String(extracted.publicIntro ?? "").trim()) {
+        toast.info("A public introduction is ready. Review it for accuracy and EALC #17 compliance before saving.");
+      }
+      if (onAutoSave) {
+        await onAutoSave(filledProfile, file, publicIntroductionStatus === "generated");
+      }
     } catch (err) {
       stopTicker();
       const msg = err instanceof Error ? err.message : "Extraction failed";
@@ -2855,7 +2907,7 @@ export function PdfAutofillBanner({
     } finally {
       processingRef.current = false;
     }
-  }, [formData, onAutoPublish, setFormData, startTicker, stopTicker]);
+  }, [formData, onAutoSave, setFormData, startTicker, stopTicker]);
 
   const handleFileChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const input = e.currentTarget;

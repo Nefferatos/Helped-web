@@ -330,7 +330,9 @@ export default function PublicAiReceptionist() {
   const isLoggedIn = Boolean(getClientToken());
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [openFaq, setOpenFaq] = useState<string | null>(null);
-  const voice = useBrowserChatVoice(RECEPTIONIST_VOICE_KEY);
+  const voice = useBrowserChatVoice(RECEPTIONIST_VOICE_KEY, {
+    speechEndpoint: "/api/ai/receptionist/speak",
+  });
 
   const closePanel = () => {
     voice.stop();

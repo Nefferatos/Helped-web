@@ -37,6 +37,10 @@ export const parseMoneyToCents = (value: string): number => {
 
 export const formatMoney = (cents: number, currency = "SGD") => {
   integer(cents, "Amount");
+  if (currency === "SGD") {
+    const amount = new Intl.NumberFormat("en-SG", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(cents / 100);
+    return `S$${amount}`;
+  }
   return new Intl.NumberFormat("en-SG", { style: "currency", currency }).format(cents / 100);
 };
 

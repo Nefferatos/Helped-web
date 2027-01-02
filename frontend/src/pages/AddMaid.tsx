@@ -20,6 +20,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { adminPath } from "@/lib/routes";
 import { compressImage, getImageSizeInMB } from "@/lib/imageCompression";
 import { createMaidPhotoVariants, updateMaidPhotoVariantAt } from "@/lib/maidPhotoVariants";
+import { PASSPORT_FRAME_ASPECT_RATIO, PASSPORT_FRAME_LABEL_HEIGHT_RATIO } from "@/lib/maidPassportFrame";
 import MaidPhotoCropDialog from "@/components/MaidPhotoCropDialog";
 import { preloadMaidPhotoVision } from "@/lib/maidPhotoVision";
 
@@ -1471,26 +1472,26 @@ const AddMaid = () => {
     }
   }, [passportOrTwoByTwoPhoto, photos, savePhotos]);
 
-  const buildPayload = useCallback((): MaidProfile => ({
-    ...formData,
-    fullName: String(formData.fullName || "").trim(),
-    referenceCode: String(formData.referenceCode || "").trim(),
-    type: String(formData.type || "").trim(),
-    nationality: String(formData.nationality || "").trim(),
-    placeOfBirth: String(formData.placeOfBirth || "").trim(),
-    height: toNonNegativeNumber(formData.height),
-    weight: toNonNegativeNumber(formData.weight),
-    numberOfChildren: toNonNegativeNumber(formData.numberOfChildren),
-    numberOfSiblings: toNonNegativeNumber(formData.numberOfSiblings),
-    photoDataUrl: String(formData.photoDataUrl || "").trim(),
-    photoDataUrls: (Array.isArray(formData.photoDataUrls) ? formData.photoDataUrls : [])
+  const buildPayload = useCallback((profile: MaidProfile = formData): MaidProfile => ({
+    ...profile,
+    fullName: String(profile.fullName || "").trim(),
+    referenceCode: String(profile.referenceCode || "").trim(),
+    type: String(profile.type || "").trim(),
+    nationality: String(profile.nationality || "").trim(),
+    placeOfBirth: String(profile.placeOfBirth || "").trim(),
+    height: toNonNegativeNumber(profile.height),
+    weight: toNonNegativeNumber(profile.weight),
+    numberOfChildren: toNonNegativeNumber(profile.numberOfChildren),
+    numberOfSiblings: toNonNegativeNumber(profile.numberOfSiblings),
+    photoDataUrl: String(profile.photoDataUrl || "").trim(),
+    photoDataUrls: (Array.isArray(profile.photoDataUrls) ? profile.photoDataUrls : [])
       .map((item) => String(item || "").trim())
       .filter(Boolean),
-    photoThumbnailDataUrls: formData.photoThumbnailDataUrls ?? [],
-    photoPortraitDataUrls: formData.photoPortraitDataUrls ?? [],
-    videoDataUrl: String(formData.videoDataUrl || "").trim(),
-    isPublic: Boolean(formData.hasPhoto || String(formData.photoDataUrl || "").trim()
-      || (Array.isArray(formData.photoDataUrls) && formData.photoDataUrls.some((photo) => typeof photo === "string" && photo.trim()))),
+    photoThumbnailDataUrls: profile.photoThumbnailDataUrls ?? [],
+    photoPortraitDataUrls: profile.photoPortraitDataUrls ?? [],
+    videoDataUrl: String(profile.videoDataUrl || "").trim(),
+    isPublic: Boolean(profile.hasPhoto || String(profile.photoDataUrl || "").trim()
+      || (Array.isArray(profile.photoDataUrls) && profile.photoDataUrls.some((photo) => typeof photo === "string" && photo.trim()))),
   }), [formData]);
 
   const doesReferenceCodeExist = useCallback(async (referenceCode: string) => {
@@ -1525,7 +1526,7 @@ const AddMaid = () => {
 
   const saveWithPayload = useCallback(async (
     payload: MaidProfile,
-    options?: { skipDuplicateCheck?: boolean; afterSave?: () => Promise<void> },
+    options?: { skipDuplicateCheck?: boolean; afterSave?: () => Promise<void>; stayOnForm?: boolean },
   ) => {
     if (savedReference.current && savedReference.current !== payload.referenceCode) {
       throw new Error("Use the saved reference " + savedReference.current + " to retry this upload.");
@@ -1568,24 +1569,62 @@ const AddMaid = () => {
     }
 
     setDirty(false);
-    navigate("/agencyadmin/edit-maids", {
-      state: {
-        fromView: payload.isPublic === false ? "hidden" : "public",
-        saveTaskId: taskId,
-        newMaidReferenceCode: payload.referenceCode,
-      },
-    });
+    if (!options?.stayOnForm) {
+      navigate("/agencyadmin/edit-maids", {
+        state: {
+          fromView: payload.isPublic === false ? "hidden" : "public",
+          saveTaskId: taskId,
+          newMaidReferenceCode: payload.referenceCode,
+        },
+      });
+    }
 
     return true;
   }, [buildUniqueReferenceCode, doesReferenceCodeExist, isCreated, navigate]);
 
   const [reviewSource,setReviewSource]=useState<File>();
-  const reviewAutofill=useCallback((_profile:MaidProfile,file:File)=>{
+  const handleAutofillComplete=useCallback(async (profile:MaidProfile,file:File,saveAsHiddenDraft:boolean)=>{
     setReviewSource(file);
     setDirty(true);
     setActiveTab(0);
-    toast.info("Review the extracted details and photo before confirming the save.");
-  },[]);
+    if (!saveAsHiddenDraft || isCreated || isSaving) {
+      toast.info("Review the extracted details and photo before saving.");
+      return;
+    }
+
+    const payload = buildPayload(profile);
+    payload.isPublic = false;
+    if (!payload.fullName || !payload.referenceCode) {
+      toast.warning("The profile was not auto-saved. Add the maid name and reference code, then save the hidden draft.");
+      return;
+    }
+
+    setIsSaving(true);
+    setSaveError(null);
+    try {
+      const saved = await saveWithPayload(payload, {
+        stayOnForm: true,
+        afterSave: async () => {
+          if (!(/\.(pdf|png|jpe?g)$/i.test(file.name) || ["application/pdf", "image/png", "image/jpeg"].includes(file.type))) return;
+          const upload = new FormData();
+          upload.set("file", file);
+          const response = await fetch(`/api/maids/${encodeURIComponent(payload.referenceCode)}/private-biodata`, {
+            method: "POST",
+            headers: getAgencyAdminAuthHeaders(),
+            body: upload,
+          });
+          if (!response.ok) throw new Error("Profile saved. Private biodata archival failed; retry Save with this file still open.");
+        },
+      });
+      if (saved) toast.success("Generated introduction saved in a hidden profile draft. Review the profile and photo before publishing.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not auto-save the hidden profile draft.";
+      setSaveError(message);
+      throw error;
+    } finally {
+      setIsSaving(false);
+    }
+  }, [buildPayload, isCreated, isSaving, saveWithPayload]);
   const saveReviewed=useCallback((payload:MaidProfile,skipDuplicateCheck=false)=>saveWithPayload(payload,{
     skipDuplicateCheck,
     afterSave:reviewSource ? async()=>{
@@ -1729,9 +1768,9 @@ const AddMaid = () => {
         </div>
 
         {/* PDF Auto-fill Banner */}
-        <PdfAutofillBanner formData={formData} setFormData={setFormData} onAutoPublish={reviewAutofill} />
+        <PdfAutofillBanner formData={formData} setFormData={setFormData} onAutoSave={handleAutofillComplete} />
         {reviewSource&&<div role="status" className="my-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
-          Check details from {reviewSource.name} before saving. {buildPayload().isPublic?"The profile will be public because it includes a photo.":"The profile will remain hidden without a photo."}
+          Biodata source: {reviewSource.name}. Generated profiles are saved as hidden drafts; review the details and photo before manually publishing.
         </div>}
 
         {/* Tab Navigation */}
@@ -1944,14 +1983,14 @@ const AddMaid = () => {
                         className="group relative shrink-0 overflow-hidden rounded-xl bg-slate-900/5"
                         style={{
                           width: 128,
-                          aspectRatio: "100 / 125",
+                          aspectRatio: passportOrTwoByTwoPhoto ? undefined : "100 / 125",
                           border: passportOrTwoByTwoPhoto ? "1px solid #e2e8f0" : "2px dashed #cbd5e1",
                           boxShadow: passportOrTwoByTwoPhoto ? "0 2px 8px rgba(15,23,42,0.10)" : "none",
                         }}
                       >
                         {passportOrTwoByTwoPhoto ? (
                           <>
-                            <img src={passportFramePreview || passportOrTwoByTwoPhoto} alt="passport frame preview" className="absolute inset-0 h-full w-full object-contain" />
+                            <img src={passportFramePreview || passportOrTwoByTwoPhoto} alt="passport frame preview" className="block h-auto w-full" />
                             {selectedPassportBg && isPreparingFramePreview && (
                               <span className="absolute inset-x-1 bottom-1 rounded bg-slate-950/75 px-1 py-1 text-center text-[9px] font-bold text-white">Preparing preview…</span>
                             )}
@@ -2116,7 +2155,7 @@ const AddMaid = () => {
                           <div
                             style={{
                               width: "100%",
-                              aspectRatio: "100 / 125",
+                              aspectRatio: PASSPORT_FRAME_ASPECT_RATIO,
                               background: bg.color,
                               border: isSelected ? "3px solid #0E4E5E" : "1.5px solid #cbd5e1",
                               outline: isSelected ? "3px solid #FCD34D" : "none",
@@ -2137,7 +2176,7 @@ const AddMaid = () => {
                                 bottom: 0,
                                 left: 0,
                                 right: 0,
-                              height: "20%",
+                              height: PASSPORT_FRAME_LABEL_HEIGHT_RATIO,
                                 display: "flex",
                                 alignItems: "center",
                                 justifyContent: "center",
@@ -3904,6 +3943,9 @@ const PublicIntroductionTab = memo(({ formData, setFormData, onSave, isSaving, o
       </div>
 
       <Field label="Public Introduction">
+        <p className="mb-2 text-sm text-slate-600">
+          Uploading biodata generates the public introduction and saves a hidden profile draft when enough details are available. Review the profile and photo before publishing.
+        </p>
         <textarea
           className="w-full min-h-[280px] rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-3 text-sm text-slate-800 font-medium shadow-sm transition-all duration-200 focus:outline-none focus:border-amber-400 focus:bg-white focus:shadow-[0_0_0_3px_rgba(251,191,36,0.18)] hover:border-slate-300 resize-none leading-relaxed placeholder:text-slate-600 placeholder:font-normal"
           value={String(introduction.publicIntro || "")}

@@ -8,7 +8,9 @@ import referralRobotAvatar from "@/ClientPage/assets/Ai Robot Vector Art.gif";
 /** Floating referral assistant. FDW application intake remains on the full form. */
 const MaidReferralChatbot = ({ applicantName, applicantPhone }: { applicantName?: string; applicantPhone?: string }) => {
   const [open, setOpen] = useState(false);
-  const voice = useBrowserChatVoice("helped:chat-voice:fdw");
+  const voice = useBrowserChatVoice("helped:chat-voice:fdw", {
+    speechEndpoint: "/api/ai/receptionist/speak",
+  });
 
   const toggleOpen = () => {
     if (open) {

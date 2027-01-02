@@ -198,6 +198,7 @@
   box-shadow: 0 8px 0 #0b4552, 0 15px 24px rgba(7, 43, 53, .22), inset 0 1px 0 rgba(255,255,255,.95) !important;
 }
 .maid-search-card-photo img {
+  object-fit: contain;
   transition: transform .3s ease, filter .3s ease;
 }
 .maid-search-card:hover .maid-search-card-photo img {

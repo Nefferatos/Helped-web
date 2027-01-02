@@ -1,6 +1,6 @@
 import { amountReviewMessage } from "@/lib/contractAmounts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { toast } from "@/components/ui/sonner";
 import {
   Copy,
@@ -492,6 +492,7 @@ function MaidAvatar({ name, photo }: { name: string; photo: string }) {
 /* ═══════════════════════════════════════════════════════ */
 const EmploymentContracts = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [page, setPage] = useState(1);
   const [employers, setEmployers] = useState<EmployerRow[]>([]);
@@ -1143,10 +1144,10 @@ const EmploymentContracts = () => {
                     </div>
                     <div className="flex justify-center"><MaidAvatar name={emp.maid} photo={emp.maidPhoto} /></div>
                     <div className="flex min-w-0 flex-nowrap items-center gap-1.5" onClick={(event) => event.stopPropagation()}>
-                      <button type="button" title="Create quotation for this contract" onClick={() => navigate(adminPath(`/invoices?tab=quotations&contractRef=${encodeURIComponent(emp.recordRef)}&modal=1&compose=1`))} className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100">
+                      <button type="button" title="Create quotation for this contract" onClick={() => navigate(adminPath(`/invoices?tab=quotations&contractRef=${encodeURIComponent(emp.recordRef)}&modal=1&compose=1`), { state: { backgroundLocation: location } })} className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100">
                         <FileText className="h-3.5 w-3.5" /> Quotation
                       </button>
-                      <button type="button" title="Open invoices for this contract" onClick={() => navigate(adminPath(`/invoices?tab=invoices&contractRef=${encodeURIComponent(emp.recordRef)}&modal=1`))} className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100">
+                      <button type="button" title="Open invoices for this contract" onClick={() => navigate(adminPath(`/invoices?tab=invoices&contractRef=${encodeURIComponent(emp.recordRef)}&modal=1`), { state: { backgroundLocation: location } })} className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100">
                         <FileText className="h-3.5 w-3.5" /> + Invoice
                       </button>
                       <button type="button" title="Send selected contract documents for e-sign" onClick={() => navigate(adminPath(`/employment-contracts/${encodeURIComponent(emp.recordRef)}/esign`))} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700">

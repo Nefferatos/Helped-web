@@ -61,6 +61,16 @@ export const resolveApplicantPassportFrame = (input: {
 const FRAME_BORDER_RATIO = 0.03;
 const FRAME_LABEL_RATIO = 0.16;
 const FRAME_LABEL_BORDER_RATIO = 0.006;
+const REFERENCE_PHOTO_WIDTH = 100;
+const REFERENCE_PHOTO_HEIGHT = 125;
+const REFERENCE_BORDER_WIDTH = Math.round(REFERENCE_PHOTO_WIDTH * FRAME_BORDER_RATIO);
+const REFERENCE_LABEL_HEIGHT = Math.round(REFERENCE_PHOTO_HEIGHT * FRAME_LABEL_RATIO);
+const REFERENCE_FRAME_HEIGHT = REFERENCE_BORDER_WIDTH + REFERENCE_PHOTO_HEIGHT + REFERENCE_LABEL_HEIGHT;
+
+export const PASSPORT_FRAME_ASPECT_RATIO =
+  `${REFERENCE_PHOTO_WIDTH + REFERENCE_BORDER_WIDTH * 2} / ${REFERENCE_FRAME_HEIGHT}`;
+export const PASSPORT_FRAME_LABEL_HEIGHT_RATIO =
+  `${(REFERENCE_LABEL_HEIGHT / REFERENCE_FRAME_HEIGHT) * 100}%`;
 
 export const applyPassportBackground = (photoDataUrl: string, frameColor: string, frameLabel: string): Promise<string> =>
   new Promise((resolve, reject) => {

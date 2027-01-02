@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calculateFinanceLine, calculateFinanceTotals, deriveInvoiceStatus, parseMoneyToCents } from "../../../shared/agency-finance";
+import { calculateFinanceLine, calculateFinanceTotals, deriveInvoiceStatus, formatMoney, parseMoneyToCents } from "../../../shared/agency-finance";
 
 describe("agency finance minor-unit calculations", () => {
   it("parses dollars without floating point rounding", () => {
@@ -7,6 +7,11 @@ describe("agency finance minor-unit calculations", () => {
     expect(parseMoneyToCents("0.05")).toBe(5);
     expect(() => parseMoneyToCents("10.999")).toThrow();
     expect(() => parseMoneyToCents("-2.00")).toThrow();
+  });
+
+  it("formats Singapore dollars with an explicit S$ symbol", () => {
+    expect(formatMoney(0)).toBe("S$0.00");
+    expect(formatMoney(140000)).toBe("S$1,400.00");
   });
 
   it("calculates discounts and basis-point tax with integer cents", () => {

@@ -197,6 +197,82 @@ const snapshotStyles = `<style id="seo-snapshot-styles">
   .seo-snapshot img { max-width: 100%; height: auto; }
   .seo-snapshot table { width: 100%; border-collapse: collapse; text-align: left; }
   .seo-snapshot th, .seo-snapshot td { border: 1px solid #cbd5e1; padding: 0.75rem; vertical-align: top; }
+  .seo-snapshot-home {
+    box-sizing: border-box;
+    max-width: none;
+    min-height: 100vh;
+    margin: 0;
+    padding: clamp(2.5rem, 7vw, 5.5rem) max(1.25rem, calc((100vw - 72rem) / 2 + 1.25rem));
+    background: linear-gradient(135deg, #f8fbfa 0%, #eef5f3 68%, #ffffff 100%);
+  }
+  .seo-snapshot-home h1 {
+    max-width: 22ch;
+    color: #0b2024;
+    font-size: clamp(2.5rem, 6vw, 4.5rem);
+    font-weight: 700;
+    letter-spacing: -0.035em;
+  }
+  .seo-snapshot-home > p {
+    max-width: 58ch;
+    color: #42545a;
+    font-size: clamp(1rem, 2vw, 1.25rem);
+    line-height: 1.7;
+  }
+  .seo-snapshot-home nav {
+    max-width: 72rem;
+    border-top: 1px solid #d7e3e1;
+    padding-top: 1.25rem;
+  }
+  .seo-snapshot-home nav a {
+    display: inline-flex;
+    border: 1px solid #d8e3e1;
+    border-radius: 999px;
+    background: #ffffff;
+    padding: 0.55rem 0.85rem;
+    color: #0b2024;
+    font-size: 0.9rem;
+    font-weight: 600;
+    text-decoration: none;
+    transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+  }
+  .seo-snapshot-home nav a:hover {
+    border-color: #0b2024;
+    background: #0b2024;
+    color: #ffffff;
+  }
+  .seo-snapshot-loading {
+    box-sizing: border-box;
+    display: grid;
+    min-height: 100vh;
+    margin: 0;
+    padding: 1.5rem;
+    place-items: center;
+    background: linear-gradient(135deg, #f8fbfa 0%, #eef5f3 68%, #ffffff 100%);
+  }
+  .seo-snapshot-loading__mark {
+    width: 2.5rem;
+    height: 2.5rem;
+    border: 3px solid #d7e3e1;
+    border-top-color: #d0ad26;
+    border-radius: 50%;
+    animation: seo-snapshot-spin 900ms linear infinite;
+  }
+  .seo-snapshot-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    clip-path: inset(50%);
+  }
+  @keyframes seo-snapshot-spin {
+    to { transform: rotate(360deg); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .seo-snapshot-home nav a,
+    .seo-snapshot-loading__mark { transition: none; animation: none; }
+  }
 </style>`;
 
 for (const page of pages) {
@@ -218,7 +294,11 @@ for (const page of pages) {
   const faqContent = (page.faq ?? []).length
     ? `<section><h2>Frequently asked questions</h2>${page.faq.map((item) => `<article><h3>${escapeHtml(item.question)}</h3><p>${escapeHtml(item.answer)}</p></article>`).join("")}</section>`
     : "";
-  const content = `<main class="seo-snapshot"><h1>${escapeHtml(page.heading)}</h1><p>${escapeHtml(page.copy)}</p>${image}${sections}${faqContent}${navigation}</main>`;
+  const snapshotClass = page.path === "/" ? "seo-snapshot seo-snapshot-home" : "seo-snapshot";
+  const content = `<main class="${snapshotClass}"><h1>${escapeHtml(page.heading)}</h1><p>${escapeHtml(page.copy)}</p>${image}${sections}${faqContent}${navigation}</main>`;
+  const initialContent = page.path === "/"
+    ? `<main class="seo-snapshot-loading" role="status" aria-label="Loading AT The Agency"><span class="seo-snapshot-loading__mark" aria-hidden="true"></span><span class="seo-snapshot-sr-only">Loading AT The Agency</span></main>`
+    : content;
   const webpageSchema = JSON.stringify({
     "@context": "https://schema.org",
     "@type": "WebPage",
@@ -263,7 +343,15 @@ for (const page of pages) {
     .replace(/(<meta\s+name="twitter:image:alt"\s+content=")[^"]*("\s*\/?>)/s, `$1${escapeHtml(page.imageAlt ?? "AT The Agency brand emblem")}$2`)
     .replace(/(<link\s+rel="canonical"\s+href=")[^"]*("\s*\/?>)/s, `$1${canonical}$2`)
     .replace("</head>", `<script type="application/ld+json">${webpageSchema}</script>\n${faqSchema}\n${snapshotStyles}\n</head>`)
-    .replace('<div id="root"></div>', `<div id="root">${content}</div>`);
+    .replace('<div id="root"></div>', `<div id="root">${initialContent}</div>`);
+
+  if (page.path === "/") {
+    html = html.replace(
+      /(<body>[\s\S]*?)<noscript>[\s\S]*?<\/noscript>/,
+      (_match, bodyContent) =>
+        `${bodyContent}<noscript><style>.seo-snapshot-loading { display: none !important; }</style>${content}</noscript>`,
+    );
+  }
 
   const outputPath = page.path === "/"
     ? join(distDir, "index.html")

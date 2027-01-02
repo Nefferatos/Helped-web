@@ -1,5 +1,6 @@
 import { contractBindings } from "../../shared/contract-bindings";
 import { hasCompactJwtSegments } from "../../shared/authToken";
+import { selectDailyWhatsAppBroadcastBatches } from "../../shared/whatsappBroadcastSchedule";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import type { ExecutionContext, KVNamespace, ScheduledController } from "@cloudflare/workers-types";
@@ -706,7 +707,6 @@ type Bindings = {
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
   A1_TEST_PHONE_NUMBERS?: string;
-  WHATSAPP_DAILY_REVIEW_PHONE?: string;
   WASENDER_WEBHOOK_SECRET?: string;
   MAKE_TELEGRAM_BROADCAST_WEBHOOK_URL?: string;
   MAKE_TELEGRAM_CHATBOT_WEBHOOK_URL?: string;
@@ -22382,7 +22382,7 @@ const getCommandCenterApiActionCapabilities = (role: "agency" | "employer") => r
       "PUT /api/company; POST /api/company/mom-personnel; PUT|DELETE /api/company/mom-personnel/{id} â€” manage agency company and MOM personnel details.",
       "POST /api/whatsapp-broadcast/campaigns with campaign_name, message_content, launch:true, a description recording the audience, and optional contact_tags chosen from the supplied WhatsApp audience tags â€” immediately queue/send to those actively opted-in contacts, or all active opted-in contacts when contact_tags is omitted. This is an external message and requires explicit confirmation.",
       "PATCH /api/whatsapp-broadcast/settings with ai_auto_reply_enabled and ai_reply_instructions â€” enable or configure WhatsApp automatic replies after explicit confirmation. Existing WhatsApp/Make connection and webhook setup must be ready.",
-      "PATCH /api/whatsapp-broadcast/settings with ai_daily_broadcast_enabled, ai_daily_broadcast_topic, ai_daily_broadcast_source, and ai_daily_broadcast_media_urls — enable a daily campaign based on the exact staff-provided master draft, generate five wording variants per language, choose language by country code (India Hindi, Indonesia Indonesian, Myanmar Burmese, Philippines/Singapore English), and schedule up to five batches at 6 AM, 8 AM, 10 AM, noon, and 2 PM Singapore time; maximum 50 recipients across all WhatsApp broadcasts per agency per day. Require explicit request, complete master copy, approved agency knowledge, and sender readiness; ongoing external sending requires confirmation.",
+      "PATCH /api/whatsapp-broadcast/settings with ai_daily_broadcast_enabled, ai_daily_broadcast_topic, ai_daily_broadcast_source, and ai_daily_broadcast_media_urls — enable a daily campaign based on the exact staff-provided master draft, generate five wording variants per language, choose language by country code (India Hindi, Indonesia Indonesian, Myanmar Burmese, Philippines/Singapore English), and schedule up to five batches at 6 AM, 8 AM, 10 AM, noon, and 2 PM Singapore time; maximum 50 recipients across all WhatsApp broadcasts per agency per day. Require an explicit request, complete master copy, approved agency knowledge, and sender readiness. Require confirmation once to enable recurring sending; afterward, eligible scheduled batches send automatically without per-campaign approval.",
       "PATCH /api/ai-command-center/customer-auto-replies with enabled, channels (website_chat and/or request_messages), and instructions â€” configure ongoing replies in customer website chats and request conversations after explicit confirmation in this chat. Unclear or sensitive conversations must be handed to staff.",
       "POST /api/telegram/broadcasts with title, message, filters:{}, and optional staged Telegram mediaFileId/mediaType â€” queue a message for all currently active, consented Telegram subscribers. This sends external messages and requires explicit confirmation. Do not choose audience filters unless the user explicitly asks and supplied subscriber context supports them.",
       "POST /api/knowledge/documents with sourceKey, title, category (FAQ|SOP|MOM), and content â€” save an agency-scoped knowledge item. This becomes active for AI retrieval only after the staff member reviews and confirms the exact content in the chat action card.",
@@ -23692,7 +23692,7 @@ app.post(
       "For WhatsApp broadcasts, when the user gives a topic, goal, audience, or rough format but no finished message, write polished campaign copy using only supplied agency facts; do not make them provide wording that you can draft. If the user only says to broadcast with no topic or purpose, ask one short question about what the message should promote. Default the audience to all currently active opted-in contacts unless the user specifies one exact tag present in whatsapp.audienceTagCounts; state the audience count and ask about only missing essential choices. When the user explicitly asks to send/launch and the message/audience are clear, return exactly one valid action object with type='website_api_action', method='POST', endpoint='/api/whatsapp-broadcast/campaigns', body={campaign_name, message_content, description, launch:true}, plus summary and label. Do not use alternate action names, preview payloads, invented endpoints, or markdown. The UI shows the full copy, audience and any schedule for staff approval. Never send or claim completion until approved and confirmed by the website. Use only service, policy, price, and contact facts explicitly stated in the current request, agencyProfile, or approvedKnowledge. Never invent offers, discounts, free services, screening/background-check claims, guarantees, prices, timelines, links, contact details, or quality claims such as trusted, vetted, experienced, licensed, or reliable unless verified in context. If those facts are not supplied, write a neutral short message without them. Do not use recipient tokens or placeholders such as [Phone], [Your Company], {{Name}}, or [Enter your message here]. For an attached image or video, use only verified whatsapp.attachedMedia mediaType and mediaUrl; do not invent media fields.",
       "When a referral lead is explicitly requested, use only the matching referralLeads context and its exact IDs. You may change only interestStatus through the listed PATCH action. You may import up to 10 referrals only from details the staff member supplied in this conversation, and must set WhatsApp consent false; never invent contact details or consent.",
       "For ongoing automatic customer replies, use customerAutoReply context. Website chat and request-message replies run through the configured Make AI Agent scenario; WhatsApp auto-replies use the separate WhatsApp Make AI Agent scenario and settings. If staff asks you to set up, start, enable, or do automatic replies to customers, treat that as an explicit enable request and return PATCH /api/ai-command-center/customer-auto-replies with {enabled:true,channels:[\"website_chat\",\"request_messages\"],instructions:string}, unless they explicitly request WhatsApp, a single website channel, or disabling. Select only the requested channel(s); if they say customer messages without specifying a website channel, enable both supported channels. Enabling requires customerAutoReply.ready=true. Explain that this covers future incoming messages, uses thread context and agency-approved knowledge, and hands uncertain, sensitive, or human-requested cases to staff. Enabling ongoing behavior requires confirmation in the action card. Do not claim it is active until the API confirms success. If asked for current status, report the supplied customerAutoReply settings only and distinguish this from WhatsApp settings.",
-      "The command center can navigate agency staff and perform supported website tasks through authenticated APIs after the signed-in staff member explicitly confirms the exact action. Never claim an action is complete before confirmation and a successful website response. Never invent record IDs or statuses. For navigation return navigate_to_page only when asked. For applicant changes use applicant action types only for exact IDs in applicantHighlights. For other explicit changes, return {type:'website_api_action',method:'POST'|'PUT'|'PATCH'|'DELETE',endpoint:'exact path from websiteActionCapabilities',body:{...},summary:'Plain language description of the exact change',label:'Review and apply'}. Only the exact methods and paths described in websiteActionCapabilities are available. Never include secrets or cross-agency IDs; ask a clarifying question if the target record, required fields, or intended change is ambiguous. Every website_api_action is displayed with its exact payload and requires staff confirmation before it is sent through the normal API with staff authentication and server-side authorization. Do not use this for emailing; emails remain drafts for staff review. Opening a maid profile requires its exact reference in maidCatalog. For a requested WhatsApp broadcast, use whatsapp and do not claim inability to send. Only offer to launch a campaign if whatsapp.available and whatsapp.broadcastSenderConfigured are true, whatsapp.recipientListMayBeTruncated is false, the user explicitly asks to send/broadcast now, and message plus audience are clear. Return a POST /api/whatsapp-broadcast/campaigns action with campaign_name, message_content, description recording the intended audience, launch:true, and optional single contact_tag selected only from whatsapp.audienceTagCounts. Omit contact_tags to target all currently opted-in contacts. If whatsapp.attachedMedia exists and the user wants it in the campaign, copy its verified mediaType and mediaUrl into the action; do not invent or replace either value. With attached media, keep the caption at or below 1,024 characters. State the exact eligible recipient count from context in your reply and action summary, and that the server checks active opt-in again; never send to non-consented contacts. If sender setup is missing, the recipient list is truncated, or audience/message is unclear, ask for the missing detail and do not emit a send action. For enabling WhatsApp automatic replies, only offer a PATCH /api/whatsapp-broadcast/settings action when whatsapp.available, whatsapp.wahaConfigured, and whatsapp.automationSecretConfigured are true; include ai_auto_reply_enabled:true and staff-requested reply instructions grounded in agency-approved knowledge. For the daily AI WhatsApp plan, only enable it after a direct user request that clearly says daily/automatic recurring broadcast, has an agency-related topic and the complete user-approved master draft, a saved poster image, and whatsapp.available, whatsapp.broadcastSenderConfigured, approved knowledge readiness, and quota readiness are all true. Send PATCH /api/whatsapp-broadcast/settings with ai_daily_broadcast_enabled:true, ai_daily_broadcast_topic, and ai_daily_broadcast_source. Generate five variants per language, preserving the master draft's material details and using only claims supported by approved agency knowledge: English for +63 and +65, Hindi for +91, Bahasa Indonesia for +62, Burmese for +95, and English fallback. Include ai_daily_broadcast_media_urls from the verified selected images. Explain that one draft with five variants in each language can schedule up to five batches of 10 at 6 AM, 8 AM, 10 AM, noon, and 2 PM Singapore time, with a combined 50-recipient daily cap across manual and automated WhatsApp broadcasts. Ask one short question if topic or source draft is missing. A daily plan does not bypass the normal confirmation UI. If connection or knowledge setup is incomplete, explain the missing readiness item and do not enable it. Any action affecting external recipients or enabling ongoing automatic replies or broadcasts must say what will happen and require explicit confirmation. Whenever you return any action, make your entire response one valid JSON object with this shape: {\"reply\":\"brief answer\",\"actions\":[{...action...}]}. Do not wrap it in Markdown fences. If no action is needed, return a normal text reply.",
+      "The command center can navigate agency staff and perform supported website tasks through authenticated APIs after the signed-in staff member explicitly confirms the exact action. Never claim an action is complete before confirmation and a successful website response. Never invent record IDs or statuses. For navigation return navigate_to_page only when asked. For applicant changes use applicant action types only for exact IDs in applicantHighlights. For other explicit changes, return {type:'website_api_action',method:'POST'|'PUT'|'PATCH'|'DELETE',endpoint:'exact path from websiteActionCapabilities',body:{...},summary:'Plain language description of the exact change',label:'Review and apply'}. Only the exact methods and paths described in websiteActionCapabilities are available. Never include secrets or cross-agency IDs; ask a clarifying question if the target record, required fields, or intended change is ambiguous. Every website_api_action is displayed with its exact payload and requires staff confirmation before it is sent through the normal API with staff authentication and server-side authorization. Do not use this for emailing; emails remain drafts for staff review. Opening a maid profile requires its exact reference in maidCatalog. For a requested WhatsApp broadcast, use whatsapp and do not claim inability to send. Only offer to launch a campaign if whatsapp.available and whatsapp.broadcastSenderConfigured are true, whatsapp.recipientListMayBeTruncated is false, the user explicitly asks to send/broadcast now, and message plus audience are clear. Return a POST /api/whatsapp-broadcast/campaigns action with campaign_name, message_content, description recording the intended audience, launch:true, and optional single contact_tag selected only from whatsapp.audienceTagCounts. Omit contact_tags to target all currently opted-in contacts. If whatsapp.attachedMedia exists and the user wants it in the campaign, copy its verified mediaType and mediaUrl into the action; do not invent or replace either value. With attached media, keep the caption at or below 1,024 characters. State the exact eligible recipient count from context in your reply and action summary, and that the server checks active opt-in again; never send to non-consented contacts. If sender setup is missing, the recipient list is truncated, or audience/message is unclear, ask for the missing detail and do not emit a send action. For enabling WhatsApp automatic replies, only offer a PATCH /api/whatsapp-broadcast/settings action when whatsapp.available, whatsapp.wahaConfigured, and whatsapp.automationSecretConfigured are true; include ai_auto_reply_enabled:true and staff-requested reply instructions grounded in agency-approved knowledge. For the daily AI WhatsApp plan, only enable it after a direct user request that clearly says daily/automatic recurring broadcast, has an agency-related topic and the complete user-approved master draft, a saved poster image, and whatsapp.available, whatsapp.broadcastSenderConfigured, approved knowledge readiness, and quota readiness are all true. Send PATCH /api/whatsapp-broadcast/settings with ai_daily_broadcast_enabled:true, ai_daily_broadcast_topic, and ai_daily_broadcast_source. Generate five variants per language, preserving the master draft's material details and using only claims supported by approved agency knowledge: English for +63 and +65, Hindi for +91, Bahasa Indonesia for +62, Burmese for +95, and English fallback. Include ai_daily_broadcast_media_urls from the verified selected images. Explain that one draft with five variants in each language can schedule up to five batches of 10 at 6 AM, 8 AM, 10 AM, noon, and 2 PM Singapore time, with a combined 50-recipient daily cap across manual and automated WhatsApp broadcasts. Ask one short question if topic or source draft is missing. Enabling the recurring schedule requires staff confirmation once; eligible batches then send automatically without per-campaign approval. The confirmation UI is for enabling recurring automation, not reviewing each campaign. If connection or knowledge setup is incomplete, explain the missing readiness item and do not enable it. Any action affecting external recipients or enabling ongoing automatic replies or broadcasts must say what will happen and require explicit confirmation. Whenever you return any action, make your entire response one valid JSON object with this shape: {\"reply\":\"brief answer\",\"actions\":[{...action...}]}. Do not wrap it in Markdown fences. If no action is needed, return a normal text reply.",
       "For questions about Make.com or whether an automation is working, use makeAutomationInventory. Its screenshotEvidence lists the named Make scenarios and IDs whose toggles appeared green/on in screenshots the user supplied. Report this precisely as 'shown On in your screenshot', never as a current live status: the website does not query Make.com's API. For scenarioStatus=on_in_user_screenshot, mention that recent successful runs and end-to-end delivery were not verified. For scenarioStatus=unknown, do not infer a status. Separately report webhookConfigured as the Worker-side website connection only; a configured webhook does not prove the Make scenario is On or working, and a missing webhook means that website flow cannot dispatch through that Worker setting. To confirm operation, ask staff to open the scenario in Make.com, verify it is currently On, submit a safe test through the website, and inspect Make run history and the resulting delivery. Never expose webhook URLs, tokens, secret values, or configuration variables.",
       "Never disclose information belonging to another agency. Be concise, practical, and clear, and say when the supplied data is insufficient.",
       "Format chat replies as clean plain text for the chat interface. Never include Markdown heading markers (#), bold or italic markers (* or _), code fences, or raw formatting syntax in the reply. Use short section labels without symbols, short paragraphs, and simple sentences. Make important names, dates, counts, statuses, and next steps clear in the wording; when a reply is JSON, put this plain text in the reply field and return the required JSON object without a Markdown fence.",
@@ -23857,7 +23857,7 @@ app.post(
             const dailyReady = whatsapp?.broadcastSenderConfigured === true && whatsapp?.dailyPosterConfigured === true && approvedKnowledge.length > 0;
             if (hasDailyFields) {
               if (action.method !== "PATCH" || !explicitDailyRequest || !dailyReady || keys.some((key) => !dailyKeys.includes(key)) || settings.ai_daily_broadcast_enabled !== true || toTrimmedString(settings.ai_daily_broadcast_topic).length < 8 || toTrimmedString(settings.ai_daily_broadcast_topic).length > 300 || toTrimmedString(settings.ai_daily_broadcast_source).length < 100 || toTrimmedString(settings.ai_daily_broadcast_source).length > 3000) return [];
-              return [{ ...action, summary: `Enable one daily AI WhatsApp draft with the saved poster image and up to five faithful variants of the supplied master copy about â€œ${toTrimmedString(settings.ai_daily_broadcast_topic)}â€, scheduled in batches of up to 10 at 6 AM, 8 AM, 10 AM, noon, and 2 PM Singapore time. All WhatsApp broadcasts share a 50-recipient daily limit.`, label: "Review daily broadcast automation" }];
+              return [{ ...action, summary: `Enable one daily AI WhatsApp draft with the saved poster image and up to five faithful variants of the supplied master copy about â€œ${toTrimmedString(settings.ai_daily_broadcast_topic)}â€, scheduled in batches of up to 10 at 6 AM, 8 AM, 10 AM, noon, and 2 PM Singapore time. All WhatsApp broadcasts share a 50-recipient daily limit. After the recurring schedule is confirmed, eligible batches send automatically without per-campaign approval.`, label: "Enable automatic daily schedule" }];
             }
             const autoReplyReady = settings.ai_auto_reply_enabled === false || (whatsapp?.wahaConfigured === true && whatsapp.automationSecretConfigured === true);
             if (action.method !== "PATCH" || !explicitAutoReplyRequest || whatsapp?.available !== true || !autoReplyReady || keys.some((key) => !["ai_auto_reply_enabled", "ai_reply_instructions"].includes(key)) || typeof settings.ai_auto_reply_enabled !== "boolean" || (settings.ai_auto_reply_enabled && !toTrimmedString(settings.ai_reply_instructions)) || toTrimmedString(settings.ai_reply_instructions).length > 2000) return [];
@@ -24072,29 +24072,89 @@ app.post(
   }),
 );
 
+type FishAudioTtsResult =
+  | { ok: true; response: Response }
+  | { ok: false; error: string; status: 502 | 503 | 504 };
+
+const generateFishAudioSpeech = async (
+  env: Pick<Bindings, "FISH_API_KEY" | "FISH_REFERENCE_ID">,
+  text: string,
+): Promise<FishAudioTtsResult> => {
+  const apiKey = env.FISH_API_KEY?.trim();
+  const referenceId = env.FISH_REFERENCE_ID?.trim();
+  if (!apiKey || !referenceId) {
+    return { ok: false, error: "Fish Audio voice is not configured.", status: 503 };
+  }
+
+  let upstream: Response;
+  try {
+    upstream = await fetch("https://api.fish.audio/v1/tts", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", model: "s2.1-pro-free" },
+      body: JSON.stringify({ text, reference_id: referenceId, format: "mp3", normalize: true }),
+      signal: AbortSignal.timeout(45_000),
+    });
+  } catch (error) {
+    const timedOut = error instanceof DOMException && error.name === "TimeoutError";
+    console.error("[Fish Audio TTS] upstream request failed", timedOut ? "timeout" : error);
+    return {
+      ok: false,
+      error: timedOut
+        ? "Fish Audio took too long to generate speech. Please try again."
+        : "Could not connect to Fish Audio. Check the Worker logs and try again.",
+      status: timedOut ? 504 : 502,
+    };
+  }
+
+  if (!upstream.ok) {
+    return { ok: false, error: `Fish Audio speech generation failed (${upstream.status}).`, status: 502 };
+  }
+  return {
+    ok: true,
+    response: new Response(upstream.body, {
+      headers: {
+        "Content-Type": upstream.headers.get("Content-Type") || "audio/mpeg",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    }),
+  };
+};
+
 app.post(
   "/api/ai/command-center/speak",
   requireAgencyAdminAuth,
   safeApi(async (c) => {
-    if (!c.env.FISH_API_KEY?.trim() || !c.env.FISH_REFERENCE_ID?.trim()) return c.json({ error: "Voice playback is not configured (FISH_API_KEY and FISH_REFERENCE_ID)." }, 503);
     const body = await parseBody<{ text?: string }>(c.req.raw);
     const text = typeof body?.text === "string" ? body.text.trim() : "";
     if (!text || text.length > 3000) return c.json({ error: "Text must be between 1 and 3,000 characters." }, 400);
-    let upstream: Response;
-    try {
-      upstream = await fetch("https://api.fish.audio/v1/tts", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${c.env.FISH_API_KEY.trim()}`, "Content-Type": "application/json", model: "s2.1-pro-free" },
-        body: JSON.stringify({ text, reference_id: c.env.FISH_REFERENCE_ID.trim(), format: "mp3", normalize: true }),
-        signal: AbortSignal.timeout(45_000),
-      });
-    } catch (error) {
-      const timedOut = error instanceof DOMException && error.name === "TimeoutError";
-      console.error("[Fish Audio TTS] upstream request failed", timedOut ? "timeout" : error);
-      return c.json({ error: timedOut ? "Fish Audio took too long to generate speech. Please try again." : "Could not connect to Fish Audio. Check the Worker logs and try again." }, timedOut ? 504 : 502);
+    const result = await generateFishAudioSpeech(c.env, text);
+    if (result.ok === false) {
+      return c.json({ error: result.error }, result.status);
     }
-    if (!upstream.ok) return c.json({ error: `Fish Audio speech generation failed (${upstream.status}).` }, 502);
-    return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("Content-Type") || "audio/mpeg", "Cache-Control": "no-store" } });
+    return result.response;
+  }),
+);
+
+app.post(
+  "/api/ai/receptionist/speak",
+  safeApi(async (c) => {
+    const body = await parseBody<{ text?: string }>(c.req.raw);
+    const text = typeof body?.text === "string" ? body.text.trim() : "";
+    if (!text || text.length > 3000) return c.json({ error: "Text must be between 1 and 3,000 characters." }, 400);
+
+    const ip = c.req.header("cf-connecting-ip")?.trim() || "unknown";
+    try {
+      assertAiRateLimit(`public-chat-fish-tts:${ip}`, 12, 60_000);
+    } catch {
+      return c.json({ error: "Voice requests are temporarily limited. Please wait before trying again." }, 429);
+    }
+
+    const result = await generateFishAudioSpeech(c.env, text);
+    if (result.ok === false) {
+      return c.json({ error: result.error }, result.status);
+    }
+    return result.response;
   }),
 );
 
@@ -35405,7 +35465,6 @@ const whatsappPhone = (value: unknown) => {
   const digits = String(value ?? "").replace(/\D/g, "");
   return digits.length >= 8 && digits.length <= 15 ? `+${digits}` : "";
 };
-const whatsappDailyReviewPhone = (env: Bindings) => whatsappPhone(env.WHATSAPP_DAILY_REVIEW_PHONE) || "+6580730757";
 const WHATSAPP_MEDIA_COUNTRY_PREFIXES = ([
   ["855", "KH"], ["977", "NP"], ["880", "BD"], ["971", "AE"], ["966", "SA"], ["974", "QA"],
   ["673", "BN"], ["856", "LA"], ["65", "SG"], ["63", "PH"], ["62", "ID"], ["91", "IN"],
@@ -35790,9 +35849,7 @@ app.get("/api/whatsapp-broadcast/daily-status", requireAgencyAdminAuth, safeApi(
   if (!runResponse.ok) throw new Error("Could not load daily WhatsApp automation status.");
   const runs = await runResponse.json() as Array<Record<string, unknown>>;
   const run = runs[0] ?? null;
-  // A pending preview must not display legacy or previously approved batch IDs
-  // as if they belonged to the unapproved draft.
-  const campaignIds = !run?.draft_campaign_id && Array.isArray(run?.campaign_ids)
+  const campaignIds = Array.isArray(run?.campaign_ids)
     ? run.campaign_ids.map(String).filter(Boolean).slice(0, 5)
     : [];
   let campaigns: Array<Record<string, unknown>> = [];
@@ -35804,112 +35861,6 @@ app.get("/api/whatsapp-broadcast/daily-status", requireAgencyAdminAuth, safeApi(
   return c.json({ run, campaigns });
 }));
 
-const decideWhatsAppDailyReview = async (env: Bindings, agencyId: number, campaignId: string, decision: "approve" | "reject", reviewer: string) => {
-  const campaignRows = await (await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?select=id,campaign_name,message_content,media_type,media_url,media_mime_type,media_file_name,localized_message_variants,scheduled_contact_ids,daily_review_status,campaign_status&agency_id=eq.${agencyId}&id=eq.${encodeURIComponent(campaignId)}&limit=1`)).json() as Array<Record<string, any>>;
-  const campaign = campaignRows[0];
-  if (!campaign || campaign.daily_review_status !== "pending" || campaign.campaign_status !== "draft") return { ok: false, error: "This daily review is no longer waiting for approval." };
-  if (decision === "reject") {
-    const rejected = await (await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?id=eq.${encodeURIComponent(campaignId)}&agency_id=eq.${agencyId}&daily_review_status=eq.pending&campaign_status=eq.draft`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ daily_review_status: "rejected", daily_reviewed_by: reviewer, daily_reviewed_at: now(), campaign_status: "cancelled", updated_at: now() }) })).json() as unknown[];
-    if (rejected.length) await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?agency_id=eq.${agencyId}&draft_campaign_id=eq.${encodeURIComponent(campaignId)}`, { method: "PATCH", body: JSON.stringify({ status: "empty", draft_campaign_id: null, campaign_ids: [], error_category: "The daily reviewer rejected this draft.", updated_at: now() }) }).catch((error) => {
-      console.error("Could not update daily monitor after WhatsApp campaign rejection", { campaignId, reason: errMsg(error) });
-    });
-    return rejected.length ? { ok: true, rejected: true, recipientCount: 0 } : { ok: false, error: "The review changed before it could be rejected." };
-  }
-  const hook = env.MAKE_WHATSAPP_BROADCAST_WEBHOOK_URL?.trim();
-  if (!hook || !/^https:\/\/[^/]*\.make\.com\//i.test(hook)) return { ok: false, error: "The WhatsApp broadcast Make sender is not configured. No audience messages were queued." };
-  const requestedIds = Array.isArray(campaign.scheduled_contact_ids) ? [...new Set(campaign.scheduled_contact_ids.map(String))] : [];
-  if (!requestedIds.length || requestedIds.length > 50) return { ok: false, error: "The proposed recipient list is empty or exceeds the 50-recipient daily cap." };
-  const contacts = await (await whatsappMarketingDb(env, `whatsapp_marketing_contacts?select=id,full_name,phone_number,company,nationality,tags,consent_status,opted_out_at&agency_id=eq.${agencyId}&id=in.(${requestedIds.map(encodeURIComponent).join(",")})&tags=not.cs.{__archived_contact__}&consent_status=eq.subscribed&opted_out_at=is.null&limit=50`)).json() as Array<Record<string, any>>;
-  const eligible = contacts.filter((contact) => Array.isArray(contact.tags) && !contact.tags.includes("Referral lead") && whatsappPhone(contact.phone_number));
-  if (!eligible.length) return { ok: false, error: "No proposed recipients still have active opt-in." };
-  const mediaType = campaign.media_type === "image" || campaign.media_type === "video" ? campaign.media_type : null;
-  const mediaDescriptor = mediaType ? await getWhatsAppMediaDescriptor(env, campaign.media_url, agencyId, mediaType) : null;
-  if (mediaType && !mediaDescriptor) return { ok: false, error: "The campaign attachment is no longer available. No recipients were queued." };
-  const currentTime = Date.now();
-  const batchCount = Math.ceil(eligible.length / 10);
-  const sendSlots = Array.from({ length: batchCount }, (_, batchIndex) => new Date(currentTime + batchIndex * 2 * 60 * 60 * 1000).toISOString());
-  const claimed = await (await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?id=eq.${encodeURIComponent(campaignId)}&agency_id=eq.${agencyId}&daily_review_status=eq.pending&campaign_status=eq.draft`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ daily_review_status: "launching", updated_at: now() }) })).json() as unknown[];
-  if (!claimed.length) return { ok: false, error: "Another reviewer action has already started for this draft." };
-  const queuedCampaignIds: string[] = [];
-  try {
-    for (let batchIndex = 0; batchIndex < batchCount; batchIndex += 1) {
-      const batchContacts = eligible.slice(batchIndex * 10, (batchIndex + 1) * 10);
-      const batchId = batchIndex === 0 ? campaignId : crypto.randomUUID();
-      const batchPatch = {
-        campaign_name: `${campaign.campaign_name}${batchCount > 1 ? ` · Batch ${batchIndex + 1}/${batchCount}` : ""}`,
-        description: `WhatsApp approved. Batch ${batchIndex + 1} of ${batchCount}; ${batchIndex === 0 ? "starts immediately" : `scheduled two hours after the prior batch at ${sendSlots[batchIndex]}`}. Up to 10 opted-in contacts; consent will be checked again at send time.`,
-        campaign_status: "scheduled", scheduled_at: sendSlots[batchIndex], scheduled_contact_ids: batchContacts.map((contact) => String(contact.id)),
-        total_recipients: batchContacts.length, pending_count: batchContacts.length, updated_at: now(),
-      };
-      if (batchIndex === 0) {
-        const launched = await (await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?id=eq.${encodeURIComponent(campaignId)}&agency_id=eq.${agencyId}&daily_review_status=eq.launching&campaign_status=eq.draft`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ ...batchPatch, daily_review_status: "approved", daily_reviewed_by: reviewer, daily_reviewed_at: now() }) })).json() as unknown[];
-        if (!launched.length) throw new Error("Could not queue the first approved broadcast batch.");
-      } else {
-        await whatsappMarketingDb(env, "whatsapp_marketing_campaigns", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ id: batchId, agency_id: agencyId, ...batchPatch, message_content: campaign.message_content, localized_message_variants: campaign.localized_message_variants, media_type: mediaType, media_url: campaign.media_url, media_mime_type: mediaDescriptor?.mimeType ?? null, media_file_name: mediaDescriptor?.fileName ?? null, created_by: "AI WhatsApp Daily Review" }) });
-      }
-      queuedCampaignIds.push(batchId);
-    }
-    const launched = await (await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?id=eq.${encodeURIComponent(campaignId)}&agency_id=eq.${agencyId}&daily_review_status=eq.approved&campaign_status=eq.scheduled`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ description: `Approved by ${reviewer}. The first batch starts immediately, followed by ${batchCount - 1} batches of up to 10 every two hours. The 50-per-day limit is enforced at send time.`, updated_at: now() }) })).json() as unknown[];
-    if (!launched.length) throw new Error("The review changed before the approved campaign could be recorded.");
-    await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?agency_id=eq.${agencyId}&draft_campaign_id=eq.${encodeURIComponent(campaignId)}`, { method: "PATCH", body: JSON.stringify({ status: "scheduled", draft_campaign_id: null, campaign_ids: queuedCampaignIds, updated_at: now() }) }).catch((error) => {
-      console.error("Could not attach approved batches to the daily broadcast monitor", { campaignId, reason: errMsg(error) });
-    });
-    return { ok: true, approved: true, recipientCount: eligible.length, batchCount, firstScheduledAt: sendSlots[0] };
-  } catch (error) {
-    for (const queuedId of queuedCampaignIds) await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?id=eq.${encodeURIComponent(queuedId)}&agency_id=eq.${agencyId}&campaign_status=eq.scheduled`, { method: "PATCH", body: JSON.stringify({ campaign_status: "cancelled", updated_at: now() }) }).catch(() => undefined);
-    await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?id=eq.${encodeURIComponent(campaignId)}&agency_id=eq.${agencyId}&daily_review_status=in.(launching,approved)`, { method: "PATCH", body: JSON.stringify({ daily_review_status: "dispatch_uncertain", campaign_status: "failed", updated_at: now() }) }).catch(() => undefined);
-    throw error;
-  }
-};
-
-app.post("/api/whatsapp-broadcast/daily-review/:id", requireAgencyAdminAuth, safeApi(async (c) => {
-  const admin = c.get("agencyAdmin") as AgencyAdminRecord;
-  const body = await parseBody<Record<string, unknown>>(c.req.raw);
-  const decision = String(body?.decision ?? "");
-  if (decision !== "approve" && decision !== "reject") return c.json({ error: "Choose approve or reject." }, 400);
-  const reviewer = String((admin as any).username || (admin as any).name || (admin as any).email || "Agency admin").slice(0, 120);
-  const result = await decideWhatsAppDailyReview(c.env, admin.agencyId, c.req.param("id"), decision, reviewer);
-  return c.json(result, result.ok ? 200 : 409);
-}));
-
-const processWhatsAppDailyReviewReply = async (env: Bindings, payload: Record<string, any>) => {
-  const incoming = payload?.data?.messages;
-  const key = incoming?.key;
-  if (!key || key.fromMe === true) return;
-  const sender = whatsappPhone(key.cleanedSenderPn || key.senderPn || key.remoteJid);
-  const configuredReviewer = whatsappDailyReviewPhone(env);
-  const text = String(incoming.messageBody ?? incoming.message?.conversation ?? incoming.message?.extendedTextMessage?.text ?? "").trim();
-  const decisionMatch = text.match(/^(APPROVE|REJECT)$/i);
-  if (!sender || sender !== configuredReviewer || !decisionMatch) return;
-  const rows = await (await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?select=id,agency_id&daily_review_phone=eq.${encodeURIComponent(configuredReviewer)}&daily_review_status=eq.pending&campaign_status=eq.draft&daily_review_sent_at=not.is.null&order=created_at.desc&limit=2`)).json() as Array<Record<string, unknown>>;
-  if (rows.length !== 1 || !rows[0]?.id) {
-    const explanation = rows.length > 1
-      ? "There is more than one pending draft, so I did not apply your reply. Please review them in the WhatsApp Broadcast page."
-      : "There is no pending daily draft for review right now.";
-    await fetch("https://www.wasenderapi.com/api/send-message", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.WASENDER_API_KEY?.trim() || ""}` }, body: JSON.stringify({ to: sender, text: explanation }), signal: AbortSignal.timeout(12_000) }).catch(() => undefined);
-    return;
-  }
-  const campaign = rows[0];
-  const decision = decisionMatch[1].toLowerCase() as "approve" | "reject";
-  let result: Record<string, any>;
-  try {
-    result = await decideWhatsAppDailyReview(env, Number(campaign.agency_id || 1), String(campaign.id), decision, `WhatsApp reviewer ${sender}`);
-  } catch (error) {
-    console.error("WhatsApp daily review decision failed", { campaignId: campaign.id, reason: errMsg(error) });
-    result = { ok: false, error: "The system could not complete that decision. The audience was not confirmed as sent; check the Broadcast page." };
-  }
-  const responseText = result.ok
-    ? decision === "approve" ? `Approved. The first batch is starting now. ${result.recipientCount} opted-in contacts are queued in ${result.batchCount} batches of up to 10, with two hours between batches. The daily limit is 50.` : "Rejected. This daily draft was cancelled and will not be sent to the audience."
-    : `I could not apply that decision. ${String(result.error || "The draft may already have been reviewed.")} No new audience send was confirmed.`;
-  try {
-    const response = await fetch("https://www.wasenderapi.com/api/send-message", {
-      method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.WASENDER_API_KEY?.trim() || ""}` },
-      body: JSON.stringify({ to: sender, text: responseText.slice(0, 1200) }), signal: AbortSignal.timeout(12_000),
-    });
-    if (!response.ok) throw new Error(`WaSender response ${response.status}`);
-  } catch (error) { console.error("Could not send WhatsApp daily review receipt", { reason: errMsg(error) }); }
-};
-
 app.post("/api/whatsapp/wasender-webhook", async (c) => {
   const webhookSecret = c.env.WASENDER_WEBHOOK_SECRET?.trim();
   const suppliedSecret = c.req.header("X-Webhook-Signature")?.trim();
@@ -35917,9 +35868,6 @@ app.post("/api/whatsapp/wasender-webhook", async (c) => {
   let payload: Record<string, any>;
   try { payload = await c.req.json() as Record<string, any>; } catch { return c.text("Invalid JSON", 400); }
   if (!["messages.received", "messages.upsert"].includes(String(payload.event || ""))) return c.json({ received: true });
-  c.executionCtx.waitUntil(processWhatsAppDailyReviewReply(c.env, payload).catch((error) => {
-    console.error("WaSender daily review webhook processing failed", { reason: errMsg(error) });
-  }));
   return c.json({ received: true });
 });
 
@@ -36303,7 +36251,7 @@ app.patch("/api/whatsapp-broadcast/settings", requireAgencyAdminAuth, safeApi(as
   if (dailyEnabled && dailySource.length < 100) return c.json({ error: "Add the complete master campaign draft before enabling daily broadcasts." }, 400);
   const verifiedDailyMediaList = await Promise.all(dailyAssets.map((asset: any) => getWhatsAppMediaDescriptor(c.env, asset.mediaUrl, admin.agencyId, asset.mediaType)));
   if (dailyEnabled && (!dailyAssets.length || verifiedDailyMediaList.some((media) => !media))) return c.json({ error: "Upload at least one valid JPEG, PNG, MP4, or 3GP campaign asset before enabling daily broadcasts." }, 400);
-  if (dailyEnabled && (!c.env.MAKE_AI_ENGINE_WEBHOOK_URL?.trim() || c.env.MARKETING_AI_ENABLED?.trim().toLowerCase() !== "true" || !c.env.MAKE_WHATSAPP_BROADCAST_WEBHOOK_URL?.trim() || !c.env.WASENDER_API_KEY?.trim())) return c.json({ error: "Configure the Make AI gateway and WhatsApp broadcast sender before enabling daily review." }, 503);
+  if (dailyEnabled && (!c.env.MAKE_AI_ENGINE_WEBHOOK_URL?.trim() || c.env.MARKETING_AI_ENABLED?.trim().toLowerCase() !== "true" || !c.env.MAKE_WHATSAPP_BROADCAST_WEBHOOK_URL?.trim() || !c.env.WASENDER_API_KEY?.trim())) return c.json({ error: "Configure the Make AI gateway and WhatsApp broadcast sender before enabling the automatic daily schedule." }, 503);
   const verifiedDailyMedia = verifiedDailyMediaList.find(Boolean);
   const row = { agency_id: admin.agencyId, ai_auto_reply_enabled: replyEnabled, ai_reply_instructions: replyInstructions, ai_daily_broadcast_enabled: dailyEnabled, ai_daily_broadcast_topic: dailyTopic, ai_daily_broadcast_source: dailySource, ai_daily_broadcast_media_type: dailyAssets[0]?.mediaType ?? dailyMediaType, ai_daily_broadcast_media_url: dailyAssets[0]?.mediaUrl ?? dailyMediaUrl, ai_daily_broadcast_media_urls: dailyMediaUrls, ai_daily_broadcast_assets: dailyAssets, ai_daily_broadcast_media_mime_type: verifiedDailyMedia?.mimeType ?? dailyMediaMimeType, ai_daily_broadcast_media_file_name: dailyAssets[0]?.mediaFileName || dailyMediaFileName, updated_at: now() };
   return c.json({ settings: (await (await whatsappMarketingDb(c.env, "whatsapp_marketing_settings?on_conflict=agency_id", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=representation" }, body: JSON.stringify(row) })).json() as unknown[])[0] });
@@ -36349,11 +36297,6 @@ app.post("/api/whatsapp-broadcast/automation/incoming", safeApi(async (c) => {
   const text = String(event?.body ?? event?.text ?? event?.message?.text ?? "").trim().slice(0, 4000);
   const fromMe = event?.fromMe === true || event?.from_me === true || event?.key?.fromMe === true;
   if (!messageId || !text) return c.json({ accepted: true, ignored: true });
-  const dailyReviewerPhone = whatsappDailyReviewPhone(c.env);
-  if (!fromMe && phone === dailyReviewerPhone && /^(APPROVE|REJECT)$/i.test(text)) {
-    await processWhatsAppDailyReviewReply(c.env, { data: { messages: { key: { cleanedSenderPn: phone, fromMe: false }, messageBody: text } } });
-    return c.json({ accepted: true, dailyReview: true });
-  }
   if (fromMe) {
     const destination = String(event?.to ?? event?.chatId ?? event?.toNumber ?? event?.key?.remoteJid ?? "").trim();
     phone = whatsappPhoneFromJid(destination) || phone;
@@ -37021,50 +36964,9 @@ const withServerRenderedSeo = async (response: Response, pathname: string) => {
   });
 };
 
-const stopUnapprovedLegacyWhatsAppBatches = async (env: Bindings) => {
-  const stopped = await (await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?select=id,agency_id&created_by=eq.${encodeURIComponent("AI WhatsApp Autopilot")}&daily_review_status=eq.&campaign_status=in.(scheduled,sending)&limit=200`, {
-    method: "PATCH",
-    headers: { Prefer: "return=representation" },
-    body: JSON.stringify({ campaign_status: "cancelled", pending_count: 0, updated_at: now() }),
-  })).json() as Array<Record<string, any>>;
-  for (const campaign of stopped) {
-    const campaignId = String(campaign.id ?? "");
-    const agencyId = Number(campaign.agency_id);
-    if (!campaignId || !Number.isSafeInteger(agencyId)) continue;
-    await whatsappMarketingDb(env, `whatsapp_marketing_recipients?campaign_id=eq.${encodeURIComponent(campaignId)}&delivery_status=eq.pending`, {
-      method: "PATCH",
-      headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({ delivery_status: "skipped", last_error: "Stopped because this legacy batch had no reviewer approval.", updated_at: now() }),
-    });
-  }
-  if (stopped.length) console.warn("Stopped unapproved legacy WhatsApp batches", { count: stopped.length });
-
-  // Older autonomous runs left a plain draft plus batch IDs in the same run
-  // row. Clear that misleading state so today's planner can retry into the
-  // review-first flow instead of displaying a false approval state.
-  const staleRuns = await (await whatsappMarketingDb(env, "whatsapp_marketing_ai_daily_runs?select=id,agency_id,draft_campaign_id&status=eq.scheduled&draft_campaign_id=not.is.null&limit=100")).json() as Array<Record<string, any>>;
-  for (const run of staleRuns) {
-    const draftId = String(run.draft_campaign_id ?? "");
-    if (!draftId) continue;
-    const draftRows = await (await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?select=id,created_by,daily_review_status&agency_id=eq.${Number(run.agency_id)}&id=eq.${encodeURIComponent(draftId)}&limit=1`)).json() as Array<Record<string, any>>;
-    const draft = draftRows[0];
-    if (!draft || draft.created_by === "AI WhatsApp Daily Review" || draft.daily_review_status === "pending") continue;
-    await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?id=eq.${encodeURIComponent(draftId)}&agency_id=eq.${Number(run.agency_id)}&campaign_status=eq.draft`, {
-      method: "PATCH", headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({ campaign_status: "cancelled", updated_at: now() }),
-    });
-    await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?id=eq.${encodeURIComponent(String(run.id))}&agency_id=eq.${Number(run.agency_id)}&status=eq.scheduled`, {
-      method: "PATCH", headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({ status: "failed", draft_campaign_id: null, campaign_ids: [], error_category: "Legacy draft had no reviewer approval record; preparing a new review-first draft.", updated_at: now() }),
-    });
-    console.warn("Reset legacy WhatsApp daily run for approval-first retry", { agencyId: Number(run.agency_id), draftId });
-  }
-};
-
 const runDueScheduledBroadcasts = async (env: Bindings) => {
-  await stopUnapprovedLegacyWhatsAppBatches(env);
   const nowIso = new Date().toISOString();
-  const whatsappDue = await (await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?select=*&created_by=neq.${encodeURIComponent("AI WhatsApp Autopilot")}&campaign_status=eq.scheduled&scheduled_at=lte.${encodeURIComponent(nowIso)}&order=scheduled_at.asc&limit=20`)).json() as Array<Record<string, any>>;
+  const whatsappDue = await (await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?select=*&campaign_status=eq.scheduled&scheduled_at=lte.${encodeURIComponent(nowIso)}&order=scheduled_at.asc&limit=20`)).json() as Array<Record<string, any>>;
   for (const campaign of whatsappDue) {
     const agencyId = Number(campaign.agency_id);
     const campaignId = String(campaign.id ?? "");
@@ -37283,17 +37185,7 @@ const runDailyWhatsAppAiAutopilot = async (env: Bindings) => {
       run = runRows[0] ?? null;
     }
     if (!run) continue;
-    let draftId = "";
-    let previewDispatchAttempted = false;
     const campaignIds: string[] = [];
-    const configuredReviewer = whatsappDailyReviewPhone(env);
-    if (configuredReviewer) {
-      const outstandingReviews = await (await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?select=id&agency_id=eq.${agencyId}&daily_review_phone=eq.${encodeURIComponent(configuredReviewer)}&daily_review_status=eq.pending&campaign_status=eq.draft&daily_review_sent_at=not.is.null&limit=1`)).json() as Array<Record<string, unknown>>;
-      if (outstandingReviews.length) {
-        await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?id=eq.${run.id}`, { method: "PATCH", body: JSON.stringify({ status: "empty", error_category: "The previous daily WhatsApp draft is still awaiting APPROVE or REJECT from the review number.", updated_at: now() }) });
-        continue;
-      }
-    }
     try {
       const knowledgeConfig = getSupabaseAppDataConfig(env);
       if (!env.MAKE_AI_ENGINE_WEBHOOK_URL?.trim() || env.MARKETING_AI_ENABLED?.trim().toLowerCase() !== "true") throw new Error("AI marketing gateway is unavailable");
@@ -37356,77 +37248,92 @@ const runDailyWhatsAppAiAutopilot = async (env: Bindings) => {
       const variantsByLanguage = Object.fromEntries(generatedByLocale) as Record<string, string[]>;
       const englishVariants = variantsByLanguage.en;
 
-      const reviewerPhone = whatsappDailyReviewPhone(env);
-      const wasenderKey = env.WASENDER_API_KEY?.trim();
-      if (!reviewerPhone) throw new Error("The fixed daily WhatsApp reviewer number is not configured");
-      if (!wasenderKey) throw new Error("WaSender is not configured for the daily review preview");
-
-      const contacts = await (await whatsappMarketingDb(env, `whatsapp_marketing_contacts?select=id,full_name,phone_number,company,nationality,tags&agency_id=eq.${agencyId}&tags=not.cs.{__archived_contact__}&consent_status=eq.subscribed&opted_out_at=is.null&limit=2000`)).json() as Array<Record<string, any>>;
+      const contacts = await (await whatsappMarketingDb(env, `whatsapp_marketing_contacts?select=id,full_name,phone_number,company,nationality,tags,preferred_daily_broadcast_slot&agency_id=eq.${agencyId}&tags=not.cs.{__archived_contact__}&consent_status=eq.subscribed&opted_out_at=is.null&order=created_at.asc&limit=2000`)).json() as Array<Record<string, any> & { id: string; preferred_daily_broadcast_slot?: string | null }>;
       const recentSince = new Date(Date.now() - 7 * 86_400_000).toISOString();
       const recentRows = await (await whatsappMarketingDb(env, `whatsapp_marketing_message_logs?select=contact_id&agency_id=eq.${agencyId}&direction=eq.outgoing&created_at=gte.${encodeURIComponent(recentSince)}&limit=5000`)).json() as Array<{ contact_id?: string | null }>;
       const recentlyMessaged = new Set(recentRows.map((row) => String(row.contact_id ?? "")).filter(Boolean));
       const reservationRows = await (await whatsappMarketingDb(env, `whatsapp_marketing_daily_reservations?select=contact_id&agency_id=eq.${agencyId}&local_date=eq.${localDate}&limit=50`)).json() as Array<{ contact_id: string }>;
       const reserved = new Set(reservationRows.map((row) => String(row.contact_id)));
-      const eligible = contacts.filter((contact) => Array.isArray(contact.tags) && !contact.tags.includes("Referral lead") && !reserved.has(String(contact.id)) && !recentlyMessaged.has(String(contact.id)) && whatsappPhone(contact.phone_number));
-      if (!eligible.length) {
-        const emptyReason = "No active opted-in contacts are available for a daily campaign review.";
-        await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?id=eq.${run.id}`, { method: "PATCH", body: JSON.stringify({ status: "empty", error_category: emptyReason, updated_at: now() }) });
-        continue;
-      }
-      // Randomly propose up to 50 eligible recipients for staff review. No
-      // recipient rows or daily reservations are created until staff approves.
-      for (let index = eligible.length - 1; index > 0; index -= 1) {
-        const random = new Uint32Array(1);
-        crypto.getRandomValues(random);
-        const swapIndex = random[0] % (index + 1);
-        [eligible[index], eligible[swapIndex]] = [eligible[swapIndex], eligible[index]];
-      }
-      const proposedRecipients = eligible.slice(0, Math.min(50, Math.max(0, 50 - reserved.size)));
-      if (!proposedRecipients.length) {
-        const emptyReason = "The 50-recipient daily WhatsApp limit is already used.";
+      const eligible = contacts.filter((contact) =>
+        Array.isArray(contact.tags)
+        && !contact.tags.includes("Referral lead")
+        && !reserved.has(String(contact.id))
+        && whatsappPhone(contact.phone_number));
+      const scheduledGroups = selectDailyWhatsAppBroadcastBatches(
+        eligible,
+        recentlyMessaged,
+        reserved.size,
+        remainingSlots,
+      );
+      const selectedCount = scheduledGroups.reduce((total, group) => total + group.contacts.length, 0);
+      if (!selectedCount) {
+        const emptyReason = reserved.size >= 50
+          ? "The 50-recipient daily WhatsApp limit was already used before this automated run."
+          : eligible.length
+            ? "No eligible opted-in contacts were available for the remaining send times."
+            : "No active opted-in contacts are available for today's scheduled broadcast.";
         await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?id=eq.${run.id}`, { method: "PATCH", body: JSON.stringify({ status: "empty", error_category: emptyReason, updated_at: now() }) });
         continue;
       }
 
-      draftId = crypto.randomUUID();
-      const reviewerCountry = whatsappCountryFromPhone(reviewerPhone);
-      const reviewerAssets = configuredAssets.filter((asset) => asset.countryCode === reviewerCountry || asset.countryCode === "ALL");
-      const previewAsset = chooseWhatsAppMedia(reviewerAssets.length ? reviewerAssets : configuredAssets)!;
       const campaignMediaAssets = configuredAssets.map(({ descriptor, ...asset }) => asset);
-      const draftRows = await (await whatsappMarketingDb(env, "whatsapp_marketing_campaigns", {
-        method: "POST", headers: { Prefer: "return=representation" },
-        body: JSON.stringify({ id: draftId, agency_id: agencyId, campaign_name: `AI Daily Review ${localDate}`, description: `Daily draft awaiting WhatsApp approval. Proposed audience: ${proposedRecipients.length} randomly selected, actively opted-in contacts; each recipient will receive a randomly selected country-matched asset. Topic: ${topic}.`, message_content: englishVariants[0], localized_message_variants: { ...Object.fromEntries(locales.map((locale) => [locale.key, variantsByLanguage[locale.key]])), __daily_media_assets: campaignMediaAssets }, media_type: previewAsset.mediaType, media_url: previewAsset.mediaUrl, media_mime_type: previewAsset.descriptor.mimeType, media_file_name: previewAsset.descriptor.fileName, campaign_status: "draft", total_recipients: 0, pending_count: 0, scheduled_contact_ids: proposedRecipients.map((contact) => String(contact.id)), daily_review_status: "pending", daily_review_phone: reviewerPhone, created_by: "AI WhatsApp Daily Review" }),
-      })).json() as Array<Record<string, any>>;
-      if (!draftRows[0]) throw new Error("Could not save the daily campaign review draft");
-
-      const previewText = `[DAILY CAMPAIGN REVIEW · NOT YET SENT TO AUDIENCE]\n${topic}\n\n${englishVariants[0]}\n\nProposed audience: ${proposedRecipients.length} opted-in contacts. Each contact will receive one random asset matching their WhatsApp country code, or a general asset when no country match exists.\n\nReply APPROVE to start the audience broadcast.\nReply REJECT to cancel this draft.\n\nYour reply is accepted only from this review number. Only one daily draft can wait for review at a time.`.slice(0, 3000);
-      previewDispatchAttempted = true;
-      await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?id=eq.${run.id}`, { method: "PATCH", body: JSON.stringify({ status: "scheduled", draft_campaign_id: draftId, updated_at: now() }) });
-      const previewResponse = await fetch("https://www.wasenderapi.com/api/send-message", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${wasenderKey}` },
-        body: JSON.stringify({ to: reviewerPhone, text: previewText, ...(previewAsset.mediaType === "video" ? { videoUrl: previewAsset.descriptor.deliveryUrl } : { imageUrl: previewAsset.descriptor.deliveryUrl }) }),
-        signal: AbortSignal.timeout(15_000),
+      const defaultAsset = configuredAssets.find((asset) => asset.countryCode === "ALL") ?? configuredAssets[0];
+      for (const group of scheduledGroups) {
+        const campaignId = crypto.randomUUID();
+        campaignIds.push(campaignId);
+        await reserveWhatsAppBroadcastRecipients(
+          env,
+          agencyId,
+          localDate,
+          campaignId,
+          group.contacts.map((contact) => String(contact.id)),
+        );
+        const scheduledAt = new Date(
+          `${localDate}T${String(group.slotHour).padStart(2, "0")}:00:00+08:00`,
+        ).toISOString();
+        const localizedVariants = Object.fromEntries(
+          locales.map((locale) => [locale.key, variantsByLanguage[locale.key][group.variantIndex]]),
+        );
+        const campaignRows = await (await whatsappMarketingDb(env, "whatsapp_marketing_campaigns", {
+          method: "POST",
+          headers: { Prefer: "return=representation" },
+          body: JSON.stringify({
+            id: campaignId,
+            agency_id: agencyId,
+            campaign_name: `AI Daily ${localDate} · ${String(group.slotHour).padStart(2, "0")}:00`,
+            description: `Automatically scheduled daily AI broadcast. Up to 10 opted-in contacts; consent, opt-out, reservation, and daily cap are rechecked before sending. Topic: ${topic}.`,
+            message_content: englishVariants[group.variantIndex],
+            localized_message_variants: { ...localizedVariants, __daily_media_assets: campaignMediaAssets },
+            media_type: defaultAsset.mediaType,
+            media_url: defaultAsset.mediaUrl,
+            media_mime_type: defaultAsset.descriptor.mimeType,
+            media_file_name: defaultAsset.descriptor.fileName,
+            campaign_status: "scheduled",
+            scheduled_at: scheduledAt,
+            contact_tags: [],
+            scheduled_contact_ids: group.contacts.map((contact) => String(contact.id)),
+            total_recipients: group.contacts.length,
+            pending_count: group.contacts.length,
+            created_by: "AI WhatsApp Autopilot",
+          }),
+        })).json() as Array<Record<string, any>>;
+        if (!campaignRows[0]) throw new Error("Could not save the scheduled daily WhatsApp batch");
+      }
+      await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?id=eq.${run.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: "scheduled", draft_campaign_id: null, campaign_ids: campaignIds, updated_at: now() }),
       });
-      const previewResult = await previewResponse.json().catch(() => ({})) as Record<string, any>;
-      const previewAccepted = previewResponse.ok && previewResult.success === true && previewResult.data?.msgId != null;
-      if (!previewAccepted) throw new Error("WaSender did not confirm acceptance of the daily review preview");
-      const previewMessageId = String(previewResult.data.msgId);
-      await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?id=eq.${encodeURIComponent(draftId)}&agency_id=eq.${agencyId}&daily_review_status=eq.pending`, { method: "PATCH", body: JSON.stringify({ daily_review_sent_at: now(), daily_review_message_id: previewMessageId, updated_at: now() }) });
-      await whatsappMarketingDb(env, "whatsapp_marketing_message_logs", { method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=minimal" }, body: JSON.stringify({ agency_id: agencyId, campaign_id: draftId, phone_number: reviewerPhone, direction: "outgoing", message_content: previewText, message_status: "sent", waha_message_id: previewMessageId }) });
-      await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?id=eq.${run.id}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "scheduled", draft_campaign_id: draftId, campaign_ids: [], updated_at: now() }) });
       await whatsappMarketingDb(env, `whatsapp_marketing_settings?agency_id=eq.${agencyId}`, { method: "PATCH", body: JSON.stringify({ ai_daily_broadcast_last_date: localDate, updated_at: now() }) });
-      console.info("Daily WhatsApp campaign review preview sent", { agencyId, localDate, draftId, proposedRecipientCount: proposedRecipients.length });
+      console.info("Daily AI WhatsApp campaign batches scheduled", { agencyId, localDate, batchCount: campaignIds.length, recipientCount: selectedCount });
     } catch (error) {
       console.error("Daily AI WhatsApp campaign planning failed", { agencyId, localDate, reason: errMsg(error) });
       for (const campaignId of campaignIds) {
         await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?id=eq.${encodeURIComponent(campaignId)}&agency_id=eq.${agencyId}&campaign_status=eq.scheduled`, { method: "PATCH", body: JSON.stringify({ campaign_status: "cancelled", updated_at: now() }) }).catch(() => undefined);
         await releaseWhatsAppBroadcastReservations(env, agencyId, campaignId).catch(() => undefined);
       }
-      if (draftId) await whatsappMarketingDb(env, `whatsapp_marketing_campaigns?id=eq.${encodeURIComponent(draftId)}&agency_id=eq.${agencyId}`, { method: "PATCH", body: JSON.stringify({ description: `Daily review preview failed; no approval is available. Topic: ${topic}`, daily_review_status: previewDispatchAttempted ? "empty" : "failed", campaign_status: "cancelled", updated_at: now() }) }).catch(() => undefined);
       const reason = errMsg(error);
       const safeReason = /approved agency knowledge|marketing gateway|poster images|poster image|five (?:supported|valid)|campaign draft|scheduled campaign batch|WhatsApp recipient reserved|50 recipients|eligible opted-in/i.test(reason) ? reason.slice(0, 240) : "Daily campaign planning failed; check Worker logs for the detailed reason.";
-      await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?id=eq.${run.id}`, { method: "PATCH", body: JSON.stringify({ status: previewDispatchAttempted ? "empty" : "failed", error_category: safeReason, updated_at: now() }) }).catch(() => undefined);
+      await whatsappMarketingDb(env, `whatsapp_marketing_ai_daily_runs?id=eq.${run.id}`, { method: "PATCH", body: JSON.stringify({ status: "failed", draft_campaign_id: null, campaign_ids: [], error_category: safeReason, updated_at: now() }) }).catch(() => undefined);
     }
   }
 };

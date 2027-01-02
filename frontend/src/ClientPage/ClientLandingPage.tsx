@@ -924,14 +924,14 @@ const GLOBAL_STYLES = `
   .nationality-panel-link { color: var(--teal); font: 700 13px/1.3 'Inter', sans-serif; text-align: right; text-decoration: underline; }
   .nationality-preview-grid { position: relative; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 14px; padding: 14px 16px 16px; }
   .nationality-preview { display: flex; width: 100%; min-width: 0; overflow: hidden; flex-direction: column; border: 1px solid var(--teal); border-radius: 0; background: #fff; color: var(--ink); text-align: left; text-decoration: none; font: inherit; box-shadow: 0 5px 0 #0b4552, 0 9px 17px rgba(7,43,53,.17), inset 0 1px 0 rgba(255,255,255,.9); transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease, filter .18s ease; }
-  .nationality-preview-main { display: block; width: 100%; padding: 0; border: 0; background: #fff; color: inherit; text-align: inherit; text-decoration: none; font: inherit; cursor: pointer; appearance: none; }
+  .nationality-preview-main { display: flex; flex: 1 1 auto; min-height: 0; flex-direction: column; width: 100%; padding: 0; border: 0; background: #fff; color: inherit; text-align: inherit; text-decoration: none; font: inherit; cursor: pointer; appearance: none; }
   .nationality-preview-photo { width: 100%; aspect-ratio: 4 / 5; overflow: hidden; border-bottom: 3px solid var(--amber); background: linear-gradient(135deg,#d9f4f1 0%,#fff2bf 100%); }
   .nationality-preview-photo img { width: 100%; height: 100%; object-fit: contain; object-position: center; display: block; transition: transform .3s ease, filter .3s ease, opacity .2s ease; }
   .nationality-preview:hover .nationality-preview-photo img { transform: scale(1.025); }
   /* Keep the guest blur in the UI too: Wrangler's local image-transform mock
      does not support the blur option used by /photo-preview. */
   .nationality-preview.is-locked .nationality-preview-photo img { filter: blur(8px); }
-  .nationality-preview-info { display: flex; min-height: 98px; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 9px 7px; text-align: center; background: linear-gradient(135deg,#fff 0%,#f2fbfc 58%,#fff9e7 100%); }
+  .nationality-preview-info { display: flex; flex: 1 0 auto; min-height: 98px; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 9px 7px; text-align: center; background: linear-gradient(135deg,#fff 0%,#f2fbfc 58%,#fff9e7 100%); }
   .nationality-preview-info p { width: 100%; overflow: hidden; margin: 0; color: var(--ink); font: 700 13px/1.35 'Inter', sans-serif; font-size: 13px !important; text-overflow: ellipsis; white-space: nowrap; }
   .nationality-preview-info p:first-child { width: auto; max-width: 100%; padding: 4px 9px; border: 1px solid #e6b91e; background: linear-gradient(180deg,#fff0a8,#ffd84d); color: #604900; font-size: 14px !important; font-weight: 800; box-shadow: 0 2px 0 #c49a11, 0 3px 6px rgba(87,63,0,.16), inset 0 1px 0 rgba(255,255,255,.8); }
   .nationality-preview-info p:nth-child(2) { padding: 3px 8px; color: #fff; font-weight: 700; background: linear-gradient(180deg,#23889a,#0e596a); box-shadow: 0 2px 0 #083e4b, inset 0 1px 0 rgba(255,255,255,.2); }
@@ -1736,9 +1736,9 @@ const LandingMaidPhoto = ({ maid, preview, isLoggedIn, token }: {
     };
   }, [isLoggedIn, maid.agencyId, maid.referenceCode, token]);
 
+  const photoUrl = authenticatedPhoto || previewUrl;
   return <span ref={hostRef} style={{ display: "block", width: "100%", height: "100%", position:"relative" }}>
-    {previewUrl && <img src={previewUrl} alt={maid.fullName || "Maid profile"} loading="lazy" decoding="async" fetchPriority="low" style={{ position:"absolute", inset:0, width:"100%", height:"100%", objectFit:"contain" }} />}
-    {isLoggedIn && authenticatedPhoto && <img src={authenticatedPhoto} alt={maid.fullName || "Maid profile"} loading="eager" decoding="async" style={{ position:"absolute", inset:0, width:"100%", height:"100%", objectFit:"contain" }} />}
+    {photoUrl && <img src={photoUrl} alt={maid.fullName || "Maid profile"} loading={authenticatedPhoto ? "eager" : "lazy"} decoding="async" fetchPriority={authenticatedPhoto ? undefined : "low"} style={{ position:"absolute", inset:0, width:"100%", height:"100%", objectFit:"contain" }} />}
     {!previewUrl && !authenticatedPhoto && failed && <span role="img" aria-label="Photo unavailable" style={{ display:"grid", width:"100%", height:"100%", placeItems:"center", background:"#eef2f1", color:"#63717b", fontSize:12 }}>Photo unavailable</span>}
   </span>;
 };

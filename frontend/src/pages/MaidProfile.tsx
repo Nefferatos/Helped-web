@@ -44,7 +44,12 @@ import { adminPath } from "@/lib/routes";
 import { createMaidProfilePdf } from "@/lib/maidExport";
 import SendMaidToClientDialog from "@/components/SendMaidToClientDialog";
 import MaidPhotoCropDialog from "@/components/MaidPhotoCropDialog";
-import { PASSPORT_BACKGROUNDS, type PassportBgId as PassportBgIdType } from "@/lib/maidPassportFrame";
+import {
+  PASSPORT_BACKGROUNDS,
+  PASSPORT_FRAME_ASPECT_RATIO,
+  PASSPORT_FRAME_LABEL_HEIGHT_RATIO,
+  type PassportBgId as PassportBgIdType,
+} from "@/lib/maidPassportFrame";
 import { preloadMaidPhotoVision } from "@/lib/maidPhotoVision";
 
 type LocationState = { fromView?: "public" | "hidden"; maid?: MaidProfile };
@@ -1839,14 +1844,14 @@ const MaidProfilePage = () => {
                       className="group relative shrink-0 overflow-hidden rounded-xl bg-slate-900/5"
                       style={{
                         width: 128,
-                        aspectRatio: "100 / 125",
+                        aspectRatio: passportOrTwoByTwoPhoto ? undefined : "100 / 125",
                         border: passportOrTwoByTwoPhoto ? "1px solid #e2e8f0" : "2px dashed #cbd5e1",
                         boxShadow: passportOrTwoByTwoPhoto ? "0 2px 8px rgba(15,23,42,0.10)" : "none",
                       }}
                     >
                       {passportOrTwoByTwoPhoto ? (
                         <>
-                          <img src={passportFramePreview || passportOrTwoByTwoPhoto} alt="passport frame preview" className="absolute inset-0 h-full w-full object-contain" />
+                          <img src={passportFramePreview || passportOrTwoByTwoPhoto} alt="passport frame preview" className="block h-auto w-full" />
                           {selectedPassportBg && isPreparingFramePreview && (
                             <span className="absolute inset-x-1 bottom-1 rounded bg-slate-950/75 px-1 py-1 text-center text-[9px] font-bold text-white">Preparing preview…</span>
                           )}
@@ -1988,7 +1993,7 @@ const MaidProfilePage = () => {
                         <div
                           style={{
                             width: "100%",
-                            aspectRatio: "100 / 125",
+                            aspectRatio: PASSPORT_FRAME_ASPECT_RATIO,
                             background: bg.color,
                             border: isSelected ? "3px solid #0E4E5E" : "1.5px solid #cbd5e1",
                             outline: isSelected ? "3px solid #FCD34D" : "none",
@@ -2009,7 +2014,7 @@ const MaidProfilePage = () => {
                               bottom: 0,
                               left: 0,
                               right: 0,
-                              height: "20%",
+                              height: PASSPORT_FRAME_LABEL_HEIGHT_RATIO,
                               display: "flex",
                               alignItems: "center",
                               justifyContent: "center",

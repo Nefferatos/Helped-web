@@ -655,7 +655,7 @@ export const MaidCard = ({
         onMouseLeave={handleMouseLeave}
         onClick={handleCardClick}
       >
-        <div className="maid-search-card-photo relative w-full overflow-hidden" style={{ aspectRatio:"4 / 5", background:"linear-gradient(135deg,#d9f4f1 0%,#fff2bf 100%)", borderBottom:`3px solid ${C.yellow}` }}>
+        <div className="maid-search-card-photo relative w-full overflow-hidden" style={{ aspectRatio:"4 / 5", background:"linear-gradient(135deg,#d9f4f1 0%,#fff2bf 100%)", boxShadow:`inset 0 -3px ${C.yellow}` }}>
           <Link className="absolute inset-0 block w-full" to={`/maids/${encodeURIComponent(maid.referenceCode)}`} state={{ maidProfile: maid }} onClick={onNavigate} aria-label={`Open ${displayLabel || "maid"} profile`}>
             {photo ? (
               isLoggedIn && authToken
@@ -672,7 +672,7 @@ export const MaidCard = ({
           {isNewMaid && <span className="absolute right-2 top-2 bg-rose-600 px-2 py-1 text-[10px] font-extrabold tracking-wide text-white shadow">NEW</span>}
         </div>
 
-        <div className="maid-search-card-details flex min-h-[108px] flex-col items-center justify-center gap-1 px-2 py-2 text-center">
+        <div className="maid-search-card-details flex min-h-[108px] flex-1 flex-col items-center justify-center gap-1 px-2 py-2 text-center">
           {displayLabel && (
             <p className="maid-search-card-nationality w-full truncate leading-tight font-bold" style={{ fontSize:14, lineHeight:1.3 }}>
               {displayLabel}
@@ -1965,9 +1965,9 @@ const AuthenticatedSearchPhoto = ({ maid, token, alt }: {
     return () => { active = false; };
   }, [maid.agencyId, maid.referenceCode, token]);
 
-  return <span ref={hostRef} className="relative block w-full overflow-hidden" style={{ aspectRatio:"4 / 5", background:"#edf3f4" }}>
-    {previewUrl && <img src={previewUrl} alt={alt} aria-hidden={Boolean(originalUrl)} className="absolute inset-0 block h-full w-full object-contain" loading="lazy" decoding="async" fetchPriority="low" />}
-    {originalUrl && <img src={originalUrl} alt={alt} className="absolute inset-0 block h-full w-full object-contain" loading="eager" decoding="async" />}
+  const photoUrl = originalUrl || previewUrl;
+  return <span ref={hostRef} className="relative block h-full w-full overflow-hidden" style={{ background:"#edf3f4" }}>
+    {photoUrl && <img src={photoUrl} alt={alt} className="absolute inset-0 block h-full w-full object-contain" loading={originalUrl ? "eager" : "lazy"} decoding="async" fetchPriority={originalUrl ? undefined : "low"} />}
     {!previewUrl && !originalUrl && (failed
       ? <div className="absolute inset-0 flex items-center justify-center text-xs" style={{ color:C.textMuted }}>Photo unavailable</div>
       : <div aria-label="Loading photo" className="absolute inset-0 animate-pulse" style={{ background:"linear-gradient(110deg,#eef3f4 30%,#e5edef 50%,#eef3f4 70%)" }} />)}

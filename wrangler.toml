@@ -61,9 +61,8 @@ MARKETING_AI_ENABLED = "true"
 
 # A1 draft generation. Store the key as a Worker secret; never add it to [vars].
 #   npx wrangler secret put GEMINI_API_KEY
-# The reviewer phone defaults to the owner-provided +65 8073 0757; optionally
-# override it with WHATSAPP_DAILY_REVIEW_PHONE if the review number changes.
-# Approval replies are received by the existing authenticated Make incoming route.
+# The daily AI WhatsApp planner schedules opted-in recipient batches automatically
+# when its schedule is enabled. Consent and daily limits are checked before sending.
 
 # Claude model for AI Marketing copy (and other Anthropic calls that read it).
 # Defaults to claude-haiku-4-5 in code when unset — cheap/fast, suited to short
@@ -190,5 +189,5 @@ binding = "AI"
 
 [triggers]
 # The 30-minute cron runs existing reports/autopilot. The every-minute cron
-# dispatches owner-approved scheduled broadcasts when their send time is due.
+# dispatches scheduled broadcasts when their send time is due.
 crons = ["*/30 * * * *", "* * * * *"]

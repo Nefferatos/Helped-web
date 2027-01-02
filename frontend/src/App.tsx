@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation, type Location } from "react-router-dom";
 import { lazy, Suspense, useEffect, useState, type ComponentType, type LazyExoticComponent, type ReactNode } from "react";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { Toaster } from "@/components/ui/toaster";
@@ -311,6 +311,25 @@ const FloatingAiReceptionist = () => {
   );
 };
 
+const BackgroundLocationRoutes = ({ children }: { children: ReactNode }) => {
+  const location = useLocation();
+  const backgroundLocation = (location.state as { backgroundLocation?: Location } | null)?.backgroundLocation;
+
+  return (
+    <>
+      <Routes location={backgroundLocation ?? location}>{children}</Routes>
+      {backgroundLocation && (
+        <Routes>
+          <Route
+            path="/agencyadmin/invoices"
+            element={withRouteLoader(<ProtectedAdminRoute><AgencyFinancePage /></ProtectedAdminRoute>)}
+          />
+        </Routes>
+      )}
+    </>
+  );
+};
+
 const App = () => {
   useEffect(() => {
     if (!supabase) return;
@@ -384,7 +403,7 @@ const App = () => {
         <Sonner />
         <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
           <SeoMetadata />
-          <Routes>
+          <BackgroundLocationRoutes>
             <Route path="/contractor/acknowledge" element={withRouteLoader(<ContractorAcknowledgementPage />)} />
             <Route path="/referral-chat" element={withRouteLoader(<PublicReferralChatPage />)} />
             <Route path="/referral-whatsapp-opt-in/:token" element={withRouteLoader(<PublicReferralWhatsAppOptInPage />)} />
@@ -502,7 +521,7 @@ const App = () => {
             <Route path="/employer/:refCode" element={<Navigate to="/agencyadmin/employment-contracts" replace />} />
             <Route path="/faq" element={withRouteLoader(<FaqPage />)} />
             <Route path="/agency" element={withRouteLoader(<AgencyPortal />)} />
-          </Routes>
+          </BackgroundLocationRoutes>
           <FloatingAiReceptionist />
         </BrowserRouter>
       </TooltipProvider>
